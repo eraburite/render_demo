@@ -1,0 +1,2 @@
+# 文本文件统一使用 LF（Linux）换行，二进制文件自动识别不受影响
+* text=auto eol=lf
