@@ -1321,7 +1321,17 @@ void test(int argc, char **argv)
         info.maxLod = VK_LOD_CLAMP_NONE;
         return info;
     }();
-    const auto sampler = std::make_shared<vk::Sampler>(mgr->getLogicalDevice()->createSampler(samplerInfo));
+    // vk::Sampler is a non-owning handle: a plain shared_ptr would leave the
+    // VkSampler alive past vkDestroyDevice (VUID-vkDestroyDevice-device-05137),
+    // so destroy it explicitly in the deleter like the other examples do.
+    const std::shared_ptr<vk::Device> device = mgr->getLogicalDevice();
+    const auto sampler = std::shared_ptr<vk::Sampler>(
+        new vk::Sampler(device->createSampler(samplerInfo)), [device](vk::Sampler *pointer) {
+            if (pointer) {
+                device->destroySampler(*pointer);
+            }
+            delete pointer;
+        });
 
     for (uint32_t kind = 0; kind < static_cast<uint32_t>(Sprite::eCount); ++kind) {
         const SpriteKindSpec &spec = kSpriteKinds[kind];
