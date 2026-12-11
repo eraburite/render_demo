@@ -134,47 +134,54 @@ private:
         m_bindings.clear();
         m_attributes.clear();
 
-        vk::VertexInputBindingDescription bindingDesc{};
-        bindingDesc.binding = m_binding;
-        bindingDesc.stride = sizeof(Vertex);
-        bindingDesc.inputRate = vk::VertexInputRate::eVertex;
-        m_bindings.push_back(bindingDesc);
+        // Empty-input pipelines generate vertices from gl_VertexIndex and pull
+        // their per-draw data from SSBOs, so they must not declare any vertex
+        // binding/attribute at all.  A declared-but-never-bound binding 0 also
+        // desynchronises the pipeline state from recordDrawCommand(), which
+        // deliberately skips vkCmdBindVertexBuffers for this case.
+        if (!m_emptyInput) {
+            vk::VertexInputBindingDescription bindingDesc{};
+            bindingDesc.binding = m_binding;
+            bindingDesc.stride = sizeof(Vertex);
+            bindingDesc.inputRate = vk::VertexInputRate::eVertex;
+            m_bindings.push_back(bindingDesc);
 
-        uint32_t location = 0;
-        for (auto component : m_components) {
-            std::apply(
-                [&](auto &&...row) {
-                    ((row.component == component
-                          ? (m_attributes.push_back(vk::VertexInputAttributeDescription(location++, m_binding,
-                                                                                         row.format, row.offset)),
-                             true)
-                          : false),
-                     ...);
-                },
-                VertexComponentTable);
-        }
-
-        if (!m_instanceComponents.empty()) {
-            // Binding 1 is per-instance.  Locations continue right after the
-            // per-vertex ones, so the shader declares the same flat layout.
-            constexpr uint32_t kInstanceBinding = 1;
-            vk::VertexInputBindingDescription instanceBindingDesc{};
-            instanceBindingDesc.binding = kInstanceBinding;
-            instanceBindingDesc.stride = sizeof(InstanceData);
-            instanceBindingDesc.inputRate = vk::VertexInputRate::eInstance;
-            m_bindings.push_back(instanceBindingDesc);
-
-            for (auto component : m_instanceComponents) {
+            uint32_t location = 0;
+            for (auto component : m_components) {
                 std::apply(
                     [&](auto &&...row) {
                         ((row.component == component
-                              ? (m_attributes.push_back(vk::VertexInputAttributeDescription(
-                                     location++, kInstanceBinding, row.format, row.offset)),
+                              ? (m_attributes.push_back(vk::VertexInputAttributeDescription(location++, m_binding,
+                                                                                             row.format, row.offset)),
                                  true)
                               : false),
                          ...);
                     },
-                    VertexInstanceComponentTable);
+                    VertexComponentTable);
+            }
+
+            if (!m_instanceComponents.empty()) {
+                // Binding 1 is per-instance.  Locations continue right after the
+                // per-vertex ones, so the shader declares the same flat layout.
+                constexpr uint32_t kInstanceBinding = 1;
+                vk::VertexInputBindingDescription instanceBindingDesc{};
+                instanceBindingDesc.binding = kInstanceBinding;
+                instanceBindingDesc.stride = sizeof(InstanceData);
+                instanceBindingDesc.inputRate = vk::VertexInputRate::eInstance;
+                m_bindings.push_back(instanceBindingDesc);
+
+                for (auto component : m_instanceComponents) {
+                    std::apply(
+                        [&](auto &&...row) {
+                            ((row.component == component
+                                  ? (m_attributes.push_back(vk::VertexInputAttributeDescription(
+                                         location++, kInstanceBinding, row.format, row.offset)),
+                                     true)
+                                  : false),
+                             ...);
+                        },
+                        VertexInstanceComponentTable);
+                }
             }
         }
 
