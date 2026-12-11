@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include <algorithm>
 #include <optional>
 #include <utility>
@@ -271,14 +271,37 @@ public:
         const auto colorWrite = vk::AccessFlagBits::eColorAttachmentWrite;
         const auto depthWrite = vk::AccessFlagBits::eDepthStencilAttachmentWrite;
 
-        // Previous frame's writes -> this frame's clears.  All three color
-        // targets are shared by every swapchain framebuffer, so the scope has to
-        // cover the previous frame's attachment writes, not just generic reads.
+        // 所有颜色附件由全部 in-flight 帧共用一套图像（swapChainSized 通道，
+        // 见 BasicRenderPass::createAttachments），所以跨帧依赖的源作用域
+        // 既要包含上一帧的附件写，也要包含上一帧 screen pass 的采样读：
+        //  * 写：COLOR_ATTACHMENT_OUTPUT / LATE_FRAGMENT_TESTS + *_WRITE；
+        //  * 读：FRAGMENT_SHADER + SHADER_READ；
+        //  * 深度测试读：EARLY_FRAGMENT_TESTS + DEPTH_STENCIL_ATTACHMENT_READ。
+        // 漏掉读的源作用域时，本帧开头的 clear/layout 转换会与上一帧
+        // screen pass 的片元采样竞态（WRITE_AFTER_READ）。
         bp.dependencies.push_back(vk::SubpassDependency(
             VK_SUBPASS_EXTERNAL, 0,
-            vk::PipelineStageFlagBits::eColorAttachmentOutput | vk::PipelineStageFlagBits::eLateFragmentTests,
+            vk::PipelineStageFlagBits::eColorAttachmentOutput | vk::PipelineStageFlagBits::eLateFragmentTests |
+                vk::PipelineStageFlagBits::eEarlyFragmentTests | vk::PipelineStageFlagBits::eFragmentShader,
             vk::PipelineStageFlagBits::eColorAttachmentOutput | vk::PipelineStageFlagBits::eEarlyFragmentTests,
-            colorWrite | depthWrite, colorWrite | depthWrite,
+            colorWrite | depthWrite | vk::AccessFlagBits::eDepthStencilAttachmentRead |
+                vk::AccessFlagBits::eShaderRead,
+            colorWrite | depthWrite,
+            vk::DependencyFlagBits::eByRegion));
+
+        // accum/reveal 首次在 subpass 1 使用，它们的 UNDEFINED ->
+        // COLOR_ATTACHMENT_OPTIMAL 转换与 loadOp clear 发生在
+        // vkCmdNextSubpass，而不是 vkCmdBeginRenderPass。EXTERNAL -> 0 只
+        // 覆盖 subpass 0，必须再有一条 EXTERNAL -> 1 才能把该转换排到上一帧
+        // screen pass 的采样读之后，否则 syncval 在 vkQueueSubmit 报
+        // vkCmdNextSubpass 的 WRITE_AFTER_READ。
+        bp.dependencies.push_back(vk::SubpassDependency(
+            VK_SUBPASS_EXTERNAL, 1,
+            vk::PipelineStageFlagBits::eColorAttachmentOutput | vk::PipelineStageFlagBits::eLateFragmentTests |
+                vk::PipelineStageFlagBits::eFragmentShader,
+            vk::PipelineStageFlagBits::eColorAttachmentOutput,
+            colorWrite | vk::AccessFlagBits::eShaderRead,
+            colorWrite,
             vk::DependencyFlagBits::eByRegion));
 
         // Subpass 0's depth writes must be visible to subpass 1's depth test.
@@ -288,6 +311,19 @@ public:
             vk::PipelineStageFlagBits::eColorAttachmentOutput | vk::PipelineStageFlagBits::eEarlyFragmentTests,
             colorWrite | depthWrite,
             colorWrite | depthWrite | vk::AccessFlagBits::eDepthStencilAttachmentRead,
+            vk::DependencyFlagBits::eByRegion));
+
+        // opaque 由 subpass 0 写入、subpass 1 只 preserve，所以它到
+        // SHADER_READ_ONLY_OPTIMAL 的结尾 layout 转换归属于 subpass 0。
+        // 1 -> EXTERNAL 的 srcSubpass 是 1，规范上不覆盖附件 0，必须单独
+        // 补一条 0 -> EXTERNAL；否则 screen pass 采样 opaque 时会与
+        // vkCmdEndRenderPass 的转换竞态（syncval 报 binding 0 的
+        // READ_AFTER_WRITE）。
+        bp.dependencies.push_back(vk::SubpassDependency(
+            0, VK_SUBPASS_EXTERNAL,
+            vk::PipelineStageFlagBits::eColorAttachmentOutput,
+            vk::PipelineStageFlagBits::eFragmentShader,
+            colorWrite, vk::AccessFlagBits::eShaderRead,
             vk::DependencyFlagBits::eByRegion));
 
         // Release the transparent targets to the screen pass' fragment shader.

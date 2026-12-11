@@ -2169,7 +2169,7 @@ OIT 的卖点是"不用排序"，但只写一句"两个 blend 操作可交换"�
 | 单层精度 | reveal 是 R8Unorm（8 位） | 参考用 `GL_R8`；超过约 256 层时乘积会量化到 0 |
 | 采样器 | 线性过滤 + ClampToEdge | 全屏 quad 是 1:1 采样，过滤模式实际不起作用 |
 | MSAA | 不支持 | `independentBlend` 与 MSAA resolve 组合需要额外验证，暂不引入 |
-| 描述符共享 | OIT pass 的附件跨 in-flight frame 共用一套 | 与 subpasses 一致；同队列串行执行 + 每帧 clear 保证安全（见 12.2） |
+| 跨帧附件共享 | OIT pass 的附件跨 in-flight frame 共用一套（`swapChainSized`，启动日志 `x1 frame set(s)`） | 与 subpasses 一致；正确性不能依赖“同队列串行执行”，由 `EXTERNAL` 依赖保证：`EXTERNAL→0` 的源作用域含 `FRAGMENT_SHADER`/`SHADER_READ`，单独的 `EXTERNAL→1` 覆盖 accum/reveal 在 `vkCmdNextSubpass` 的转换，`0→EXTERNAL` 释放 opaque 的结尾转换（见附录 A 2026-12-12 记录） |
 
 ### 17.8 构建与验证状态
 
@@ -2177,6 +2177,7 @@ OIT 的卖点是"不用排序"，但只写一句"两个 blend 操作可交换"�
 | --- | --- |
 | 全量构建 | **22 个示例** + `myEngine` + `example_common`：**0 error / 0 warning** |
 | 运行期校验 | 22 个示例逐个冒烟：**VUID = 0 / Validation Error = 0**，原 21 个无回归 |
+| 同步校验 | 开启 `syncval_shader_accesses_heuristic` + submit-time validation，连跑 8 帧：**hazard = 0**（修复前报 opaque 同帧 READ_AFTER_WRITE、accum/reveal 跨帧 WRITE_AFTER_READ） |
 | 顺序无关性 | 交换绘制顺序后 dump **逐字节一致**（1280×720 与 1024×600 两种分辨率各验一次） |
 | 像素级校验 | 混合区域面积与 sRGB 均值可手算复现（见 17.5） |
 | resize | 附件重建后描述符刷新，投影按新 aspect 重算，0 校验错误 |
@@ -4617,4 +4618,5 @@ grep -rn "data/\(models\|textures\|fonts\|levels\|heightmaps\)" --exclude-dir={b
 | 修复 | `examples/breakout/test37.cpp` | **breakout（2026-12-11）**：现象：强制 Validation（或 Debug）运行时退出报 `VUID-vkDestroyDevice-device-05137`，`VkSampler 0x…` 在 `vkDestroyDevice()` 前未销毁。根因：后处理采样场景 resolve 图的采样器用 `std::make_shared<vk::Sampler>` 包装，而 `vk::Sampler` 是**非拥有句柄**，`shared_ptr` 默认删除器不会调用 `vkDestroySampler`（其余示例均用自定义删除器）。修复：改为捕获 `shared_ptr<vk::Device>` 的自定义删除器，析构时显式 `destroySampler`；仅改示例层，未动 `src/`。验证：`--demo --frames 120 --dump`、`--self-test`、`--verify`、`--effect chaos` 全部 **0 VUID / 0 Validation Error**，帧均值与修复前逐位一致（`0.224658 / 0.32496 / 0.220033`），无新增脚本或资源 |
 | 修复 | `examples/common/VertexInputStateConfig.h` | **breakout（2026-12-11）**：现象：sprite/particle/post/text 四条 `emptyInput=true` 管线仍声明 binding 0（`stride=sizeof(Vertex)=64`）及组件属性，而绘制路径按空输入跳过 `vkCmdBindVertexBuffers`，管线输入状态与实际绑定不一致（着色器只用 `gl_VertexIndex`，实例数据走 SSBO）。根因：`VertexInputAtlas::rebuildInputState()` 无条件构造 binding/attribute，`m_emptyInput` 只参与绘制分支。修复：将 binding/attribute 构造整体包进 `if (!m_emptyInput)`，空输入时 binding/attribute 计数均为 0，产出真正的空 vertex input state；仅改示例层公共配置，未动 `src/`，同时覆盖 bloom/deferred/ssao 等全部同模式管线。验证：`--demo --frames 120 --stats --dump` 返回码 0、**0 VUID / 0 Validation Error**，帧均值 `0.224658 / 0.32496 / 0.220033`（与上一轮记录一致），无新增脚本或资源 |
 | 验证 | `examples/` 下 12 个同源示例 | **空输入管线回归（2026-12-11）**：对全部其余 `emptyInput=true` 示例（bloom / deferred / gbuffer / hdr / offscreen / shadow_mapping / ssao / subpasses / particle / compute_shader / physically_based_bloom / text_rendering）重新构建并脚本化运行：`--dump`（gbuffer/offscreen 用 `--view 0 --capture 3`，particle 用 `--frames 60 --verify`）。全部返回码 0、**0 VUID / 0 Validation Error**，各例均实际产出 dump 回读结果；particle 8192 粒子全部更新、text_rendering 墨水包围盒零误差。确认空输入分支未改变各例渲染结果，无新增脚本或资源 |
+| 修复 | `examples/common/AttachmentDetailConfig.h` + `examples/oit/test22.cpp` | **oit（2026-12-12）**：现象：OIT pass 声明 `swapChainSized=true`，所有 in-flight 帧共用一套离屏附件（启动日志 `x1 frame set(s)`），开启同步校验的 shader 访问启发式与 submit-time validation 后报两类冲突：① `vkCmdDraw` 采样 opaque 时与 `vkCmdEndRenderPass` 的 layout 转换 READ_AFTER_WRITE（binding 0）；② 下一帧 `vkCmdNextSubpass` 对 accum/reveal 的转换+clear 与上一帧 screen pass 的采样读 WRITE_AFTER_READ。根因：subpass 依赖不完整——`EXTERNAL→0` 只覆盖 subpass 0，且源作用域缺 `FRAGMENT_SHADER`/`SHADER_READ`；accum/reveal 首次使用于 subpass 1，缺 `EXTERNAL→1`；opaque 只被 subpass 0 使用（subpass 1 仅 preserve），缺 `0→EXTERNAL` 释放其写入与结尾转换。修复：补全 `OitAttachmentDetail` 的三处依赖（扩大 `EXTERNAL→0` 源作用域；新增 `EXTERNAL→1`；新增 `0→EXTERNAL`），保留原有 `0→1`/`1→EXTERNAL`；两个源文件加 UTF-8 BOM，使 MSVC 在 codepage 936 下正确解析新增中文注释；未改 `src/`。验证：Debug/Release 重编 0 error；同步校验连跑 8 帧 hazard=0；默认/关深度/反序 dump 哈希保持 `0x53a818c42425e3a3`/`0x756bb90821cd8703`，反序 PPM 逐字节一致；resize 1024×600 两序 hash `0xe671d967d6d804df` 且逐字节一致；标准 Validation 0 VUID / 0 Error。无新增脚本或资源 |
 

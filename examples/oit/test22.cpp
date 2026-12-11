@@ -1,4 +1,4 @@
-// oit: weighted-blended order-independent transparency.
+﻿// oit: weighted-blended order-independent transparency.
 //
 // Reference: LearnOpenGL/src/8.guest/2020/oit/weighted_blended.cpp
 //
@@ -241,10 +241,10 @@ void test(int argc, char **argv)
     auto solidLayout = makeObjectLayout(1);
     auto transparentLayout = makeObjectLayout(2);
 
-    // The composite set is *not* shared across frames: each in-flight frame
-    // renders into its own offscreen target set (views are frame-major), so a
-    // single shared descriptor set would make every frame sample frame 0's
-    // accum/reveal.  `shared = false` gives each frame its own set.
+    // OIT pass 是 swapChainSized 通道：BasicRenderPass 只为它分配一套离屏附件，
+    // 所有 in-flight 帧共用同一批 image view。这里仍按 frame slot 建独立描述符
+    // 集（避免每帧的描述符更新互相覆盖），但每个集合都指向这批共享 view；
+    // 跨帧的写-读/读-写顺序由 OitAttachmentDetail 的 EXTERNAL subpass 依赖保证。
     auto screenLayout = std::make_shared<DescriptorLayoutAtlas>(MAX_FRAMES_IN_FLIGHT);
     auto compositeSet = DescriptorLayoutAtlas::makeSet<OitCompositeComponent, OitCompositeComponentTable>(
         0,
