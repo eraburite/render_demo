@@ -1,0 +1,80 @@
+﻿# ==========================================
+# 1. 三方库目录（由外部脚本管理，体积极大）
+# ==========================================
+external/
+
+# ==========================================
+# 2. 构建输出与IDE配置文件
+# ==========================================
+build/
+cmake-build-*/
+out/
+.vs/
+.vscode/
+.idea/
+*.code-workspace
+CMakeFiles/
+CMakeCache.txt
+
+# ==========================================
+# 3. 放行assets/目录结构与着色器/文本配置，仅屏蔽二进制重型媒体
+# （使Claude Code可直接检索资源文件是否存在，同时不读取二进制内容）
+# ==========================================
+!assets/
+assets/**/*.png
+assets/**/*.jpg
+assets/**/*.jpeg
+assets/**/*.tga
+assets/**/*.bmp
+assets/**/*.ktx
+assets/**/*.ktx2
+assets/**/*.dds
+assets/**/*.hdr
+assets/**/*.exr
+assets/**/*.obj
+assets/**/*.fbx
+assets/**/*.gltf
+assets/**/*.glb
+assets/**/*.bin
+assets/**/*.pmx
+assets/**/*.pmd
+assets/**/*.x
+assets/**/*.vmd
+assets/**/*.ttf
+assets/**/*.otf
+
+# 全局兜底二进制媒体后缀（防止examples/等目录临时存放）
+*.png
+*.jpg
+*.jpeg
+*.ktx
+*.ktx2
+*.dds
+*.hdr
+*.exr
+*.fbx
+*.gltf
+*.glb
+*.pmx
+*.pmd
+*.vmd
+*.ttf
+*.otf
+
+# ==========================================
+# 4. 离线二进制工具与编译/渲染调试中间产物
+# （保留tools/下的脚本文件可见）
+# ==========================================
+tools/*.exe
+tools/glslangValidator*
+*.o
+*.a
+*.so
+*.dylib
+*.dll
+*.lib
+*.exe
+*.pdb
+*.ilk
+*.spv
+*.ppm
