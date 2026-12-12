@@ -124,7 +124,7 @@ render_demo/
 ├── extensions/                     # ===== 框架拓展能力（静态库 frameworkExtensions，与 src 平级，见 26）=====
 │   ├── CMakeLists.txt              # 拓展库定义 + 三方依赖策略 + assimp 运行期 DLL 探测
 │   ├── interaction/                # 输入快照 / 相机策略 / InteractionSystem；platform/ 下是 GLFW 适配器（见附录 A）
-│   ├── ui/                         # ImGui 1.65 覆盖层与 UIInputAdapter（见 26.7）
+│   ├── ui/                         # ImGui 1.65 覆盖层、UIInputAdapter、FontAtlas（见 23 / 26.2 / 26.7）
 │   ├── model/                      # 模型加载：加载器中立数据层 / 注册表 / 插件 / 后处理流水线 / 7 种格式加载器 / 骨骼动画
 │   ├── texture/                    # 纹理加载：stb_image 通用解码 + KTX 1.0 解析
 │   ├── debug/                      # PPM dump：基于核心 ImageReadback 的离线调试存盘
@@ -172,7 +172,6 @@ render_demo/
 │   ├── CMakeLists.txt              # add_render_example() 统一示例配置
 │   ├── common/                     # 仅示例侧胶水；窗口/相机在 extensions/interaction/（见附录 A）
 │   │   ├── Frustum.h / Geometry.h / RenderCommon.h
-│   │   ├── FontAtlas.h/.cpp        # FreeType 字形图集：唯一链接期强三方依赖，由 RENDER_DEMO_HAS_FREETYPE 条件隔离（见 23.6 / 26.2）
 │   │   ├── DescriptorLayoutConfig.h    # set0~set4 组件枚举与配置表 + subpass 输入附件表 + OIT 组件（见 12.4 / 17）
 │   │   ├── ComputeLayoutConfig.h       # compute set0 组件表 + 单层 layout 模板
 │   │   ├── AttachmentDetailConfig.h    # Simple/GBuffer/SubpassDeferred/Oit 附件配置 + DependencyPreset + StencilAttachmentSpec（见 12/13/17）
@@ -223,7 +222,7 @@ render_demo/
 └── build_vs/                       # Visual Studio 构建目录（含各示例可执行程序）
 ```
 
-> **说明**：顶层 `CMakeLists.txt` 通过 `file(GLOB ... CONFIGURE_DEPENDS "src/*.cpp")` 收集 `src/` 顶层源码，`examples/common/*.cpp` 同理；`extensions/CMakeLists.txt` 以 `GLOB_RECURSE` 分别收集 `model/*.cpp` / `texture/*.cpp` / `debug/*.cpp`——`CONFIGURE_DEPENDS` 会在构建时重新匹配，新增源文件无需手动 re-configure。历史 pass 实现（原 `src/legacy/`，37 个文件）、engine 侧未使用的 GLFW 桥接（`GLFWwindow.cpp` / `GLFWwindowUtils.h`，`window_utils` 命名空间函数从未被调用）以及根目录旧 shader 副本均已在代码卫生清理中删除，可从 git 历史（`Initial commit`）追溯。示例侧配置头（`*Config.h`）与 `FontAtlas` 留在 `examples/common/`；窗口/相机实现已迁入 `extensions/interaction/`，模型/纹理/调试能力上移到与 `src/` 平级的 `extensions/`（四层依赖见 26.1）。调试存盘目录 `dump/`（见 8.4）由程序运行时创建，已在 `.gitignore` 中忽略。
+> **说明**：顶层 `CMakeLists.txt` 通过 `file(GLOB ... CONFIGURE_DEPENDS "src/*.cpp")` 收集 `src/` 顶层源码，`examples/common/*.cpp` 同理；`extensions/CMakeLists.txt` 以 `GLOB_RECURSE` 分别收集 `model/*.cpp` / `texture/*.cpp` / `debug/*.cpp`——`CONFIGURE_DEPENDS` 会在构建时重新匹配，新增源文件无需手动 re-configure。历史 pass 实现（原 `src/legacy/`，37 个文件）、engine 侧未使用的 GLFW 桥接（`GLFWwindow.cpp` / `GLFWwindowUtils.h`，`window_utils` 命名空间函数从未被调用）以及根目录旧 shader 副本均已在代码卫生清理中删除，可从 git 历史（`Initial commit`）追溯。示例侧配置头（`*Config.h`）留在 `examples/common/`；窗口/相机实现已迁入 `extensions/interaction/`，`FontAtlas` 已迁入 `extensions/ui/`，模型/纹理/调试能力上移到与 `src/` 平级的 `extensions/`（四层依赖见 26.1）。调试存盘目录 `dump/`（见 8.4）由程序运行时创建，已在 `.gitignore` 中忽略。
 
 ---
 
@@ -3093,7 +3092,7 @@ LTC（linearly transformed cosines）把 GGX 波瓣用 3×3 矩阵 `M` 变换成
 
 ### 23.2 FontAtlas：光栅化与装箱
 
-`examples/common/FontAtlas.{h,cpp}` 只在启动时用一次 FreeType，之后 CPU 侧只剩查表：
+`extensions/ui/FontAtlas.{h,cpp}` 只在启动时用一次 FreeType，之后 CPU 侧只剩查表：
 
 - `FT_Load_Char(face, cp, FT_LOAD_RENDER)`，不额外指定 hinting 标志——与参考同参数，位图才能逐像素一致。
 - **`bitmap.pitch` 不是行字节数**：FreeType 把每行补齐到 4 字节，宽度 17 的字形 pitch 是 20。按 `pitch` 逐行 `memcpy(width)`，否则字形会整体斜切——这是移植 FreeType 时最常见的静默错误。
@@ -3152,9 +3151,9 @@ const glm::mat4 projection = glm::ortho(0.0f, float(w), float(h), 0.0f);
 ### 23.6 构建：脚本生成头文件与静态库
 
 - `tools/setup_freetype.ps1` 从 FreeType 2.10.2 源码编译静态库，并把头文件与 `lib/freetype.lib` 安装到 `external/freetype`；`external/` 整体不入库（见 26.3）。
-- **为什么不能直接把 `D:/LearnOpenGL/includes` 加进 include 路径**：那个目录同时带着 LearnOpenGL 自己的 `GLFW/`、`glm/`、`stb_image.h`。目标自己的 include 目录排在继承来的目录**之前**，于是那份 `GLFW/glfw3.h` 和旧 `stb_image.h` 抢先命中，`example_common` 整库编译失败（`GLFW_TRUE` 未声明、`stbi_load_16_from_memory` 找不到）。这不是"加个顺序就能解决"的问题，独立一份 include 根才是稳的。
+- **为什么不能直接把 `D:/LearnOpenGL/includes` 加进 include 路径**：那个目录同时带着 LearnOpenGL 自己的 `GLFW/`、`glm/`、`stb_image.h`。目标自己的 include 目录排在继承来的目录**之前**，于是那份 `GLFW/glfw3.h` 和旧 `stb_image.h` 抢先命中，`frameworkExtensions` 整库编译失败（`GLFW_TRUE` 未声明、`stbi_load_16_from_memory` 找不到）。这不是"加个顺序就能解决"的问题，独立一份 include 根才是稳的。
 - 只找静态库 `external/freetype/lib/freetype.lib`（不需要 DLL）；不再提供 `RENDER_DEMO_FREETYPE_DIR` / `FREETYPE_DIR` 本机路径探测，路径固定由脚本产出。
-- 找不到时 `examples/CMakeLists.txt` 直接 `continue()` 跳过该示例，其余示例照常构建（当前共 48 个示例）。
+- 找不到时 `examples/CMakeLists.txt` 跳过 `text_rendering` 与 `breakout`（仅有的两个加载字体的示例），其余示例照常构建（当前共 48 个示例）。
 
 ### 23.7 验证
 
@@ -3577,11 +3576,11 @@ submitFrame → fetchBlocking → presentFrame
 | --- | --- | --- |
 | 基础 | `globalConfig`（INTERFACE） | include 根 + Vulkan / GLFW 链接库 |
 | 引擎核心 | `myEngine`（`src/`） | 渲染器核心；**不依赖任何下层** |
-| 框架拓展 | `frameworkExtensions`（`extensions/`） | 模型 / 纹理 / dump 三项能力，依赖核心的 `ImageReadback` / `typedefs` |
-| 示例胶水 | `example_common`（`examples/common/`） | 窗口 / 相机 / 配置表 / FreeType 字形图集 |
-| 可执行示例 | 41 个 exe | 经 `example_common` 的 PUBLIC 链接自动获得拓展层 |
+| 框架拓展 | `frameworkExtensions`（`extensions/`） | 交互 / UI / 模型 / 纹理 / dump 能力，依赖核心的 `ImageReadback` / `typedefs` |
+| 示例胶水 | `example_common`（`examples/common/`，INTERFACE） | 配置表头文件；链接 `frameworkExtensions`，自身不再编译源文件 |
+| 可执行示例 | 48 个 exe | 经 `example_common` 的 INTERFACE 链接自动获得拓展层 |
 
-关键前提：迁移前逐一 grep 确认 `src/` 里**零**文件 include 任何待迁移头，因此是单向依赖、无循环。目录内按能力分 `model/`（27 文件）、`texture/`（4 文件）、`debug/`（2 文件），共 **33 个文件用 `git mv` 迁移**（保留 rename 历史）；`extensions/CMakeLists.txt` 定义唯一静态库。留在 `examples/common/` 的 13 个文件是纯示例侧胶水：`GLFWwindow` / `Camera` / `Geometry` / `Frustum` / `RenderCommon` / `FontAtlas` / 四个 `*Config.h` / `DebugViewMode.h` / `VertexInputStateConfig.h`。（后续交互抽象又把这 13 个中的 `GLFWwindow`、`Camera` 迁入 `extensions/interaction/`，`examples/common` 现剩 10 个文件；见附录 A 2026-12-12 的「交互/IO 抽象阶段 2/3」记录。）
+关键前提：迁移前逐一 grep 确认 `src/` 里**零**文件 include 任何待迁移头，因此是单向依赖、无循环。目录内按能力分 `model/`（27 文件）、`texture/`（4 文件）、`debug/`（2 文件），共 **33 个文件用 `git mv` 迁移**（保留 rename 历史）；`extensions/CMakeLists.txt` 定义唯一静态库。留在 `examples/common/` 的 13 个文件是纯示例侧胶水：`GLFWwindow` / `Camera` / `Geometry` / `Frustum` / `RenderCommon` / `FontAtlas` / 四个 `*Config.h` / `DebugViewMode.h` / `VertexInputStateConfig.h`。（后续交互/IO 抽象把这 13 个中的 `GLFWwindow`、`Camera` 迁入 `extensions/interaction/`，`FontAtlas` 迁入 `extensions/ui/`，`examples/common` 现剩 8 个文件；见附录 A 2026-12-12 的「交互/IO 抽象阶段 2/3/4c」记录。）
 
 ### 26.2 三方依赖强度盘点（准入判据）
 
@@ -3592,9 +3591,9 @@ submitFrame → fetchBlocking → presentFrame
 | **零三方** | `ModelAsset` / `ModelLoader` / `ModelLoaderPlugin` / `ModelPostProcess` / `ModelBuilder` / `ModelBinaryReader` / `ModelFormatsCommon` / `BuiltinModelLoaders` / PMX / PMD / XFile / VMD / `SkeletonAnimator` / `KtxLoader` / `ImageDump`（**15 组、26 文件**） | 只用 Vulkan + GLM + 标准库；PMX/PMD/XFile/VMD/KTX 均为手写二进制解析，直接纳入 |
 | **header-only，脚本生成** | `GltfModelLoader`（tinygltf + stb_image）、`ObjModelLoader`（tiny_obj_loader + stb_image）、`TextureLoader`（stb_image）（3 组、6 文件） | 弱依赖：`external/` 的单头库由 `tools/setup_external.ps1` 下载，构建前执行一次即可，不需要外部 SDK checkout |
 | **运行期动态绑定** | `AssimpModelLoader`（1 组、2 文件） | 头文件与 DLL 均由 `tools/setup_assimp.ps1` 下载并编译；导入符号全部走 `GetProcAddress`，无链接期 assimp 符号。DLL 缺失时该加载器只报告 unavailable，不影响其余示例启动 |
-| **链接期强依赖（不纳入）** | `FontAtlas`（FreeType，1 组、2 文件） | 唯一需要本机 `freetype.lib` 的实现，**留在 `examples/common/`**，由 `RENDER_DEMO_HAS_FREETYPE` 条件编译与 `examples/CMakeLists.txt` 的 skip 双重隔离；未启用时只跳过 `text_rendering` |
+| **链接期强依赖（纳入拓展层）** | `FontAtlas`（FreeType，1 组、2 文件） | 唯一需要 `freetype.lib` 的实现，位于 `extensions/ui/`，由 `RENDER_DEMO_HAS_FREETYPE` 条件编译；FreeType 链接挂在 `frameworkExtensions`，未启用时 `examples/CMakeLists.txt` 跳过 `text_rendering` 与 `breakout` |
 
-**结论**：三项能力中 26 个文件零三方依赖、6 个只依赖脚本生成的 header-only 库、1 个是运行期可选 DLL；唯一「强依赖」（FreeType）被挡在拓展层之外。因此 `extensions/` 在运行 `tools/setup_external.ps1` 后即可构建，不把任何外部 SDK 绑进框架。
+**结论**：三项能力中 26 个文件零三方依赖、6 个只依赖脚本生成的 header-only 库、1 个是运行期可选 DLL；FreeType 是唯一链接期强依赖，已随 `FontAtlas` 放进 `extensions/ui/`，通过 `RENDER_DEMO_HAS_FREETYPE` 可选链接，缺失时只影响 `text_rendering`/`breakout`。因此 `extensions/` 在运行 `tools/setup_external.ps1` 后即可构建；若机器没有 FreeType，其余 46 个示例仍可构建运行。
 
 两条实现约束在拆库后仍成立，也是**必须建一个库而非三个**的原因：
 
@@ -3635,13 +3634,13 @@ submitFrame → fetchBlocking → presentFrame
 
 | 改动 | 说明 |
 | --- | --- |
-| 新增 `extensions/CMakeLists.txt` | `GLOB_RECURSE ... CONFIGURE_DEPENDS` 收集三个子目录 `.cpp`，定义 `frameworkExtensions`；PUBLIC 暴露三个头文件根 + `myEngine` / `globalConfig` |
+| 新增 `extensions/CMakeLists.txt` | `GLOB ... CONFIGURE_DEPENDS` 收集各能力子目录 `.cpp`，定义 `frameworkExtensions`；PUBLIC 暴露各能力头文件根 + `myEngine` / `globalConfig` |
 | assimp 探测内聚 | `RENDER_DEMO_ASSIMP_DIR` 探测与 `RENDER_DEMO_ASSIMP_DLL_HINT` 从顶层移入拓展层（只服务 `AssimpModelLoader.cpp`） |
-| FreeType 留在顶层 | `RENDER_DEMO_HAS_FREETYPE` 仍挂在 `example_common`，`examples/CMakeLists.txt` 的 text_rendering skip 逻辑不变 |
-| 顶层重排 | `myEngine` → `add_subdirectory(extensions)` → `example_common`（`PUBLIC` 链接拓展库）→ `add_subdirectory(examples)`；`add_render_example()` 与 41 个示例的 `CMakeLists.txt` **一字未改** |
-| 短 include 保持 | 所有示例继续 `#include "ModelLoader.h"` / `"ImageDump.h"`，由拓展库 PUBLIC include 根提供，41 个 `.cpp` 无需改动 |
+| FreeType 移入拓展层 | `RENDER_DEMO_HAS_FREETYPE` 与 `freetype.lib` 链接挂在 `frameworkExtensions`；`examples/CMakeLists.txt` 在缺失时跳过 `text_rendering` 与 `breakout` |
+| 顶层重排 | `myEngine` → `add_subdirectory(extensions)` → `example_common`（INTERFACE，链接拓展库）→ `add_subdirectory(examples)`；`add_render_example()` 与 48 个示例的 `CMakeLists.txt` **一字未改** |
+| 短 include 保持 | 所有示例继续 `#include "ModelLoader.h"` / `"ImageDump.h"` / `"FontAtlas.h"`，由拓展库 PUBLIC include 根提供，48 个 `.cpp` 无需改动 |
 
-顺带修正 5 处失效注释：旧库名 `example_common` → `frameworkExtensions`、`examples/common/ImageDump.h` → `extensions/debug/ImageDump.h`、stb 实现 TU 的新位置、示例计数 21 → 41、`AssimpModelLoader` 里「20 个不碰 .dae」改为不写死数字。
+顺带修正 5 处失效注释：旧库名 `example_common` → `frameworkExtensions`、`examples/common/ImageDump.h` → `extensions/debug/ImageDump.h`、stb 实现 TU 的新位置、示例计数 21 → 48、`AssimpModelLoader` 里「20 个不碰 .dae」改为不写死数字。
 
 ### 26.5 构建与验证
 
@@ -3663,7 +3662,7 @@ submitFrame → fetchBlocking → presentFrame
 
 | 限制 | 说明 |
 | --- | --- |
-| FreeType 仍是唯一链接期三方 | 若要把字形图集也纳入拓展层，需给它独立 `OPTIONAL` target；当前按 30.2 准入判据刻意留在示例层，库由 `setup_freetype.ps1` 生成 |
+| FreeType 是唯一链接期三方 | 已随 `FontAtlas` 纳入 `frameworkExtensions`（`RENDER_DEMO_HAS_FREETYPE` 可选）；缺失时跳过 `text_rendering` 与 `breakout`。若需要「零链接期三方」的拓展库，可把 `FontAtlas` 再拆成独立 `OPTIONAL` target |
 | assimp 依赖脚本编译 | 头文件与 DLL 由 `setup_assimp.ps1` 从源码构建，CMake 固定从 `external/assimp/bin` 取 DLL；DLL 缺失时该加载器只降级，仍可在运行期用环境变量 `RENDER_DEMO_ASSIMP_DLL` 临时换一个 DLL |
 | 依赖脚本面向 Windows | 使用 PowerShell + MSVC + CMake 本机生成器构建 `glfw3.lib` / `freetype.lib` / assimp DLL；Linux / macOS 仍需各自提供系统库，`globalConfig` 目前按 Windows 布局硬编码 |
 | 首次构建需要网络 | `external/` 不入库，fresh clone 必须先执行 `setup_external.ps1` 下载源码；仅完全离线的机器可提前准备缓存目录 |
@@ -3685,6 +3684,7 @@ pipeline_statistics 的参考面板需要一个即时 UI 渲染器。实现放�
 | `extensions/CMakeLists.txt` | 固定检查 `external/imgui/imgui.h`，缺失时 `FATAL_ERROR` 并提示运行脚本；ImGui include 目录设为 **PRIVATE**，ImGui 自身的旧代码用 `/w` 静音；`frameworkExtensions` 仍是唯一静态库 |
 | `extensions/interaction/platform/GLFWwindow.*` | UI 光标模式（`GLFW_CURSOR_NORMAL`）、鼠标按键/位置缓存、滚轮累积与 `deltaTime`；UI 模式下关闭相机鼠标视角，`F1` 在示例侧切换 |
 | `extensions/ui/UIInputAdapter.h` | 把 `InputSnapshot` 转成 `UIInputState`（`mouseDown[0..2]`、`wheel`、`deltaTime`）；`pipeline_statistics` 不再手工拼装 |
+| `extensions/ui/FontAtlas.h/.cpp` | FreeType 字形图集（`text_rendering` / `breakout` 使用），见 23.2 / 23.6；与 ImGui 无耦合 |
 
 隔离边界：`src/` 零 ImGui；示例只 `#include "UIOverlay.h"`，不接触 `imgui.h`；`external/imgui` 是构建期源码依赖（不同于 assimp 的运行期 DLL），由脚本按需拉取，fresh clone 需先执行 `powershell -ExecutionPolicy Bypass -File tools/setup_external.ps1 -Libraries imgui`。UI 的 Vulkan 资源全部经 `TextureImage` / `DeviceMemoryAllocator` 创建；每个 UI 顶点/索引缓冲使用**独立** `vkAllocateMemory`——分配器的子分配会让多个缓冲共享同一 `VkDeviceMemory`，而一个 `VkDeviceMemory` 同一时刻只能 map 一次（VUID-vkMapMemory-memory-00678），共享时 `vkMapMemory`/`vkUnmapMemory` 会连续报错。
 
@@ -4100,8 +4100,8 @@ stencil 示例还会单独抓一张 `0001_stencil-mask.ppm`：它是 depth-stenc
 | 资源与管线 | 9 组 | 资源聚合/两种管线/渲染通道/句柄 | `ShaderAssetGroup`、`GraphicsPipeline`、`ComputePipeline`、`BasicRenderPass`、`VulkanHandle` |
 | 设备资源 | 9 组 | 分配器/缓冲/纹理/输入附件/附件/工具 | `DeviceMemoryAllocator`、`BufferObject`、`TextureImage`、`TextureSamplerCombine`、`InputAttachmentView`、`ImageAttachment` |
 | 配置接口 | 4 个 | 顶点/附件/描述符/compute 配置抽象 | `IVertexInputStateGroup`、`IAttachmentDetail`、`IDescriptorSetDetail`、`ComputeLayoutConfig.h` |
-| 交互与 UI | 6 组 | 输入快照/相机策略/GLFW 适配/ImGui 覆盖层 | `InputSnapshot`、`RawInputState`、`CameraController`、`InteractionSystem`、`platform/GLFWwindow`、`UIOverlay` |
-| 示例公共 | 10 个 | 几何/视锥/调试视图/顶点与描述符配置表/字形图集 | `examples/common/*`（`FontAtlas`、`Geometry`、`Frustum`、`DebugViewMode`、`*Config.h`） |
+| 交互与 UI | 7 组 | 输入快照/相机策略/GLFW 适配/ImGui 覆盖层/字形图集 | `InputSnapshot`、`RawInputState`、`CameraController`、`InteractionSystem`、`platform/GLFWwindow`、`UIOverlay`、`FontAtlas` |
+| 示例公共 | 8 个 | 几何/视锥/调试视图/顶点与描述符配置表 | `examples/common/*`（`Geometry`、`Frustum`、`DebugViewMode`、`*Config.h`） |
 
 ### 29.2 已实施的优化
 
@@ -4670,3 +4670,4 @@ grep -rn "data/\(models\|textures\|fonts\|levels\|heightmaps\)" --exclude-dir={b
 | 重构 | `extensions/interaction/platform/{GLFWwindow.h,GLFWwindow.cpp}` + `extensions/ui/UIInputAdapter.h` + `extensions/CMakeLists.txt` + `CMakeLists.txt` + `examples/pipeline_statistics/test39.cpp` | **交互/IO 抽象阶段 3（2026-12-12）**：现象/目标：`GLFWwindow` 仍留在 `examples/common/`，与“三方库隔离在 extensions”红线不一致；`pipeline_statistics` 仍从 `MouseState/consumeScrollY/deltaTime` 手工拼 `UIInputState`。根因：阶段 2 只迁移了逻辑，平台适配器与 UI 适配器仍在示例胶水层。修复：`GLFWwindow.h/.cpp` 以 `git mv` 迁入 `extensions/interaction/platform/`，`extensions/CMakeLists.txt` 增加 `interaction/platform/*.cpp` 与 PUBLIC include 根；`example_common` 保留 `FontAtlas.cpp` 与 FreeType 策略不变；新增 header-only `UIInputAdapter.h`（`InputSnapshot → UIInputState`，按键索引 0/1/2=左/右/中，dt 下限 1 ms），pipeline_statistics 改为一行适配。48 个示例的 `#include "GLFWwindow.h"` 与 CMake 不变。验证：Debug 全量构建 0 error；gbuffer/text_rendering/breakout/pipeline_statistics(no-ui) PPM 与阶段 0 基线逐字节一致；pipeline_statistics UI `--frames 30 --verify` 返回 0、IA/VS 计数一致；0 VUID / 0 Validation Error；`breakout --self-test` 全过；`src/` 零改动。无新增脚本或资源 |
 | 重构 | `extensions/interaction/{ActionMap.h,InputSnapshot.h/.cpp,CameraController.h/.cpp}` | **交互/IO 抽象阶段 4a（2026-12-12）**：现象/目标：相机键位仍由 `Bindings` 硬编码为四个 int，无法改键或把多个键绑到同一语义动作。根因：控制器只认识“哪个键是 W/S/A/D”，没有语义动作层。修复：新增 header-only `ActionMap`（`Action{MoveForward..}`，一动作多键，`isDown`/`wasPressed` 对整组键取整体边沿）；`InputSnapshot` 增加指针版 `anyPressed(keys,count)`；`FirstPersonCameraController` 改为持有 `ActionMap`，`Bindings` 构造仅作为兼容入口；暴露 `actionMap()` 支持运行期改键。验证：Debug 全量构建 0 error；CPU 自测新增 ActionMap isDown/首次边沿/按住无重复/复合键交接/改键驱动相机，全过；gbuffer/breakout PPM 与基线逐字节一致；0 VUID / 0 Validation Error；`src/` 零改动。无新增脚本或资源 |
 | 重构 | `extensions/interaction/StateMachine.h` + `examples/breakout/test37.cpp` | **交互/IO 抽象阶段 4b（2026-12-12）**：现象/目标：breakout 的 `GameState{eMenu,eActive,eWin}` 由 `processInput`/`update` 内的 if/else 驱动，新增状态必须改两个函数与主循环。根因：状态转移与状态内行为没有多态边界。修复：新增通用 `StateMachine<Context,Input>` + `IState`（onEnter/onUpdate/onExit，transition 幂等）；breakout 改为 `MenuState/ActiveState/WinState` 三个无成员状态，`stateForPointer()` 返回函数内静态对象，`Game::tick()` 多态分发；`Game::setState()` 同步 `state` 镜像；`MenuState` 在 ENTER 切换后的同一帧调用 `applyActiveInput()+update()`，复刻迁移前“processInput + 条件 update”的帧内顺序；`Game` 仍可按值复制（自测的 return by value 安全）。验证：Debug 全量构建 0 error；`breakout --self-test` 23 项全过（新增 ENTER 进活动、W 选关、胜利 ENTER 回菜单）；`--demo --dump --frames 150` 两张 PPM 与基线逐字节一致；0 VUID / 0 Validation Error；`src/` 零改动。无新增脚本或资源 |
+| 重构 | `extensions/ui/FontAtlas.h/.cpp` + `CMakeLists.txt` + `extensions/CMakeLists.txt` + `examples/CMakeLists.txt` | **交互/IO 抽象阶段 4c（2026-12-12）**：现象/目标：`FontAtlas` 仍在 `examples/common/`，FreeType 链接挂在 `example_common`，与“三方依赖隔离在 extensions”红线不一致；缺失 FreeType 时 `breakout` 仍会构建但在运行期抛异常。根因：历史准入判据把链接期强依赖挡在拓展层之外，且 skip 条件只覆盖 `text_rendering`。修复：`FontAtlas.h/.cpp` 以 `git mv` 迁入 `extensions/ui/`，由 `frameworkExtensions` 的 `ui/*.cpp` GLOB 编译；FreeType include/宏改为 `frameworkExtensions` PRIVATE、链接 PUBLIC；`example_common` 转为 INTERFACE 仅转发 `globalConfig` + `frameworkExtensions`；`examples/CMakeLists.txt` 的 skip 条件扩展为 `text_rendering` + `breakout`；CMake 注释与 DESIGN 26.1/26.2/26.4/26.6/26.7/29.1 同步更新。验证：Debug/Release 全量构建 0 error；text_rendering 2 张 PPM、breakout 2 张 PPM 与阶段 0 基线逐字节一致；`breakout --self-test` 23 项全过；0 VUID / 0 Validation Error；`src/` 零改动。无新增脚本或资源 |

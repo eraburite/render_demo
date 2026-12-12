@@ -6,6 +6,7 @@
 #                 platform/GLFWwindow as the GLFW adapter (see DESIGN.md appendix A)
 #   model/    - loader-neutral model data + registry + built-in format loaders
 #   texture/  - stb_image / KTX 1.0 decoders
+#   ui/       - Dear ImGui overlay, UIInputAdapter, FreeType glyph atlas
 #   debug/    - PPM dump built on the core's ImageReadback
 #   raytracing/ - KHR ray tracing: capability probe, acceleration structures,
 #                 shader binding table, pipeline (see DESIGN.md 31)
@@ -21,8 +22,9 @@
 #     importer DLL is bound at run time via GetProcAddress, so there is no
 #     link-time import.  A missing DLL only makes that loader report
 #     "unavailable".
-#   * FreeType is deliberately NOT here: it needs a link-time .lib, so the glyph
-#     atlas stays in examples/common behind RENDER_DEMO_HAS_FREETYPE.
+#   * FreeType: link-time static library used by extensions/ui/FontAtlas.cpp;
+#     enabled by RENDER_DEMO_HAS_FREETYPE.  A missing library only skips
+#     text_rendering and breakout (the two examples that load a font).
 #
 # One static library (not three) is intentional: GltfModelLoader.cpp is the
 # single TU that defines STB_IMAGE_IMPLEMENTATION / TINYGLTF_IMPLEMENTATION for

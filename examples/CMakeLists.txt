@@ -21,9 +21,10 @@ foreach(example tessellation deferred terraintessellation gltfloading gltfscener
                 compute_shader physically_based_bloom area_lights text_rendering breakout
                 occlusion_query pipeline_statistics instancing model_formats
                 raytracing_basic raytracing_shadows raytracing_callable raytracing_sbtdata raytracing_reflections ray_query compute_raytracing)
-    # text_rendering is the only example with a link-time third-party dependency
-    # (FreeType); without it the target would not link, so skip it instead.
-    if(example STREQUAL "text_rendering" AND NOT RENDER_DEMO_HAS_FREETYPE)
+    # text_rendering and breakout are the only examples that include FontAtlas.h;
+    # both call FontAtlas::load() at startup.  Without FreeType the extension
+    # library ships a throwing stub, so skip them instead of failing at runtime.
+    if((example STREQUAL "text_rendering" OR example STREQUAL "breakout") AND NOT RENDER_DEMO_HAS_FREETYPE)
         message(STATUS "skipping examples/${example}: FreeType not found")
         continue()
     endif()

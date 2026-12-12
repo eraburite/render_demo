@@ -84,27 +84,24 @@ file(GLOB ENGINE_SRC CONFIGURE_DEPENDS "src/*.cpp")
 add_library(myEngine STATIC ${ENGINE_SRC})
 target_link_libraries(myEngine PUBLIC globalConfig)
 
-# frameworkExtensions (extensions/): model loaders, texture loaders, PPM dump.
-# Defined after myEngine because it uses the core's ImageReadback / typedefs.
+# frameworkExtensions (extensions/): interaction, UI, model loaders, texture
+# loaders, PPM dump.  Defined after myEngine because it uses the core's
+# ImageReadback / typedefs.
 add_subdirectory(extensions)
 
-# example_common: example-side glue compiled once (FontAtlas).
-# CONFIGURE_DEPENDS re-globs on every build, so adding a .cpp here does not need
-# a manual re-configure.  Linking frameworkExtensions PUBLIC-ly gives all 48
-# examples the extension headers and symbols without touching each example
-# target (add_render_example still links example_common + myEngine + globalConfig).
-# GLFWwindow now lives in extensions/interaction/platform/; its include root is
-# PUBLIC on frameworkExtensions, so examples keep #include "GLFWwindow.h".
-file(GLOB EXAMPLE_COMMON_SRC CONFIGURE_DEPENDS "examples/common/*.cpp")
-add_library(example_common STATIC ${EXAMPLE_COMMON_SRC})
-target_link_libraries(example_common PUBLIC globalConfig frameworkExtensions)
+# example_common: example-side headers only; all implementations now live in
+# frameworkExtensions (GLFWwindow, Camera, FontAtlas).  An INTERFACE target keeps
+# add_render_example() and all 48 example CMakeLists unchanged.
+add_library(example_common INTERFACE)
+target_link_libraries(example_common INTERFACE globalConfig frameworkExtensions)
 
-# ---- FreeType for examples/common/FontAtlas.cpp ----------------------------
+# ---- FreeType for extensions/ui/FontAtlas.cpp -----------------------------
 # Unlike assimp this is a *link-time* dependency: the glyph rasteriser is called
 # on the CPU once at load time, so there is nothing to defer.
 # tools/setup_freetype.ps1 always installs headers and static libraries into
 # external/freetype; CMake no longer probes machine-wide FreeType or LearnOpenGL
-# paths.  A missing library skips text_rendering only.
+# paths.  A missing library skips text_rendering and breakout (the only two
+# examples that include FontAtlas.h).
 #
 # The dedicated include root is deliberate: pointing at LearnOpenGL's own
 # includes/ directory also brings its GLFW/glm/stb_image copies into scope,
@@ -114,7 +111,7 @@ target_link_libraries(example_common PUBLIC globalConfig frameworkExtensions)
 unset(RENDER_DEMO_FREETYPE_DIR CACHE) # 旧版本的本机探测变量，已由脚本固定路径取代
 set(RENDER_DEMO_FREETYPE_DIR "${RENDER_DEMO_EXTERNAL_DIR}/freetype")
 if(EXISTS "${RENDER_DEMO_FREETYPE_DIR}/include")
-    target_include_directories(example_common PUBLIC "${RENDER_DEMO_FREETYPE_DIR}/include")
+    target_include_directories(frameworkExtensions PRIVATE "${RENDER_DEMO_FREETYPE_DIR}/include")
 endif()
 
 set(RENDER_DEMO_HAS_FREETYPE OFF)
@@ -123,18 +120,18 @@ if(EXISTS "${RENDER_DEMO_FREETYPE_DIR}/lib/freetype.lib")
     if(EXISTS "${RENDER_DEMO_FREETYPE_DIR}/lib/freetyped.lib")
         # 脚本同时产出 Debug / Release 静态库；混用会在 Debug 链接时触发
         # LNK4098（MSVCRT 与 MSVCRTD 冲突），所以按配置选择。
-        target_link_libraries(example_common PUBLIC
+        target_link_libraries(frameworkExtensions PUBLIC
             debug "${RENDER_DEMO_FREETYPE_DIR}/lib/freetyped.lib"
             optimized "${RENDER_DEMO_FREETYPE_DIR}/lib/freetype.lib")
         message(STATUS "FreeType: external/freetype/lib/{freetype,freetyped}.lib")
     else()
-        target_link_libraries(example_common PUBLIC "${RENDER_DEMO_FREETYPE_DIR}/lib/freetype.lib")
+        target_link_libraries(frameworkExtensions PUBLIC "${RENDER_DEMO_FREETYPE_DIR}/lib/freetype.lib")
         message(STATUS "FreeType: external/freetype/lib/freetype.lib")
     endif()
-    target_compile_definitions(example_common PUBLIC RENDER_DEMO_HAS_FREETYPE=1)
+    target_compile_definitions(frameworkExtensions PRIVATE RENDER_DEMO_HAS_FREETYPE=1)
 else()
     message(STATUS "FreeType: external/freetype/lib/freetype.lib not found; "
-                   "run tools/setup_external.ps1 -Libraries freetype (text_rendering skipped)")
+                   "run tools/setup_external.ps1 -Libraries freetype (text_rendering/breakout skipped)")
 endif()
 
 add_subdirectory(examples)
