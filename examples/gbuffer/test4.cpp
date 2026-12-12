@@ -229,7 +229,7 @@ void test(int argc, char **argv)
             // Same constants as DebugViewState::pushConstant(), so the file and
             // the on-screen view encode a channel identically.
             request.referenceScale = 5.0f;
-            request.eyePosition = camera->Position;
+            request.eyePosition = camera->position();
             request.nearPlane = 0.1f;
             request.farPlane = 100.0f;
             return request;

@@ -381,7 +381,7 @@ void test(int argc, char **argv)
 
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 3.0f, 12.0f), glm::vec3(0.0f, 1.0f, 0.0f), -90.0f,
                                            -10.0f);
-    camera->MovementSpeed = 8.0f;
+    camera->setMovementSpeed(8.0f);
     GLFWwindow window(1280, 720, camera);
 
     DeviceRequirement requirement;
@@ -534,8 +534,8 @@ void test(int argc, char **argv)
         const float aspect =
             static_cast<float>(extent.width) / static_cast<float>(extent.height > 0 ? extent.height : 1);
 
-        const glm::mat4 view = camera->GetViewMatrix();
-        glm::mat4 projection = glm::perspective(glm::radians(camera->Zoom), aspect, 0.1f, 100.0f);
+        const glm::mat4 view = camera->viewMatrix();
+        glm::mat4 projection = glm::perspective(glm::radians(camera->fovDegrees()), aspect, 0.1f, 100.0f);
         projection[1][1] *= -1.0f;
 
         PointUBO ubo;
@@ -544,7 +544,7 @@ void test(int argc, char **argv)
         }
         ubo.lightPosFar = glm::vec4(options.lightPosition, kFarPlane);
         ubo.viewProj = projection * view;
-        ubo.eye = glm::vec4(camera->Position, 1.0f);
+        ubo.eye = glm::vec4(camera->position(), 1.0f);
         ubo.flags = glm::vec4(static_cast<float>(options.debugView), options.noShadow ? 0.0f : 1.0f,
                               options.soft ? 1.0f : 0.0f, 1.0f / static_cast<float>(options.resolution));
 

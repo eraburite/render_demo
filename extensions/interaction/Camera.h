@@ -1,119 +1,81 @@
-#pragma once
+﻿#pragma once
 
 #include <glm/glm.hpp>
-#include <glm/gtc/matrix_transform.hpp>
-#include <vector>
 
-// Defines several possible options for camera movement. Used as abstraction to stay away from window-system specific
-// input methods
-enum CameraMovement { FORWARD, BACKWARD, LEFT, RIGHT };
-
-// Default camera values
-const float YAW = -90.0f;
-const float PITCH = 0.0f;
-const float SPEED = 2.5f;
-const float SENSITIVITY = 0.1f;
-const float ZOOM = 45.0f;
-
-// An abstract camera class that processes input and calculates the corresponding Euler Angles, Vectors and Matrices for
-// use in OpenGL
+// 第一人称相机模型：维护位置、欧拉角（yaw/pitch）、移动速度与视域，并保证
+// Front/Right/Up 始终由 yaw/pitch 派生、Pitch 与 FOV 始终落在合法区间。
+//
+// 职责边界：
+//   * 本类只提供“相机语义”操作（移动、旋转、缩放），不解释键盘/鼠标/滚轮；
+//   * FirstPersonCameraController 负责把输入动作与灵敏度映射到这些操作；
+//   * 角度单位统一为度，局部坐标约定 x=右、y=上、z=前。
 class Camera {
 public:
-    // camera Attributes
-    glm::vec3 Position;
-    glm::vec3 Front;
-    glm::vec3 Up;
-    glm::vec3 Right;
-    glm::vec3 WorldUp;
-    // euler Angles
-    float Yaw;
-    float Pitch;
-    // camera options
-    float MovementSpeed;
-    float MouseSensitivity;
-    float Zoom;
+    // 默认值与约束集中在此，避免匿名命名空间常量污染全局作用域。
+    static constexpr float kDefaultYawDegrees = -90.0f;
+    static constexpr float kDefaultPitchDegrees = 0.0f;
+    static constexpr float kDefaultMovementSpeed = 2.5f;
+    static constexpr float kDefaultFovDegrees = 45.0f;
+    static constexpr float kMinFovDegrees = 1.0f;
+    static constexpr float kMaxFovDegrees = 45.0f;
+    static constexpr float kMaxAbsPitchDegrees = 89.0f;
 
-    // constructor with vectors
-    Camera(glm::vec3 position = glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3 up = glm::vec3(0.0f, 1.0f, 0.0f),
-           float yaw = YAW, float pitch = PITCH) :
-        Front(glm::vec3(0.0f, 0.0f, -1.0f)), MovementSpeed(SPEED), MouseSensitivity(SENSITIVITY), Zoom(ZOOM)
-    {
-        Position = position;
-        WorldUp = up;
-        Yaw = yaw;
-        Pitch = pitch;
-        updateCameraVectors();
-    }
+    // 构造参数集中管理；后续新增相机属性时提供默认值即可保持旧调用点不变。
+    struct Config {
+        glm::vec3 position{0.0f};
+        glm::vec3 worldUp{0.0f, 1.0f, 0.0f};
+        float yawDegrees = kDefaultYawDegrees;
+        float pitchDegrees = kDefaultPitchDegrees;
+        float movementSpeed = kDefaultMovementSpeed;
+        float fovDegrees = kDefaultFovDegrees;
+    };
 
-    // constructor with scalar values
-    Camera(float posX, float posY, float posZ, float upX, float upY, float upZ, float yaw, float pitch) :
-        Front(glm::vec3(0.0f, 0.0f, -1.0f)), MovementSpeed(SPEED), MouseSensitivity(SENSITIVITY), Zoom(ZOOM)
-    {
-        Position = glm::vec3(posX, posY, posZ);
-        WorldUp = glm::vec3(upX, upY, upZ);
-        Yaw = yaw;
-        Pitch = pitch;
-        updateCameraVectors();
-    }
+    Camera();
+    explicit Camera(const Config &config);
+    // 兼容既有调用：位置 + 世界上方向 + 初始 yaw/pitch。
+    Camera(glm::vec3 position, glm::vec3 worldUp = glm::vec3(0.0f, 1.0f, 0.0f),
+           float yawDegrees = kDefaultYawDegrees, float pitchDegrees = kDefaultPitchDegrees);
 
-    // returns the view matrix calculated using Euler Angles and the LookAt Matrix
-    glm::mat4 GetViewMatrix() const
-    {
-        return glm::lookAt(Position, Position + Front, Up);
-    }
+    // ---- 只读状态 ----
+    const glm::vec3 &position() const { return m_position; }
+    const glm::vec3 &worldUp() const { return m_worldUp; }
+    const glm::vec3 &front() const { return m_front; }
+    const glm::vec3 &right() const { return m_right; }
+    const glm::vec3 &up() const { return m_up; }
 
-    // processes input received from any keyboard-like input system. Accepts input parameter in the form of camera
-    // defined ENUM (to abstract it from windowing systems)
-    void ProcessKeyboard(CameraMovement direction, float deltaTime)
-    {
-        float velocity = MovementSpeed * deltaTime;
-        if (direction == FORWARD) Position += Front * velocity;
-        if (direction == BACKWARD) Position -= Front * velocity;
-        if (direction == LEFT) Position -= Right * velocity;
-        if (direction == RIGHT) Position += Right * velocity;
-    }
+    float yawDegrees() const { return m_yawDegrees; }
+    float pitchDegrees() const { return m_pitchDegrees; }
+    float movementSpeed() const { return m_movementSpeed; }
+    float fovDegrees() const { return m_fovDegrees; }
 
-    // processes input received from a mouse input system. Expects the offset value in both the x and y direction.
-    void ProcessMouseMovement(float xoffset, float yoffset, bool constrainPitch = true)
-    {
-        xoffset *= MouseSensitivity;
-        yoffset *= MouseSensitivity;
+    // 由位置与派生基向量构造视图矩阵。
+    glm::mat4 viewMatrix() const;
 
-        Yaw += xoffset;
-        Pitch += yoffset;
-
-        // make sure that when pitch is out of bounds, screen doesn't get flipped
-        if (constrainPitch) {
-            if (Pitch > 89.0f) Pitch = 89.0f;
-            if (Pitch < -89.0f) Pitch = -89.0f;
-        }
-
-        // update Front, Right and Up Vectors using the updated Euler angles
-        updateCameraVectors();
-    }
-
-    // processes input received from a mouse scroll-wheel event. Only requires input on the vertical wheel-axis
-    void ProcessMouseScroll(float yoffset)
-    {
-        Zoom -= (float)yoffset;
-        if (Zoom < 1.0f) Zoom = 1.0f;
-        if (Zoom > 45.0f) Zoom = 45.0f;
-    }
+    // ---- 受约束的状态修改 ----
+    void setPosition(const glm::vec3 &position) { m_position = position; }
+    void setMovementSpeed(float speed);
+    // worldUp 会被归一化；零向量回退为 (0,1,0)。
+    void setWorldUp(const glm::vec3 &worldUp);
+    // pitch 会被钳制到 [-89, 89]，并同步重建 Front/Right/Up。
+    void setYawPitchDegrees(float yawDegrees, float pitchDegrees);
+    void rotateBy(float deltaYawDegrees, float deltaPitchDegrees);
+    // localDelta 为相机局部坐标：x=右、y=上、z=前。
+    void moveLocal(const glm::vec3 &localDelta);
+    // 视域角会被钳制到 [1, 45] 度；角度越小画面越“近”。
+    void setFovDegrees(float fovDegrees);
+    void adjustFovBy(float deltaDegrees);
 
 private:
-    // calculates the front vector from the Camera's (updated) Euler Angles
-    void updateCameraVectors()
-    {
-        // calculate the new Front vector
-        glm::vec3 front;
-        front.x = cos(glm::radians(Yaw)) * cos(glm::radians(Pitch));
-        front.y = sin(glm::radians(Pitch));
-        front.z = sin(glm::radians(Yaw)) * cos(glm::radians(Pitch));
-        Front = glm::normalize(front);
-        // also re-calculate the Right and Up vector
-        Right = glm::normalize(
-            glm::cross(Front, WorldUp)); // normalize the vectors, because their length gets closer to 0 the more you
-                                         // look up or down which results in slower movement.
-        Up = glm::normalize(glm::cross(Right, Front));
-    }
+    void rebuildBasis();
+
+    glm::vec3 m_position{0.0f};
+    glm::vec3 m_worldUp{0.0f, 1.0f, 0.0f};
+    glm::vec3 m_front{0.0f, 0.0f, -1.0f};
+    glm::vec3 m_right{1.0f, 0.0f, 0.0f};
+    glm::vec3 m_up{0.0f, 1.0f, 0.0f};
+
+    float m_yawDegrees = kDefaultYawDegrees;
+    float m_pitchDegrees = kDefaultPitchDegrees;
+    float m_movementSpeed = kDefaultMovementSpeed;
+    float m_fovDegrees = kDefaultFovDegrees;
 };

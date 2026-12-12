@@ -146,8 +146,8 @@ void test(int argc, char **argv)
     }
 
     // Slightly pitched down so the terrain fills the view.
-    auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 20.0f, 30.0f), glm::vec3(0.0f, 1.0f, 0.0f), YAW,
-                                           -25.0f);
+    auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 20.0f, 30.0f), glm::vec3(0.0f, 1.0f, 0.0f),
+                                           Camera::kDefaultYawDegrees, -25.0f);
     GLFWwindow window(1280, 720, camera);
 
     DeviceRequirement req;
@@ -213,7 +213,7 @@ void test(int argc, char **argv)
                                                        static_cast<float>(extent->height));
         TerrainUBO ubo;
         ubo.viewProj = matrices.proj * matrices.view;
-        ubo.eye = glm::vec4(camera->Position, 1.0f);
+        ubo.eye = glm::vec4(camera->position(), 1.0f);
         fillDraw->OnUpdateRawData(ResourceId(0, 0), frame, ubo);
         lineDraw->OnUpdateRawData(ResourceId(0, 0), frame, ubo);
 

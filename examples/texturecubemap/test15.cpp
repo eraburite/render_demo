@@ -255,7 +255,7 @@ void test(int argc, char **argv)
 
         // Cube follows the camera so its faces are always equally far away.
         const glm::mat4 skyboxModel =
-            glm::scale(glm::translate(glm::mat4(1.0f), camera->Position), glm::vec3(SKYBOX_SCALE));
+            glm::scale(glm::translate(glm::mat4(1.0f), camera->position()), glm::vec3(SKYBOX_SCALE));
         PushBlock skyboxPush{};
         skyboxPush.model = skyboxModel;
         skyboxPush.lodBias = lodBias;

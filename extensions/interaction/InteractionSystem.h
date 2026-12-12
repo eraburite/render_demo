@@ -13,7 +13,8 @@
 class InteractionSystem {
 public:
     explicit InteractionSystem(std::shared_ptr<Camera> camera = nullptr,
-                               FirstPersonCameraController::Bindings bindings = {});
+                               FirstPersonCameraController::Bindings bindings = {},
+                               FirstPersonCameraController::Settings settings = {});
 
     // 每帧调用一次，且必须在平台事件泵之后（GLFW 下是先 poolEvents() 再
     // processInputEvents()）。pressed/released 由与上一帧的比较得到。

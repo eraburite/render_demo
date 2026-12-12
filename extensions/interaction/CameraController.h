@@ -6,9 +6,8 @@
 #include "Camera.h"
 #include "InputSnapshot.h"
 
-// 相机控制策略：只负责把一帧输入映射到 Camera 的公开状态。
-// Camera 本身仍是示例共享的数据模型（Position/Front/Yaw/Pitch/Zoom 等字段
-// 被 48 个示例直接读取），这里不改变它的形状。
+// 相机控制策略：只负责把一帧输入解释为 Camera 的语义操作。
+// Camera 本身只维护状态与不变量，不感知键位、鼠标灵敏度或滚轮步进。
 class ICameraController {
 public:
     virtual ~ICameraController() = default;
@@ -17,10 +16,10 @@ public:
     virtual const Camera &camera() const = 0;
 };
 
-// 第一人称控制器：复刻阶段 2 之前 GLFWwindow 内的行为。
+// 第一人称控制器：把语义动作与鼠标/滚轮输入解释为 Camera 的状态修改。
 //   * WASD 前后左右移动；
-//   * 鼠标位移映射到 Yaw/Pitch，pitch 钳制在 [-89, 89]；
-//   * 滚轮映射到 Zoom，范围 [1, 45]；
+//   * 鼠标位移按 mouseSensitivity 映射到 yaw/pitch，pitch 由 Camera 钳制；
+//   * 每个滚轮刻度按 zoomStepDegrees 改变 FOV，FOV 由 Camera 钳制在 [1, 45]；
 //   * uiCursorMode() 为 true 时跳过鼠标视角与滚轮，WASD 仍生效。
 class FirstPersonCameraController final : public ICameraController {
 public:
@@ -32,9 +31,15 @@ public:
         int right = 0;
     };
 
-    FirstPersonCameraController(std::shared_ptr<Camera> camera, Bindings bindings);
+    // 输入到相机状态的映射参数；与 Camera 的物理约束（pitch/FOV 范围）分离。
+    struct Settings {
+        float mouseSensitivity = 0.1f;
+        float zoomStepDegrees = 1.0f;
+    };
+
+    FirstPersonCameraController(std::shared_ptr<Camera> camera, Bindings bindings, Settings settings = {});
     // 直接注入语义动作表；用于改键、复合键或后续手柄输入。
-    FirstPersonCameraController(std::shared_ptr<Camera> camera, ActionMap actions);
+    FirstPersonCameraController(std::shared_ptr<Camera> camera, ActionMap actions, Settings settings = {});
 
     void update(float deltaTime, const InputSnapshot &input) override;
     Camera &camera() override { return *m_camera; }
@@ -43,7 +48,11 @@ public:
     ActionMap &actionMap() { return m_actions; }
     const ActionMap &actionMap() const { return m_actions; }
 
+    Settings &settings() { return m_settings; }
+    const Settings &settings() const { return m_settings; }
+
 private:
     std::shared_ptr<Camera> m_camera;
     ActionMap m_actions;
+    Settings m_settings;
 };

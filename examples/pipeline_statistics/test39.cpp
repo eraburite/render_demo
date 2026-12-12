@@ -305,7 +305,7 @@ SceneGeometry loadSceneGeometry(const std::string &path)
 CameraMatrix makeReferenceCameraMatrix(const Camera &camera, vk::Extent2D extent)
 {
     CameraMatrix result;
-    result.view = camera.GetViewMatrix();
+    result.view = camera.viewMatrix();
 
     // glm::perspective 在本工程里是 OpenGL [-1,1] 深度；参考的 camera.hpp
     // 定义了 GLM_FORCE_DEPTH_ZERO_TO_ONE。这里直接构造等价的 Vulkan [0,1]
@@ -395,7 +395,7 @@ void test(int argc, char **argv)
     // 参考相机配置与等价 lookAt（见 makeReferenceCameraMatrix 的说明）。
     auto camera = std::make_shared<Camera>(glm::vec3(3.0f, -1.0f, 2.75f), glm::vec3(0.0f, 1.0f, 0.0f), -136.5f,
                                            15.25f);
-    camera->MovementSpeed = 4.0f;
+    camera->setMovementSpeed(4.0f);
     GLFWwindow window(kWidth, kHeight, camera);
 
     DeviceRequirement requirement;

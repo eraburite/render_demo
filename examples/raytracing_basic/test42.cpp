@@ -173,7 +173,7 @@ void render(const Options &options)
     // around the 2x2 quad, so --verify can measure a hit ratio strictly between
     // 0 and 1 (a full-frame hit would pass even if the miss shader never ran).
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 0.0f, 3.0f));
-    camera->Zoom = 45.0f;
+    camera->setFovDegrees(45.0f);
     GLFWwindow window(900, 640, camera);
 
     DeviceRequirement requirement;
@@ -387,8 +387,8 @@ void render(const Options &options)
         }
 
         const vk::Extent2D frameExtent = *mgr->getSwapChain()->getExtent2D();
-        const glm::mat4 view = camera->GetViewMatrix();
-        const glm::mat4 projection = glm::perspective(glm::radians(camera->Zoom),
+        const glm::mat4 view = camera->viewMatrix();
+        const glm::mat4 projection = glm::perspective(glm::radians(camera->fovDegrees()),
                                                       static_cast<float>(frameExtent.width) /
                                                           static_cast<float>(frameExtent.height),
                                                       0.1f, 100.0f);

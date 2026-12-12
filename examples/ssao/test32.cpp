@@ -288,7 +288,7 @@ void test(int argc, char **argv)
     const Options options = parseOptions(argc, argv);
 
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 0.0f, 7.0f));
-    camera->MovementSpeed = 6.0f;
+    camera->setMovementSpeed(6.0f);
     GLFWwindow window(1280, 720, camera);
     auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
 
@@ -497,8 +497,8 @@ void test(int argc, char **argv)
         const float aspect =
             static_cast<float>(swapExtent.width) / static_cast<float>(swapExtent.height > 0 ? swapExtent.height : 1);
 
-        const glm::mat4 view = camera->GetViewMatrix();
-        glm::mat4 projection = glm::perspective(glm::radians(camera->Zoom), aspect, kNearPlane, kFarPlane);
+        const glm::mat4 view = camera->viewMatrix();
+        glm::mat4 projection = glm::perspective(glm::radians(camera->fovDegrees()), aspect, kNearPlane, kFarPlane);
         projection[1][1] *= -1.0f; // Vulkan NDC y-down
 
         CameraBlock cameraBlock;

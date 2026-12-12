@@ -328,7 +328,7 @@ void test(int argc, char **argv)
                 r.layout = vk::ImageLayout::eShaderReadOnlyOptimal;
                 r.encoding = encoding;
                 r.referenceScale = 5.0f;
-                r.eyePosition = camera->Position;
+                r.eyePosition = camera->position();
                 r.nearPlane = 0.1f;
                 r.farPlane = 100.0f;
                 return r;

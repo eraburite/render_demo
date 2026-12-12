@@ -12,7 +12,7 @@
 inline CameraMatrix MakeCameraMatrix(const Camera &camera, float width, float height, float fov = 45.0f)
 {
     CameraMatrix result;
-    result.view = camera.GetViewMatrix();
+    result.view = camera.viewMatrix();
     // A minimised window reports a 0-height framebuffer; dividing by zero would
     // turn the whole projection into NaN and blank the frame.
     const float safeHeight = height > 0.0f ? height : 1.0f;
@@ -43,7 +43,7 @@ inline ObjectParams MakeSpinningModel(float seconds, const glm::vec3 &translatio
 
 inline glm::vec4 MakeEyePoint(const Camera &camera)
 {
-    return glm::vec4(camera.Position, 1.0f);
+    return glm::vec4(camera.position(), 1.0f);
 }
 
 // Collect the offscreen resolve image views of an offscreen render pass.

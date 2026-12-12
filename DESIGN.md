@@ -123,7 +123,7 @@ render_demo/
 ├── external/                       # 脚本生成、整体不入库（见 26.3）：tools/setup_external.ps1 下载/编译 glm / glfw / freetype / assimp / imgui / tinygltf / stb_image / tiny_obj_loader 到约定目录
 ├── extensions/                     # ===== 框架拓展能力（静态库 frameworkExtensions，与 src 平级，见 26）=====
 │   ├── CMakeLists.txt              # 拓展库定义 + 三方依赖策略 + assimp 运行期 DLL 探测
-│   ├── interaction/                # 输入快照 / 相机策略 / InteractionSystem；platform/ 下是 GLFW 适配器（见附录 A）
+│   ├── interaction/                # 输入快照 / 相机模型与策略 / InteractionSystem；platform/ 下是 GLFW 适配器（见附录 A）
 │   ├── ui/                         # ImGui 1.65 覆盖层、UIInputAdapter、FontAtlas（见 23 / 26.2 / 26.7）
 │   ├── model/                      # 模型加载：加载器中立数据层 / 注册表 / 插件 / 后处理流水线 / 7 种格式加载器 / 骨骼动画
 │   ├── texture/                    # 纹理加载：stb_image 通用解码 + KTX 1.0 解析
@@ -390,7 +390,7 @@ render_demo/
 
 ### 4.8 Event / SwapChain / Window
 
-- `IUnifiedWindow` 抽象窗口、surface、resize 标记；`GLFWwindow`（`extensions/interaction/platform/`）负责采集原始输入并在 `processInputEvents()` 内生成每帧 `InputSnapshot`；相机驱动由 `InteractionSystem` + `FirstPersonCameraController`（`extensions/interaction/`）完成，窗口层不再包含相机算法。`Camera` 保留为公开数据模型（`extensions/interaction/Camera.h`），48 个示例的字段访问不变。
+- `IUnifiedWindow` 抽象窗口、surface、resize 标记；`GLFWwindow`（`extensions/interaction/platform/`）负责采集原始输入并在 `processInputEvents()` 内生成每帧 `InputSnapshot`；相机驱动由 `InteractionSystem` + `FirstPersonCameraController`（`extensions/interaction/`）完成，窗口层不再包含相机算法。`Camera`（`extensions/interaction/Camera.h`）封装为只读访问器 + 受约束修改器：位置、yaw/pitch、移动速度与 FOV 私有，`Front/Right/Up` 始终由 yaw/pitch 派生，pitch/FOV 范围由类内维护；键位、鼠标灵敏度与滚轮步进等输入解释全部留在 `FirstPersonCameraController`。
 - `EventManager` 以类型名字符串索引监听器列表，`notify` 时拷贝列表再回调（避免回调中增删监听器导致迭代失效）。
 - `SwapChain` 只做「选格式/模式/范围 → 创建 → 取图像 → 建 image view → acquire/present」。
 
@@ -997,7 +997,7 @@ layout 转换与 `vkCmdCopyImageToBuffer`，其它层保持原布局。一个 PP
 | 文件 | 作用 |
 | --- | --- |
 | `GLFWwindow` | 窗口/输入/surface；ESC 退出，WASD 移动，鼠标转向，滚轮缩放 |
-| `Camera` | 位置 / Front / Right / Up + `GetViewMatrix() const` |
+| `Camera` | 位置 / yaw-pitch / 派生 Front/Right/Up / FOV；`viewMatrix()` + 受约束 setter（见 4.8） |
 | `Geometry` | `CubeVertices(color)`（36 顶点，按面复制法线/UV）、`CubeIndices()`（与 36 顶点匹配的恒等索引；各示例当前走非索引绘制，索引表仅备用） |
 | `RenderCommon` | `MakeCameraMatrix`（含 Vulkan Y 翻转；有 `float` 与 `vk::Extent2D` 两个重载，后者按当前交换链尺寸算 aspect）、`MakeSpinningModel`（绕自身 Y 自转 + 固定 -20° X 倾斜，保证任意时刻能看到 3 个面）、`MakeEyePoint`、`SwapChainImageViews`。交换链 framebuffer 与附件配置已下沉到引擎（`BasicRenderPass` + `SimpleAttachmentDetail`），旧的 `SwapChainFramebuffers` / `MakeSwapChainAttachmentDetail` 已不存在 |
 | `TextureLoader` | 以 `STBI_rgb_alpha` 解码，返回 `{pixels, width, height, channels=4, mipLevels}`；先试相对路径，失败回退 `PROJECT_ROOT_PATH` |
@@ -4100,7 +4100,7 @@ stencil 示例还会单独抓一张 `0001_stencil-mask.ppm`：它是 depth-stenc
 | 资源与管线 | 9 组 | 资源聚合/两种管线/渲染通道/句柄 | `ShaderAssetGroup`、`GraphicsPipeline`、`ComputePipeline`、`BasicRenderPass`、`VulkanHandle` |
 | 设备资源 | 9 组 | 分配器/缓冲/纹理/输入附件/附件/工具 | `DeviceMemoryAllocator`、`BufferObject`、`TextureImage`、`TextureSamplerCombine`、`InputAttachmentView`、`ImageAttachment` |
 | 配置接口 | 4 个 | 顶点/附件/描述符/compute 配置抽象 | `IVertexInputStateGroup`、`IAttachmentDetail`、`IDescriptorSetDetail`、`ComputeLayoutConfig.h` |
-| 交互与 UI | 7 组 | 输入快照/相机策略/GLFW 适配/ImGui 覆盖层/字形图集 | `InputSnapshot`、`RawInputState`、`CameraController`、`InteractionSystem`、`platform/GLFWwindow`、`UIOverlay`、`FontAtlas` |
+| 交互与 UI | 8 组 | 输入快照/相机模型与策略/GLFW 适配/ImGui 覆盖层/字形图集 | `InputSnapshot`、`RawInputState`、`Camera`、`CameraController`、`InteractionSystem`、`platform/GLFWwindow`、`UIOverlay`、`FontAtlas` |
 | 示例公共 | 8 个 | 几何/视锥/调试视图/顶点与描述符配置表 | `examples/common/*`（`Geometry`、`Frustum`、`DebugViewMode`、`*Config.h`） |
 
 ### 29.2 已实施的优化
@@ -4671,3 +4671,4 @@ grep -rn "data/\(models\|textures\|fonts\|levels\|heightmaps\)" --exclude-dir={b
 | 重构 | `extensions/interaction/{ActionMap.h,InputSnapshot.h/.cpp,CameraController.h/.cpp}` | **交互/IO 抽象阶段 4a（2026-12-12）**：现象/目标：相机键位仍由 `Bindings` 硬编码为四个 int，无法改键或把多个键绑到同一语义动作。根因：控制器只认识“哪个键是 W/S/A/D”，没有语义动作层。修复：新增 header-only `ActionMap`（`Action{MoveForward..}`，一动作多键，`isDown`/`wasPressed` 对整组键取整体边沿）；`InputSnapshot` 增加指针版 `anyPressed(keys,count)`；`FirstPersonCameraController` 改为持有 `ActionMap`，`Bindings` 构造仅作为兼容入口；暴露 `actionMap()` 支持运行期改键。验证：Debug 全量构建 0 error；CPU 自测新增 ActionMap isDown/首次边沿/按住无重复/复合键交接/改键驱动相机，全过；gbuffer/breakout PPM 与基线逐字节一致；0 VUID / 0 Validation Error；`src/` 零改动。无新增脚本或资源 |
 | 重构 | `extensions/interaction/StateMachine.h` + `examples/breakout/test37.cpp` | **交互/IO 抽象阶段 4b（2026-12-12）**：现象/目标：breakout 的 `GameState{eMenu,eActive,eWin}` 由 `processInput`/`update` 内的 if/else 驱动，新增状态必须改两个函数与主循环。根因：状态转移与状态内行为没有多态边界。修复：新增通用 `StateMachine<Context,Input>` + `IState`（onEnter/onUpdate/onExit，transition 幂等）；breakout 改为 `MenuState/ActiveState/WinState` 三个无成员状态，`stateForPointer()` 返回函数内静态对象，`Game::tick()` 多态分发；`Game::setState()` 同步 `state` 镜像；`MenuState` 在 ENTER 切换后的同一帧调用 `applyActiveInput()+update()`，复刻迁移前“processInput + 条件 update”的帧内顺序；`Game` 仍可按值复制（自测的 return by value 安全）。验证：Debug 全量构建 0 error；`breakout --self-test` 23 项全过（新增 ENTER 进活动、W 选关、胜利 ENTER 回菜单）；`--demo --dump --frames 150` 两张 PPM 与基线逐字节一致；0 VUID / 0 Validation Error；`src/` 零改动。无新增脚本或资源 |
 | 重构 | `extensions/ui/FontAtlas.h/.cpp` + `CMakeLists.txt` + `extensions/CMakeLists.txt` + `examples/CMakeLists.txt` | **交互/IO 抽象阶段 4c（2026-12-12）**：现象/目标：`FontAtlas` 仍在 `examples/common/`，FreeType 链接挂在 `example_common`，与“三方依赖隔离在 extensions”红线不一致；缺失 FreeType 时 `breakout` 仍会构建但在运行期抛异常。根因：历史准入判据把链接期强依赖挡在拓展层之外，且 skip 条件只覆盖 `text_rendering`。修复：`FontAtlas.h/.cpp` 以 `git mv` 迁入 `extensions/ui/`，由 `frameworkExtensions` 的 `ui/*.cpp` GLOB 编译；FreeType include/宏改为 `frameworkExtensions` PRIVATE、链接 PUBLIC；`example_common` 转为 INTERFACE 仅转发 `globalConfig` + `frameworkExtensions`；`examples/CMakeLists.txt` 的 skip 条件扩展为 `text_rendering` + `breakout`；CMake 注释与 DESIGN 26.1/26.2/26.4/26.6/26.7/29.1 同步更新。验证：Debug/Release 全量构建 0 error；text_rendering 2 张 PPM、breakout 2 张 PPM 与阶段 0 基线逐字节一致；`breakout --self-test` 23 项全过；0 VUID / 0 Validation Error；`src/` 零改动。无新增脚本或资源 |
+| 重构 | `extensions/interaction/{Camera.h,Camera.cpp,CameraController.h,CameraController.cpp,InteractionSystem.h/.cpp}` + `extensions/CMakeLists.txt` + `examples/common/RenderCommon.h` + 25 个示例 `test*.cpp` | **Camera 封装与内聚优化（2026-12-12）**：现象/目标：`Camera` 的 Position/Front/Yaw/Pitch/Zoom/MovementSpeed 等字段全部公开，示例可绕过 pitch/FOV 约束直接改状态；`ProcessKeyboard/ProcessMouseMovement/ProcessMouseScroll` 与数据模型耦合，`MouseSensitivity` 等输入参数也留在 Camera 内。根因：阶段 2 只把相机驱动从 GLFWwindow 迁到控制器，保留了 LearnOpenGL 的公开字段形状。修复：字段私有化，新增只读访问器、`Config` 构造参数与受约束 setter（pitch ±89、FOV 1..45、速度非负、worldUp 归一化/退化回退），`setYawPitchDegrees/rotateBy/moveLocal/setFovDegrees` 统一维护 Front/Right/Up 与状态不变量；删除 `CameraMovement` 与 `Process*`，输入解释（鼠标灵敏度、滚轮步长）下沉到 `FirstPersonCameraController::Settings`，`InteractionSystem` 构造透传 Settings；实现移入新增 `Camera.cpp`；保留原 4 参数构造函数，25 个示例与 `RenderCommon` 的字段/`GetViewMatrix` 调用机械迁移到 `position()/front()/fovDegrees()/viewMatrix()/setMovementSpeed()/setFovDegrees()`；DESIGN 4.8 / 10 / 29.1 与目录树同步更新。验证：Debug 全量构建 0 error；临时 CPU 自测覆盖初始基向量、pitch/FOV/速度约束、W/D 位移、鼠标灵敏度与 Y 轴符号、UI 模式跳过视角/滚轮、滚轮 FOV、pitch 上限，全部通过；oit `--dump` hash=`0x53a818c42425e3a3` 与既有基线一致；pipeline_statistics `--frames 5 --stats --dump` IA/VS/clipping/FS=`847746/531864/282582/129021` 与基线一致；gbuffer/heightmap_terrain/multi-lighting/csm/text_rendering `--dump`、simplest 6 s 冒烟、breakout `--self-test` 全部返回预期；0 VUID / 0 Validation Error/Warning；`src/` 零改动。无新增脚本或资源 |

@@ -360,7 +360,7 @@ glm::mat4 makeProjection(const Camera &camera, float width, float height)
 {
     const float safeHeight = height > 0.0f ? height : 1.0f;
     glm::mat4 projection =
-        glm::perspective(glm::radians(camera.Zoom), width / safeHeight, kNearPlane, kFarPlane);
+        glm::perspective(glm::radians(camera.fovDegrees()), width / safeHeight, kNearPlane, kFarPlane);
     projection[1][1] *= -1.0f;
     return projection;
 }
@@ -415,7 +415,7 @@ void test(int argc, char **argv)
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 627.5f, 800.0f), glm::vec3(0.0f, 1.0f, 0.0f), -90.0f,
                                            -45.0f);
     // The default 2.5 units/s would need 17 minutes to cross the 2623-unit map.
-    camera->MovementSpeed = 200.0f;
+    camera->setMovementSpeed(200.0f);
 
     GLFWwindow window(1280, 720, camera);
 
@@ -577,10 +577,10 @@ void test(int argc, char **argv)
         }
 
         TerrainUBO ubo;
-        ubo.view = camera->GetViewMatrix();
+        ubo.view = camera->viewMatrix();
         ubo.viewProj = makeProjection(*camera, static_cast<float>(extent.width), static_cast<float>(extent.height))
                        * ubo.view;
-        ubo.eye = glm::vec4(camera->Position, 1.0f);
+        ubo.eye = glm::vec4(camera->position(), 1.0f);
         ubo.height.z = grayscale ? 1.0f : 0.0f;
         ubo.terrain = glm::vec4(field.worldWidth(), field.worldDepth(), field.texelU(), field.texelV());
         ubo.tess = tessParameters;

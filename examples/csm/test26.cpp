@@ -584,7 +584,7 @@ void test(int argc, char **argv)
     const Options options = parseOptions(argc, argv);
 
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 2.4f, 22.0f), glm::vec3(0.0f, 1.0f, 0.0f), -90.0f, -9.0f);
-    camera->MovementSpeed = 8.0f;
+    camera->setMovementSpeed(8.0f);
     GLFWwindow window(1280, 720, camera);
 
     // The geometry stage is not enabled by default; requesting it makes the
@@ -781,13 +781,13 @@ void test(int argc, char **argv)
         const vk::Extent2D extent = *mgr->getSwapChain()->getExtent2D();
         const float aspect = static_cast<float>(extent.width) / static_cast<float>(extent.height > 0 ? extent.height : 1);
 
-        const glm::mat4 view = camera->GetViewMatrix();
+        const glm::mat4 view = camera->viewMatrix();
         glm::mat4 projection =
-            glm::perspective(glm::radians(camera->Zoom), aspect, kNearPlane, options.farPlane);
+            glm::perspective(glm::radians(camera->fovDegrees()), aspect, kNearPlane, options.farPlane);
         projection[1][1] *= -1.0f; // Vulkan NDC is y-down
 
         const CascadeSet cascades =
-            buildCascades(view, camera->Zoom, aspect, options.farPlane, lightDirection);
+            buildCascades(view, camera->fovDegrees(), aspect, options.farPlane, lightDirection);
 
         CsmUBO ubo;
         for (uint32_t i = 0; i < kMaxCascades; ++i) {
@@ -798,7 +798,7 @@ void test(int argc, char **argv)
         ubo.cascadePlaneDistances = glm::vec4(cascades.splits[0], cascades.splits[1], cascades.splits[2],
                                               cascades.splits[3]);
         ubo.lightDir = glm::vec4(lightDirection, options.farPlane);
-        ubo.eye = glm::vec4(camera->Position, 1.0f);
+        ubo.eye = glm::vec4(camera->position(), 1.0f);
         ubo.flags = glm::vec4(static_cast<float>(options.debugView), static_cast<float>(kMaxCascades),
                               options.noShadow ? 0.0f : 1.0f, 1.0f / static_cast<float>(options.resolution));
 

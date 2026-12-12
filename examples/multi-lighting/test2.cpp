@@ -323,7 +323,7 @@ void test(int argc, char **argv)
         light.specular = glm::vec4(0.8f, 0.8f, 0.75f, 1.0f);
         DirectionalLightData directional{glm::vec4(-0.4f, -1.0f, -0.6f, 0.0f),
                                          glm::vec4(0.25f, 0.25f, 0.3f, 1.0f)};
-        SpotLightData spot{glm::vec4(camera->Position, 1.0f), glm::vec4(camera->Front, 0.0f),
+        SpotLightData spot{glm::vec4(camera->position(), 1.0f), glm::vec4(camera->front(), 0.0f),
                            glm::vec4(0.9f, 0.9f, 0.8f, 1.0f),
                            glm::vec4(0.0f, glm::cos(glm::radians(18.0f)), 0.0f, 0.0f)};
         auto model = MakeSpinningModel(currentTime);

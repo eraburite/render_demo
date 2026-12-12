@@ -364,7 +364,7 @@ void test(int argc, char **argv)
     auto transparentSync = std::make_shared<CmdSyncDevice>(transparentAsset);
 
     SubpassLights lights{};
-    randomizeLights(lights, seed, camera->Position);
+    randomizeLights(lights, seed, camera->position());
 
     std::cout << "[subpasses] keys: R randomises the lights" << std::endl;
 
@@ -390,7 +390,7 @@ void test(int argc, char **argv)
 
         if (window.keyPressed(GLFW_KEY_R)) {
             seed = seed * 1664525u + 1013904223u;
-            randomizeLights(lights, seed, camera->Position);
+            randomizeLights(lights, seed, camera->position());
             std::cout << "[subpasses] lights randomised (seed " << seed << ")" << std::endl;
         }
 
@@ -418,7 +418,7 @@ void test(int argc, char **argv)
         }
 
         const CameraMatrix cameraMatrix = MakeCameraMatrix(*camera, extent);
-        lights.viewPos = glm::vec4(camera->Position, 1.0f);
+        lights.viewPos = glm::vec4(camera->position(), 1.0f);
         gbufferDraw->OnUpdateRawData(ResourceId(0, 0), frame, cameraMatrix);
         transparentDraw->OnUpdateRawData(ResourceId(0, 0), frame, cameraMatrix);
         compositionDraw->OnUpdateRawData(ResourceId(0, 3), frame, lights);
@@ -455,7 +455,7 @@ void test(int argc, char **argv)
                 r.layout = vk::ImageLayout::eShaderReadOnlyOptimal;
                 r.encoding = encoding;
                 r.referenceScale = kTargetHeight;
-                r.eyePosition = camera->Position;
+                r.eyePosition = camera->position();
                 r.nearPlane = 0.1f;
                 r.farPlane = 100.0f;
                 return r;

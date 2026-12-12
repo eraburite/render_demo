@@ -2,11 +2,12 @@
 
 #include <utility>
 
-InteractionSystem::InteractionSystem(std::shared_ptr<Camera> camera, FirstPersonCameraController::Bindings bindings) :
+InteractionSystem::InteractionSystem(std::shared_ptr<Camera> camera, FirstPersonCameraController::Bindings bindings,
+                                     FirstPersonCameraController::Settings settings) :
     m_camera(std::move(camera))
 {
     if (m_camera) {
-        m_cameraController = std::make_unique<FirstPersonCameraController>(m_camera, bindings);
+        m_cameraController = std::make_unique<FirstPersonCameraController>(m_camera, bindings, settings);
     }
 }
 

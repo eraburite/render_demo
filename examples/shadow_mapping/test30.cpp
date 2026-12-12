@@ -557,15 +557,15 @@ void test(int argc, char **argv)
         const uint32_t frame = sequence->getFrameInFlight();
         const vk::Extent2D extent = *mgr->getSwapChain()->getExtent2D();
         const float aspect = static_cast<float>(extent.width) / static_cast<float>(extent.height > 0 ? extent.height : 1);
-        const glm::mat4 view = camera->GetViewMatrix();
-        glm::mat4 projection = glm::perspective(glm::radians(camera->Zoom), aspect, kCameraNear, kCameraFar);
+        const glm::mat4 view = camera->viewMatrix();
+        glm::mat4 projection = glm::perspective(glm::radians(camera->fovDegrees()), aspect, kCameraNear, kCameraFar);
         projection[1][1] *= -1.0f;
 
         ShadowUBO ubo;
         ubo.lightSpaceMatrix = lightSpace;
         ubo.viewProj = projection * view;
         ubo.lightDir = glm::vec4(options.lightPosition, 0.0f);
-        ubo.eye = glm::vec4(camera->Position, 1.0f / static_cast<float>(options.resolution));
+        ubo.eye = glm::vec4(camera->position(), 1.0f / static_cast<float>(options.resolution));
         ubo.flags = glm::vec4(static_cast<float>(options.debugView), options.noBias ? 0.0f : 1.0f,
                               options.noPcf ? 0.0f : 1.0f, options.noShadow ? 0.0f : 1.0f);
 

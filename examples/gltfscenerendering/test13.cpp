@@ -291,7 +291,7 @@ void test(int argc, char **argv)
                                                        static_cast<float>(extent->height));
         CameraUBO ubo;
         ubo.viewProj = matrices.proj * matrices.view;
-        ubo.eye = glm::vec4(camera->Position, 1.0f);
+        ubo.eye = glm::vec4(camera->position(), 1.0f);
         draw->OnUpdateRawData(ResourceId(0, 0), frame, ubo);
 
         // Visibility is CPU state: recompute world matrices recursively and

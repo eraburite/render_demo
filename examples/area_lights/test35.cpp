@@ -371,13 +371,13 @@ void test(int argc, char **argv)
         const vk::Extent2D extent = *mgr->getSwapChain()->getExtent2D();
         const float aspect = static_cast<float>(extent.width) / static_cast<float>(extent.height > 0 ? extent.height : 1);
 
-        const glm::mat4 view = camera->GetViewMatrix();
-        glm::mat4 projection = glm::perspective(glm::radians(camera->Zoom), aspect, 0.1f, 100.0f);
+        const glm::mat4 view = camera->viewMatrix();
+        glm::mat4 projection = glm::perspective(glm::radians(camera->fovDegrees()), aspect, 0.1f, 100.0f);
         projection[1][1] *= -1.0f;
 
         SceneBlock ubo;
         ubo.viewProj = projection * view;
-        ubo.eye = glm::vec4(camera->Position, 1.0f);
+        ubo.eye = glm::vec4(camera->position(), 1.0f);
         ubo.material = glm::vec4(0.62f, 0.60f, 0.58f, options.roughness);
         ubo.params = glm::vec4(static_cast<float>(options.lights), 1.0f, options.diffuseOnly ? 1.0f : 0.0f,
                                options.twoSided ? 1.0f : 0.0f);

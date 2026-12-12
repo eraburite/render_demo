@@ -409,7 +409,7 @@ void test(int argc, char **argv)
 
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 2.2f, 10.0f), glm::vec3(0.0f, 1.0f, 0.0f), -90.0f,
                                            -8.0f);
-    camera->MovementSpeed = 6.0f;
+    camera->setMovementSpeed(6.0f);
     GLFWwindow window(1280, 720, camera);
     auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
 
@@ -681,13 +681,13 @@ void test(int argc, char **argv)
         const vk::Extent2D extent = *mgr->getSwapChain()->getExtent2D();
         const float aspect = static_cast<float>(extent.width) / static_cast<float>(extent.height > 0 ? extent.height : 1);
 
-        const glm::mat4 view = camera->GetViewMatrix();
-        glm::mat4 projection = glm::perspective(glm::radians(camera->Zoom), aspect, kNearPlane, kFarPlane);
+        const glm::mat4 view = camera->viewMatrix();
+        glm::mat4 projection = glm::perspective(glm::radians(camera->fovDegrees()), aspect, kNearPlane, kFarPlane);
         projection[1][1] *= -1.0f;
 
         SceneBlock sceneUbo;
         sceneUbo.viewProj = projection * view;
-        sceneUbo.eye = glm::vec4(camera->Position, 1.0f);
+        sceneUbo.eye = glm::vec4(camera->position(), 1.0f);
         // Only the old path consumes the thresholded buffer; mode 2 wants the
         // full radiance unless --threshold-input asks for the reference wiring.
         const bool wantBright = options.mode == 1 || (options.mode == 2 && options.thresholdInput);

@@ -216,13 +216,13 @@ void test(int argc, char **argv)
         const vk::Extent2D extent = *mgr->getSwapChain()->getExtent2D();
         const float aspect = static_cast<float>(extent.width) / static_cast<float>(extent.height > 0 ? extent.height : 1);
 
-        const glm::mat4 view = camera->GetViewMatrix();
-        glm::mat4 projection = glm::perspective(glm::radians(camera->Zoom), aspect, kNearPlane, kFarPlane);
+        const glm::mat4 view = camera->viewMatrix();
+        glm::mat4 projection = glm::perspective(glm::radians(camera->fovDegrees()), aspect, kNearPlane, kFarPlane);
         projection[1][1] *= -1.0f;
 
         GammaUBO ubo;
         ubo.viewProj = projection * view;
-        ubo.eye = glm::vec4(camera->Position, 1.0f);
+        ubo.eye = glm::vec4(camera->position(), 1.0f);
         ubo.params = glm::vec4(options.noGamma ? 0.0f : 1.0f, 0.0f, 0.0f, 0.0f);
         draw->OnUpdateRawData(ResourceId(0, 0), frame, ubo);
 

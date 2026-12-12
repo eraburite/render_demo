@@ -2,8 +2,8 @@
 # frameworkExtensions: optional capabilities layered on top of myEngine.
 #
 # Directory layout (a sibling of src/, see DESIGN.md 30):
-#   interaction/ - platform-neutral input snapshot / camera controller, plus
-#                 platform/GLFWwindow as the GLFW adapter (see DESIGN.md appendix A)
+#   interaction/ - platform-neutral input snapshot / camera model + controller,
+#                 plus platform/GLFWwindow as the GLFW adapter (see DESIGN.md appendix A)
 #   model/    - loader-neutral model data + registry + built-in format loaders
 #   texture/  - stb_image / KTX 1.0 decoders
 #   ui/       - Dear ImGui overlay, UIInputAdapter, FreeType glyph atlas
