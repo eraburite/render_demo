@@ -1,0 +1,28 @@
+sponza 资源说明
+================
+
+来源：Vulkan-Samples 数据包（Sascha Willems）
+  https://github.com/KhronosGroup/Vulkan-Samples
+  本地参考副本：D:/Vulkan-samples/data/models/sponza/
+
+模型：Crytek Sponza Atrium
+  原始作者：Frank Meinl（Crytek）
+  常见发布页：Morgan McGuire 的 Computer Graphics Archive
+  https://casual-effects.com/data/
+  许可：CC BY 3.0（署名 Crytek / Frank Meinl）
+
+文件：
+  sponza.gltf                     85,622 B，glTF 2.0 场景（13 mesh / 25 primitive / 25 材质）
+  sponza.bin                      11,887,940 B，顶点与索引
+  *.ktx                           49 张 1024 x 1024 RGBA8_UNORM（11 级 mip）
+                                  white.ktx 为 4 x 4 RGBA8_UNORM
+
+本工程只使用每个材质 pbrMetallicRoughness.baseColorTexture 指向的 25 张
+图像；其余 24 张（法线/金属粗糙度等）按原始目录完整保留，当前示例不采样。
+KTX 由 extensions/texture/KtxLoader 解码基础 mip，示例再上传为一张
+sampler2DArray 并交给 GPU 生成 mip 链。
+
+入库说明：KTX 与 sponza.bin 与源目录逐字节一致；sponza.gltf 内容相同，
+仅按仓库 .gitattributes 的 text=auto 规则把行尾统一为 LF。
+
+使用位置：examples/ssao（test32.cpp）。

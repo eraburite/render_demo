@@ -112,7 +112,7 @@ render_demo/
 │   └── ...
 ├── configuration/root_directory.h.in   # 生成 PROJECT_ROOT_PATH 宏
 ├── assets/                         # ===== 资源根（单一根，见 30；diagrams/ 供文档用，不参与运行）=====
-│   ├── models/                     # 迁移示例的模型：glTF（suzanne / deer / sphere / teapot / torusknot / venus / armor / plane / cube / samplebuilding + glass；其中 torusknot/venus 供 pipeline_statistics 的完整场景，见 25.2）、backpack/{obj,mtl,diffuse.jpg,normal.png,specular.jpg}（见 15 / 31.3）、planet/（见 19）、vampire/{dancing_vampire.dae,textures/}（见 18）、formats/{sample.pmx,pmd,x,vmd}（见 16）
+│   ├── models/                     # 迁移示例的模型：glTF（suzanne / deer / sphere / teapot / torusknot / venus / armor / plane / cube / samplebuilding + glass；其中 torusknot/venus 供 pipeline_statistics 的完整场景，见 25.2）、sponza/{sponza.gltf,sponza.bin,49 张 KTX}（SSAO 完整迁移，约 268 MB，见 21.11）、backpack/{obj,mtl,diffuse.jpg,normal.png,specular.jpg}（见 15 / 31.3）、planet/（见 19）、vampire/{dancing_vampire.dae,textures/}（见 18）、formats/{sample.pmx,pmd,x,vmd}（见 16）
 │   ├── textures/                   # awesomeface / container2（+specular）；KTX（metalplate01 / yokohama cubemap / texturearray / rocks 颜色+法线高度 / colored_glass，见 11）；breakout/ 12 张精灵与粒子贴图（见 24.3）
 │   ├── fonts/                      # Antonio-Bold.ttf + SIL OFL 许可（文字渲染的字形来源，见 23.2）
 │   ├── heightmaps/                 # iceland_heightmap.png（见 19）
@@ -200,7 +200,7 @@ render_demo/
 │   ├── gamma/{test29.cpp,shader/}                           # sRGB 纹理 + gamma 编码对拍（见 21）
 │   ├── shadow_mapping/{test30.cpp,shader/}                  # 单张 2D 深度图 + bias/PCF + depth quad（见 21）
 │   ├── point_shadow/{test31.cpp,shader/}                    # 点光源阴影：6 层深度数组 + 径向距离 + 软阴影（见 21）
-│   ├── ssao/{test32.cpp,shader/}                            # G-Buffer + 64-sample kernel + 模糊 + 环境光合成（见 21）
+│   ├── ssao/{test32.cpp,shader/}                            # Vulkan-Samples 完整迁移：sponza + 3 MRT + 64 样本 + 模糊 + 合成（见 21.11 / 25.1）
 │   ├── compute_shader/{test33.cpp,shader/}                  # compute 写存储图像 + 全屏采样（见 22.2）
 │   ├── physically_based_bloom/{test34.cpp,shader/}           # 13-tap 降采样 / tent 升采样 mip 链 vs 旧 10-pass（见 22.3）
 │   ├── area_lights/{test35.cpp,shader/}                      # LTC 面光源：64² LTC1/LTC2 查表 + 最多 32 盏灯的 SSBO（见 22.4）
@@ -1163,10 +1163,11 @@ Model m = loadModel(PROJECT_ROOT_PATH "/assets/models/deer.gltf"); // 扩展名�
 
 ### 10.3 资源策略
 
-大资源不入库：参考的 Sponza（268 MB + KTX）与 FlightHelmet（53 MB + 外置 PNG）被**轻量内嵌模型替代**——`assets/models/` 只放数据内嵌在 `.gltf` 里的 suzanne（376 KB）、deer（1.4 MB）、sphere（140 KB）、armor（1.2 MB）。因此：
+首批策略是大资源不入库：参考的 Sponza（268 MB + KTX）与 FlightHelmet（53 MB + 外置 PNG）被**轻量内嵌模型替代**——`assets/models/` 只放数据内嵌在 `.gltf` 里的 suzanne（376 KB）、deer（1.4 MB）、sphere（140 KB）、armor（1.2 MB）。因此：
 
 - 首批迁移时没有 KTX 解码器，纹理数组（`VK_IMAGE_VIEW_TYPE_2D_ARRAY`）也未实现；terraintessellation 因此改用**程序化高度场**（CPU 生成 sin/cos 叠加地形）。
 - 后续 §11 的 `KtxLoader` 与 texturearray 已补齐这两项能力；terraintessellation 于 2026-12-12 恢复参考的 KTX 高度图、6 层纹理数组与天空球，详见 10.7。
+- 2026-12-12 完整迁移 Vulkan-Samples `ssao` 时，按用户确认把参考原版的 Sponza（`sponza.gltf` / `sponza.bin` + 49 张 1024² KTX，约 268 MB）原样纳入 `assets/models/sponza/`；`GltfModelLoader` 同时学会外部 `.ktx` 的基础 mip 解码，详见 21.11 与附录 A。
 
 ### 10.4 迁移示例一览
 
@@ -1199,7 +1200,7 @@ Model m = loadModel(PROJECT_ROOT_PATH "/assets/models/deer.gltf"); // 扩展名�
 
 | 项 | 参考示例 | 本项目 | 原因 |
 | --- | --- | --- | --- |
-| 资源 | Sponza 268 MB / FlightHelmet 53 MB + KTX | 首批 13 个示例用内嵌轻量 glTF；terraintessellation 已补入 3 个 KTX（约 14 MB，见 10.7） | 保持仓库自包含；只对确实需要纹理数组的示例引入 KTX |
+| 资源 | Sponza 268 MB / FlightHelmet 53 MB + KTX | 首批 13 个示例用内嵌轻量 glTF；terraintessellation 补入 3 个 KTX（约 14 MB，见 10.7）；ssao 完整迁移补入 Sponza 全量资源（约 268 MB，见 21.11） | 保持仓库自包含；只对确实需要纹理数组/复杂场景的示例引入外部资源 |
 | UI | ImGui overlay（滑块/下拉框/复选框） | 首批示例用命令行 + 键盘；terraintessellation 已接 UIOverlay（见 10.7，其余示例见 25.2） | UIOverlay 是后续能力，按示例逐步接入 |
 | glTF 材质 | 完整 PBR + 法线贴图 + alphaMask 特化 | 简化的法线/顶点色光照；terraintessellation 使用 6 层地形纹理数组 | 无 bindless；聚焦于渲染技术（细分/几何/MRT/场景图）本身 |
 | 视锥剔除 | `vks::Frustum` 逐物体 | 多数示例简化为 clip-space 或按组剔除；terraintessellation 内置 6 平面球测试（见 10.7） | 其余示例无需独立 frustum 模块 |
@@ -1346,6 +1347,8 @@ syncOp->OnUpdateRawData(ResourceId(0, 0), 0u, ktx.data);
 
 加载器是**严格**的：压缩格式、大端文件、或行需要补齐（16-bit 且奇数宽度）都会抛出可读异常，而不是产出花屏。五类视图（2D / 2D array / cube / cube array / 3D）都在 `imageSpec()` 里正确推导。
 
+2026-12-12 起，`GltfModelLoader` 也复用该解码器处理模型外置 `.ktx`：定义 `TINYGLTF_NO_EXTERNAL_IMAGE` 后由 `decodeImage()` 按扩展名分派到 stb 或 `loadKtx`；模型图像只取基础 mip 填入 `Model::images`，上 GPU 后由 `TextureImage` 生成完整 mip 链。Sponza 的 49 张 KTX 即走此通路（见 21.11）。
+
 **⑤ 顺带修掉一个顶点属性越界**
 
 `VertexComponentTable` 里 `eTangent` 声明为 `eR32G32B32A32Sfloat`（16 字节），但 `Vertex::tangent` 是 `glm::vec3`（12 字节），偏移 44、stride 56，于是**最后一个顶点会读越界 4 字节**。此前没有示例使用切线，缺陷一直潜伏；视差映射需要切线，因此把该属性改成 `eR32G32B32Sfloat`，并同步着色器里的 `vec3 inTangent`。
@@ -1366,7 +1369,7 @@ syncOp->OnUpdateRawData(ResourceId(0, 0), 0u, ktx.data);
 | `rocks_color_rgba.ktx` | 5.4 MB | 1024² RGBA8，10 mip | parallaxmapping |
 | `rocks_normal_height_rgba.ktx` | 4.1 MB | 1024² RGBA8（RGB = 法线，A = 高度） | parallaxmapping |
 
-仍不引入 Sponza（681 MB）与 HDR cubemap（3 × 64 MB）；`texture3d` 用程序化生成的体积噪声，本来就没有外置资源。
+本批不引入 Sponza（681 MB）与 HDR cubemap（3 × 64 MB）；`texture3d` 用程序化生成的体积噪声，本来就没有外置资源。2026-12-12 完整迁移 `ssao` 时另行补入 Sponza 的 268 MB 子集（`assets/models/sponza`，见 21.11），与本批的取舍互不影响。
 
 ### 11.4 迁移示例一览
 
@@ -2744,6 +2747,8 @@ bias 与参考逐字一致：`max(0.05 * (1 - dot(n, lightDir)), 0.005)`，再�
 
 `D:/LearnOpenGL/src/5.advanced_lighting` 下 17 组例子逐个读完后的处置如下。上一批（14–23）已经覆盖了其中技术含量最高的几组；第一批补掉 HDR / Bloom / Gamma 三个"有独立渲染技术、且框架底座已经具备"的例子，第二批补 Blinn 开关和单张 2D 阴影图这两个部分覆盖项，第三批把剩下两个真正的缺口（点光源阴影、SSAO）补齐，至此该目录全部有明确处置。
 
+> **后续变更（2026-12-12）**：`examples/ssao`（test32）已按用户要求替换为 **Vulkan-Samples 完整迁移**（Sponza 场景 + 三张 MRT + R8 AO + 参考的 4x4 模糊与合成语义）。21.6 中除 SSAO 外的 LearnOpenGL 数据不变；SSAO/21.11/21.13/21.14 已按新实现改写，完整验证见 25.1 与附录 A。
+
 | 参考目录 | 处置 | 落点 / 理由 |
 | --- | --- | --- |
 | `1.advanced_lighting` | **已补齐** | `multi-lighting`（test2）加 `--blinn` + 运行期高光指数，A/B dump 见 21.8 |
@@ -2762,7 +2767,7 @@ bias 与参考逐字一致：`max(0.05 * (1 - dot(n, lightDir)), 0.005)`，再�
 | `7.bloom` | 已迁移 | `examples/bloom`（test28） |
 | `8.1.deferred_shading` | 完整/超额 | `gbuffer` / `deferred` / `subpasses` 三套实现 |
 | `8.2.deferred_shading_volumes` | 部分覆盖 | `subpasses` 有半径光的概念；参考本身仍是全屏 quad，并无真实 volume 几何 |
-| `9.ssao` | **已迁移** | `examples/ssao`（test32）：四段式 G-Buffer → AO → 模糊 → 合成（见 21.11） |
+| `9.ssao` | **已被完整版替换** | `examples/ssao`（test32）现为 Vulkan-Samples 版的四段式管线：Sponza + 3 MRT + R8 AO + 4x4 模糊 + 合成（见 21.11）；LearnOpenGL 简化版已移除 |
 
 ### 21.1 Gamma：同一张图，两种格式
 
@@ -2814,15 +2819,15 @@ HDR / Bloom 的中间结果都是 RGBA16F，而此前 `ImageDump` 只认识 RGBA
 | --- | --- |
 | 全量构建 | **32 个示例**（本章完成时）+ `myEngine` + `example_common`：0 error；链接阶段仍有仓库原有的 `LNK4098` 警告，与本轮改动无关。加入 guest/2022 的 3 个后为 **35 个**，见 22.6 |
 | Validation | 16 个带 `--dump` 的示例各抓一帧（bloom / csm / deferred / gamma / hdr / heightmap_terrain / model_loading / multi-lighting / oit / point_shadow / scene_graph / shadow_mapping / skeletal_animation / ssao / stencil / subpasses），其余 16 个交互示例按 6 s 超时终止：**32/32 全部 0 VUID / 0 Validation Error**。点阴影另跑 9 组开关（默认 / `--soft` / `--no-shadow` / 四种调试视图 / `--shadow-res 512 --soft` / `--light 3 5 -2`）、SSAO 3 组、shadow_mapping 5 组，均 0 error |
-| 可复现 | 各主帧两次 dump 的 SHA-256 完全相同：hdr `a2392afe7085…c006fe`、bloom `067c5b8a5433…ab0a52`、gamma `33fd25b730b0…7ca8`、multi-lighting `--blinn` `f7e7cae078ce…a9d75ea2476173edb`、shadow_mapping 默认 `e43d28183098…c913a09c77`、point_shadow `--soft` `6bd9f1876d0c…`、ssao `369c44add3cd…` |
+| 可复现 | 各主帧两次 dump 的 SHA-256 完全相同：hdr `a2392afe7085…c006fe`、bloom `067c5b8a5433…ab0a52`、gamma `33fd25b730b0…7ca8`、multi-lighting `--blinn` `f7e7cae078ce…a9d75ea2476173edb`、shadow_mapping 默认 `e43d28183098…c913a09c77`、point_shadow `--soft` `6bd9f1876d0c…`、ssao（完整迁移后）`e971d07f83c4…73c5c0` |
 | HDR 曝光 | exposure 1 → 2：meanAbsDiff **13.435/255**，max 24，99.62% 通道差 ≥8；`--no-hdr` 与默认仅 0.119/255 的差，符合参考"只 clamp"的弱语义 |
 | Gamma 开关 | 默认 vs `--no-gamma`：meanAbsDiff **7.089/255**，max 56，49.2% 通道差 ≥8；木纹亮度与四个光斑大小都明显不同 |
 | Bloom 开关 | 默认 vs `--no-bloom`：meanAbsDiff 0.372/255，但 **0.40%** 通道差 ≥8 且 max 255——差异集中在四个光源的半影环，正是阈值 >1 的区域；`--debug-bloom` 与默认差 64.528/255 |
 | Blinn 开关 | 默认 vs `--blinn`：meanAbsDiff **0.245/255**，max 82，1.16% 通道差 ≥8；按参考指数 `--blinn --phong-exp 8 --blinn-exp 32` 则为 0.636/255、max 91、2.19% ≥8（见 21.8） |
 | 单张阴影图 | 默认 vs `--no-shadow`：meanAbsDiff **0.901/255**，max 103，1.19% 通道差 ≥8；`--no-bias` / `--no-pcf` 与默认分别差 0.0565 / 0.0547，前者能看到条纹 acne。深度图覆盖率 0.591、几何区平均深度 0.487（见 21.9） |
 | 点光源阴影 | 默认 vs `--no-shadow`：meanAbsDiff **1.676/255**，max 58（阴影落在地板与盒子侧面）；硬 vs `--soft`：**0.512/255**，max 39——半影只在边缘，量级正确。六层覆盖率 `+X/-X/+Z/-Z = 0.25`、`-Y = 1.0`、`+Y = 0.0`（光在 y=4 上方，抬头看不见东西），符合场景几何（见 21.10） |
-| SSAO | 默认 vs `--no-ssao`：meanAbsDiff 仅 **0.122/255**，逐像素最大差 16、0.26% 通道差 ≥8。AO 图均值 0.9972、中位 1.0、最暗 0.502；仅 **4.52%** 像素 AO<0.99（其中 <0.9 占 0.78%），这批像素均值 0.941。差值小是三重原因叠加：AO 只乘环境项（`0.3·albedo·ao`）、平均只压掉 0.28%、且暗部面积极小（见 21.11 / 21.14） |
-| 两种遮挡的均值对照 | 同按"几何像素可见度"口径：点阴影硬 **0.7722**（遮挡 0.2278，22.78% 几何像素落在全遮挡区）、软 **0.6829**（0.3171，其中 32.76% 是半影）；SSAO **0.9972**（遮挡 0.0028），局部最强 0.502。三者是不同物理量：前两者是直射光的有/无，后者是环境光的接触遮蔽，量级差两个数量级是设计使然（见 21.14） |
+| SSAO（完整迁移后） | 默认 vs `--no-ssao`：meanAbsDiff **2.401/255**，max 101；默认帧通道均值 0.2786，关 SSAO 为 0.2880（AO 压暗约 3.4%）。AO 图均值 **0.968157**、最暗 0.051（13/255）；**35.15%** 像素 AO<0.99（其中 <0.90 占 9.19%）。4x4 模糊前后 meanAbsDiff 3.116/255，均值 0.968157→0.967984（见 21.11 / 21.14） |
+| 两种遮挡的均值对照 | 同按"几何像素可见度"口径：点阴影硬 **0.7722**（遮挡 0.2278，22.78% 几何像素落在全遮挡区）、软 **0.6829**（0.3171，其中 32.76% 是半影）；SSAO **0.9682**（遮挡 0.0318），局部最强 0.051，9.19% 像素低于 0.90。三者是不同物理量：前两者是直射光的有/无，后者是环境光的接触遮蔽；Sponza 的几何密度远高于旧盒子场景，所以均值与局部最小值都低得多（见 21.14） |
 | 帧槽位回归 | 修完 21.12 的共享标志后，ssao / point_shadow / bloom 在 `--dump-after 1..4` 下输出逐字节相同；bloom 帧均值回到 `(0.247958, 0.244486, 0.2749)` |
 | 回读格式 | RGBA16F PPM 的 `eToneMap` 输出正常：`hdr-color` / `scene-bright` / `bloom-final` 均有非零均值，证明 half→float 解码与固定 Reinhard 编码正确 |
 
@@ -2871,18 +2876,28 @@ HDR / Bloom 的中间结果都是 RGBA16F，而此前 `ImageDump` 只认识 RGBA
 - 光源固定（参考让它随 `sin(time)` 移动），场景换成地板 + 6 个盒子；这样 `--dump` 可复现，同时六个面都有内容。
 - 开关：`--soft` / `--no-shadow` / `--shadow-res N` / `--debug-shadow`（阴影项）/ `--debug-depth`（径向深度）/ `--debug-map`（图中深度）/ `--debug-diff`（两者相减）/ `--light x y z`。dump 会把 6 层深度图**逐层**写成 `shadow-face0..5.ppm`，比参考的"贴一个面到 quad"更能暴露层写错。
 
-### 21.11 SSAO：四段式延迟管线
+### 21.11 SSAO：Vulkan-Samples 完整迁移（替换 LearnOpenGL 简化版）
 
-`examples/ssao`（test32）按参考的四段照搬，全部落在示例层：
+2026-12-12 按用户要求把 `examples/ssao`（test32）整体替换为 `D:/Vulkan-samples/examples/ssao` 的完整复刻。参考场景不再是盒子，而是 Crytek Sponza（`assets/models/sponza`，`sponza.gltf/bin` + 49 张 KTX，其中 48 张 1024²、`white.ktx` 4×4，约 268 MB）。四段全部落在示例层：
 
-1. **G-Buffer**：`GBufferAttachmentDetail` 三张 RGBA16F（视空间 position / normal / albedo）+ 深度，MRT 一次写出。position 的 w 存 1 表示"有几何"，SSAO 靠它跳过背景，省掉一次深度纹理比较。
-2. **SSAO**：64 样本半球 kernel 走 std430 SSBO（`vec3` 强制 16 B 步长，CPU 侧 `alignas(16)` + `static_assert`），每像素用 4×4 RGBA8 噪声纹理（`eRepeat`）旋转 TBN；radius 0.5、bias 0.025、`smoothstep` 距离剔除、`ao = 1 - sum/64`，与 `9.ssao.fs` 逐行对应。
-3. **模糊**：4×4 box blur，单独一个 offscreen pass。
-4. **合成**：AO **只调制环境项**，直射光不受影响——这是参考的语义，也是"关掉 SSAO 画面只是亮一点"的原因。
+1. **G-Buffer**：示例内 `SsaoAttachmentDetail` 定义三张 MRT，格式逐项对齐参考：`RGBA32F` 视空间位置（w 存线性深度）、`RGBA8` 编码法线、`RGBA8` 反照率 + 深度，一次绘制写出。现有 `GBufferAttachmentDetail` 的法线是 RGBA32F，因此没有复用。
+2. **SSAO**：全分辨率 `R8`。64 样本 kernel 走 1024 B UBO（std140 vec4 数组），4×4 RGBA8 噪声（`eRepeat`）旋转 TBN；radius 0.3、bias 0.025、`smoothstep` 距离剔除、`ao = 1 - sum/64`。kernel 尺寸/半径通过 `layout(constant_id = 0/1)` 特化常量注入，CPU 端用 `GraphicsPipelineConfig::addSpecialization`。
+3. **模糊**：参考的 4×4 box blur（循环 `[-2,2)`，16 抽头），独立 `R8` offscreen pass。
+4. **合成**：view-space 原点光源，`NdotL = max(0.5, dot(n, l))`；`ssao` 打开时输出 `ao · albedo · NdotL`，`ssaoOnly` 直接输出 AO，`ssaoBlur` 在原始/模糊 AO 之间切换。
 
-与参考的差异都写在示例头部：随机种子固定为 12345（参考用未播种的 `default_random_engine`，dump 不可复现）；`noiseScale` 由 800/600 硬编码改成按实际分辨率从 UBO 传入；场景换成手工摆放的盒子 + 调色板实例色，墙角接触处的暗边才看得清；AO / 模糊缓冲用 RGBA16F 把标量复制到 RGB，复用既有 `ImageDump` 通道，不必为新格式加 R32F 回读编码。
+资源与描述符适配：
 
-开关只有 `--no-ssao` 与 `--debug-ao`（把 AO 图直接贴到交换链），后者是判断"暗的是遮蔽还是光照"的唯一可靠手段。
+- `GltfModelLoader` 通过 `TINYGLTF_NO_EXTERNAL_IMAGE` + `decodeImage()` 支持外部 `.ktx`（只取基础 mip 填 `Model::images`，上 GPU 后由 `TextureImage` 生成 mip 链）。
+- 参考逐 primitive 绑定 `baseColorTexture`；本工程把 25 张被材质引用的 baseColor 去重为一张 `sampler2DArray`（`white.ktx` 4×4 最近邻放大到 1024），逐 primitive 用 `DrawRange` 的 `float3` push constant 选层，避免为单个示例引入 bindless。
+- 模型按 `PreTransformVertices`（`flattenScene`）加载，不去重、不生成法线/切线；贴图采样器 `MIRRORED_REPEAT` + 线性 + mip + 各向异性，与 `vkglTF` 一致。
+- 交换链 `B8G8R8A8_UNORM`（参考不是 sRGB）；相机 60°/0.1/64、Vulkan [0,1] 深度。参考用「模型 FlipY + 投影不翻 Y」；本工程用「模型不翻 + 投影翻 Y」的等价形式，初始 eye `(1, 0.75, 0)`、yaw 180°——该视角与参考截图同向，直视走廊尽头的狮面浮雕。
+- 场景贴图按参考 `ImageBaseColor` 的意图真正采样。仓库自带的官方截图是未贴图旧图；本移植默认显示贴图。
+
+开关与 UI：`UIOverlay` 复刻参考 ImGui 的三个复选框（Enable SSAO / SSAO blur / SSAO pass only），CLI 为 `--no-ssao` / `--no-blur` / `--ssao-only`，另加 `--no-ui` / `--frames` / `--dump` / `--dump-after`。`--dump` 同时输出 frame、raw AO、blur AO、position、normal、albedo 六张 PPM。
+
+刻意差异：随机种子固定为 12345（kernel）与 98765（噪声），参考用 `time(nullptr)`；噪声纹理用 RGBA8 UNORM（参考 RGBA32F），框架统一创建的采样器是线性过滤；离屏附件固定为启动时的 1280×720，窗口缩放不重建；合成 shader 与参考一样只写 rgb，dump 时关闭 alpha 覆盖判定。
+
+实测（1280×720，Debug + Validation）：AO 均值 0.968157、最暗 0.051，35.15% 像素 <0.99、9.19% <0.90；模糊前后 meanAbsDiff 3.116/255；`--no-ssao` 帧通道均值 0.2880 vs 默认 0.2786（meanAbsDiff 2.401/255，max 101）；`--dump-after 1..4` 的六张 PPM MD5 完全一致；全部路径 0 VUID / 0 Validation Error / Warning。
 
 ### 21.12 两个新示例暴露的帧槽位 bug
 
@@ -2895,16 +2910,18 @@ HDR / Bloom 的中间结果都是 RGBA16F，而此前 `ImageDump` 只认识 RGBA
 - 两个示例在 `--dump-after 1..4` 下输出逐字节相同，`bloom` 的帧均值也回到与上一轮完全一致的 `(0.247958, 0.244486, 0.2749)`。
 - 这类"奇数帧空白"的排查顺序可以固化为：先看 `--dump-after` 奇偶是否一致，再看该集合的 `shared` 标志与上传时的 frame 参数，最后才怀疑坐标/矩阵。
 
+> 2026-12-12 完整迁移后的 ssao 仍遵守该约定：SSAO 集合按帧非共享，kernel/noise 对每个 in-flight 槽位各上传一次；`--dump-after 1..4` 的六张 PPM 逐字节一致（见 21.11）。
+
 ### 21.13 剩余缺口与限制
 
 | 项 | 现状 | 后续 |
 | --- | --- | --- |
 | 点光源阴影 | ✅ 已迁移：`examples/point_shadow`（见 21.10） | 用 6 层 2D 数组 + 手算面 UV 代替 cubemap；若要 `samplerCubeShadow`，需给 `ImageAttachment` 暴露 `vk::ImageViewType`、并让 `TextureImageSpec` 支持 `compareEnable` |
-| SSAO | ✅ 已迁移：`examples/ssao`（见 21.11） | 固定 64 样本 + 4×4 固定噪声；后续可加 kernel 尺寸/半径运行期参数、temporal 去噪 |
+| SSAO | ✅ 完整迁移：`examples/ssao`（Vulkan-Samples 版，见 21.11） | 固定 64 样本 + 4×4 固定噪声 + 特化常量；逐 primitive push 层号选材质。后续可加逐材质 bindless 绑定、窗口缩放重建离屏附件、temporal 去噪 |
 | Blinn 开关 | ✅ 已补齐：`multi-lighting --blinn`（见 21.8） | 参考 A/B 已可脚本化；若要逐像素对齐参考，需同时换地板/单点光场景 |
 | 单张阴影图 | ✅ 已迁移：`examples/shadow_mapping`（见 21.9） | 固定光盒 `[-10,10]` / `near=1` / `far=7.5` 与参考一致；移动物体出盒会失去阴影，大场景应改用 CSM 的视锥拟合 |
 | 点阴影面数 | 固定 6 层、1024²，`--shadow-res` 只改分辨率 | 面分辨率与层数是 blueprint 常量，改层数需同步 GS `invocations`（同 CSM 的三处手工同步） |
-| SSAO 强度 | AO 均值 0.9972、中位 1.0、最暗 0.502，只有 4.52% 像素 AO<0.99 | 参考场景有背包褶皱所以更明显；我们的盒子是大平面，遮蔽只落在接触带上。实测 radius 0.5 / 1.0 / 2.0 对应平均遮挡 0.28% / 0.75% / 2.08%，随半径近似线性，说明公式与 kernel 正确，弱的是场景而不是实现 |
+| SSAO 强度 | Sponza 场景 AO 均值 0.968157、最暗 0.051，35.15% 像素 AO<0.99、9.19% <0.90 | 参考场景几何密度高（柱廊、窗帘、浮雕），接触遮蔽比旧盒子场景明显得多；均值下降 3.2%，画面 meanAbsDiff 2.401/255。radius/bias/kernel 与参考一致，强弱由场景本身决定 |
 | HDR dump | `eToneMap` 用固定 Reinhard，不读 exposure | 需要曝光相关对照时看交换链帧的 `eColor` dump |
 | Bloom 模糊 | 全分辨率 10-pass，无 mip 降采样 | 与参考一致；大分辨率下 GPU 时间明显高于其它示例（本场景 0.745 ms @1280×720） |
 | 常量重复 | 光源位置/颜色同时写在 cpp 与 fragment shader | 与既有示例风格一致；需用启动断言或生成宏消除 |
@@ -2913,22 +2930,22 @@ HDR / Bloom 的中间结果都是 RGBA16F，而此前 `ImageDump` 只认识 RGBA
 
 两者都输出一张 [0,1] 的"可见度"缓冲（1 = 完全可见），但物理含义和分布形状完全不同。统一口径"只看几何像素"后：
 
-| 指标 | 点阴影（硬，3.2.1） | 点阴影（软，3.2.2） | SSAO（9.ssao） |
+| 指标 | 点阴影（硬，3.2.1） | 点阴影（软，3.2.2） | SSAO（Vulkan-Samples 版） |
 | --- | --- | --- | --- |
 | 缓冲含义 | 直射光遮挡 `shadow` | 同上，20 抽头平均 | 环境光遮蔽 `ao` |
-| 屏幕几何覆盖率 | 44.39% | 44.39% | 100%（相机在房间内） |
-| 可见度均值（几何区） | **0.7722** | **0.6829** | **0.9972** |
-| 遮挡均值 | 0.2278 | 0.3171 | 0.0028 |
-| 全遮挡（≥0.98）占比 | 22.78% | 14.57% | 0.00% |
-| 半影 / 中间值占比 | 0.00%（二值） | 32.76% | 4.52%（AO<0.99） |
-| 局部最强遮挡 | 1.00 | ~1.00（盘心） | 0.50（接触边） |
-| 对最终画面影响 | 1.676/255 | — | 0.122/255 |
+| 屏幕几何覆盖率 | 44.39% | 44.39% | 100%（相机在 Sponza 走廊内） |
+| 可见度均值（几何区） | **0.7722** | **0.6829** | **0.9682** |
+| 遮挡均值 | 0.2278 | 0.3171 | 0.0318 |
+| 全遮挡（≥0.98）占比 | 22.78% | 14.57% | —（连续值，AO 最暗 0.051） |
+| 半影 / 中间值占比 | 0.00%（二值） | 32.76% | 35.15%（AO<0.99，其中 9.19% <0.90） |
+| 局部最强遮挡 | 1.00 | ~1.00（盘心） | 0.949（1 − 0.051） |
+| 对最终画面影响 | 1.676/255 | — | 2.401/255 |
 
 三点值得记下的结论：
 
 1. **软阴影的平均遮挡比硬阴影高 39%**（0.3171 vs 0.2278）。直觉上"模糊"应该只改边界，但圆盘 PCF 把阴影外沿按 penumbra 半径向外扩，地面又被大面积照亮，于是总遮挡面积反而增加；只有盘心仍是全不透明。这也解释了为什么硬 vs 软的画面差只有 0.512/255——差异全部集中在边界带上。
-2. **SSAO 的均值不能只看一个数**。0.9972 的平均值会让人误以为"没生效"，但分布是长尾：4.52% 的像素低于 0.99、其中该批像素均值 0.941，最暗到 0.502。用"受影响像素占比 + 局部最小值"描述比均值有信息量。
-3. **对画面的实际影响与遮挡均值不成比例**。遮挡均值相差 1:81（0.0028 vs 0.2278），但对整帧的影响只差 1:14（0.122 vs 1.676）。拆开看是两个比例相乘：受影响面积 4.52% : 22.78% ≈ 1:5，单像素损失约 1:3（SSAO 只乘环境项 `0.3·albedo·ao` 且压得浅，阴影直接消掉 `diffuse+specular`）。所以比较"技术强度"必须同时看缓冲统计量、受影响面积和它进入光照方程的方式，单看任何一个都会误判。
+2. **SSAO 的均值不能只看一个数**。Sponza 的 AO 均值 0.9682，看上去只压暗 3.2%，但分布同样是长尾：35.15% 的像素低于 0.99、9.19% 低于 0.90，局部最暗到 0.051。柱脚、拱券与浮雕接触带都有接近全黑的环境光遮蔽；"受影响像素占比 + 局部最小值"比均值有信息量得多。
+3. **遮挡均值与画面影响不成正比**。硬阴影的平均遮挡是 SSAO 的 **7.2 倍**（0.2278 vs 0.0318），但画面 meanAbsDiff 反而更低（1.676 vs 2.401）。拆开看：SSAO 覆盖了 35.15% 的像素，是阴影受影响面积（22.78%）的 1.5 倍；而且它乘的是 `albedo·max(0.5, N·L)` 整项（贴图颜色越亮、被压得越多），阴影只在其覆盖区内消掉直射项。所以比较两种技术的"强度"必须同时看缓冲统计量、受影响面积和它进入光照方程的方式，单看任何一个都会误判。
 
 ---
 
@@ -3368,7 +3385,7 @@ Vulkan 的 NDC +y 指向 framebuffer 下方，与 GL 相反。所以要把参考
 | **C 本轮新增** | 本章新迁（test38–test40） |
 | **D 未迁移** | 无对应实现，按原因归到 25.6 的缺口表 |
 
-统计：**A 22 / B 29 / C 3 / D 28 = 82**（光线追踪 6 项直接迁移记为 A、`computeraytracing` 由 SDF 降级路径间接覆盖记为 B，见第 27 章）。下表按目录字母序逐项列出（编号即 `ls -d examples/*/` 的顺序）：
+统计：**A 23 / B 28 / C 3 / D 28 = 82**（光线追踪 6 项直接迁移记为 A、`computeraytracing` 由 SDF 降级路径间接覆盖记为 B，见第 27 章；`ssao` 在 2026-12-12 完整迁移后由 B 升为 A）。下表按目录字母序逐项列出（编号即 `ls -d examples/*/` 的顺序）：
 
 | # | 示例 | 状态 | 对应 / 原因 |
 | --- | --- | --- | --- |
@@ -3436,7 +3453,7 @@ Vulkan 的 NDC +y 指向 framebuffer 下方，与 GL 相反。所以要把参考
 | 62 | shadowmappingomni | B | test31 point_shadow（LearnOpenGL 3.2.x） |
 | 63 | specializationconstants | B | test8 tessellation 已用 specialization constant |
 | 64 | sphericalenvmapping | B | test15 texturecubemap |
-| 65 | ssao | B | test32 ssao（LearnOpenGL SSAO） |
+| 65 | ssao | **A** | test32 ssao：Vulkan-Samples 完整迁移（Sponza + 3 MRT + R8 AO + 模糊 + 合成，见 21.11） |
 | 66 | stencilbuffer | A | test20 stencil（13） |
 | 67 | subpasses | A | test19（12） |
 | 68 | terraintessellation | A | test11（10.4） |
@@ -4015,10 +4032,11 @@ python tools/gltf2obj.py assets/models/deer.gltf /tmp/deer.obj             # 用
 ./build/examples/point_shadow/point_shadow --debug-diff --dump           # R=片元距离，G=图中距离
 ./build/examples/point_shadow/point_shadow --shadow-res 512 --soft --dump
 ./build/examples/point_shadow/point_shadow --light 3 5 -2 --dump         # 换光位，六个面的覆盖率会变
-./build/examples/ssao/ssao --dump                                        # 四段式：G-Buffer -> AO -> 模糊 -> 合成
-./build/examples/ssao/ssao --no-ssao --dump                              # 关遮蔽，只差环境项
-./build/examples/ssao/ssao --debug-ao --dump                             # 把 AO 图直接贴到屏幕
-                                                                         # dump 同时给出 ssao-raw / ssao-blur / position / normal
+./build/examples/ssao/ssao --no-ui --dump                                # Sponza 四段式：G-Buffer -> AO -> 模糊 -> 合成
+./build/examples/ssao/ssao --no-ui --no-ssao --dump                      # 关遮蔽，只差 AO 项
+./build/examples/ssao/ssao --no-ui --no-blur --dump                      # 合成直接读原始 AO
+./build/examples/ssao/ssao --no-ui --ssao-only --dump                    # 把 AO 图直接贴到屏幕
+                                                                         # dump 同时给出 ssao-raw / ssao-blur / position / normal / albedo
 
 # guest/2022（见 22）：compute 存储图像 / mip 链 bloom / LTC 面光源
 ./build/examples/compute_shader/compute_shader --size 60 --time 1.5 --dump
@@ -4172,7 +4190,7 @@ stencil 示例还会单独抓一张 `0001_stencil-mask.ppm`：它是 depth-stenc
 | P2 | CSM 稳定级联 | 光空间 AABB 未吸附到 texel 网格，移动相机会抖 | 按 cascade 的 world-per-texel 取整光空间平移 |
 | P3 | 阴影滤波 | 固定 3×3 手写 PCF | 换 `sampler2DArrayShadow` 硬件比较，开放半径 / PCSS |
 | P1 | 点光源阴影 | ✅ `examples/point_shadow` 已覆盖 3.2.1 / 3.2.2（见 21.10） | 6 层 2D 深度数组 + 手算面 UV；若要真 `samplerCubeShadow`，需给 `ImageAttachment` 加 viewType、给 `TextureImageSpec` 加 compareEnable |
-| P1 | SSAO | ✅ `examples/ssao` 已覆盖 9.ssao（见 21.11） | 复用 MRT + SSBO kernel + 4×4 noise；种子已固定，dump 可复现 |
+| P1 | SSAO | ✅ `examples/ssao` 已完整迁移 Vulkan-Samples 版（见 21.11 / 25.1） | 3 MRT + UBO kernel + 特化常量 + 材质纹理数组；种子固定，dump 可复现；后续可接 bindless |
 | P2 | Blinn 开关 | ✅ `multi-lighting --blinn` 已支持运行期切换与 A/B dump（见 21.8） | 若要逐像素复现参考 1，再补一块地板 + 单点光的专用场景 |
 | P2 | 单张阴影图 | ✅ `examples/shadow_mapping` 已覆盖 3.1.1–3.1.3（见 21.9） | 固定光盒不随视锥拟合；大场景继续用 CSM |
 | P3 | 延迟光照体 | `subpasses` 已有全屏合成，无球体 volume 几何 | 参考 8.2 实际只是半径剔除；若要真 volume 需 stencil/背面深度剔除 |
@@ -4571,7 +4589,7 @@ grep -rn "data/\(models\|textures\|fonts\|levels\|heightmaps\)" --exclude-dir={b
 | 历史实现 | `MyRenderPass`/`GBufferRenderPass`/`OffscreenRenderPass`/`PostProcessRenderPass` 已由 `BasicRenderPass + IAttachmentDetail` 取代，旧源码已删除（可从 git `Initial commit` 追溯） |
 | 间接 dispatch | ✅ 已实现（`IndirectDispatch{buffer, offset}` → `vkCmdDispatchIndirect`）；尚无示例使用，GPU 决定工作量的场景需自行保证 `VkDispatchIndirectCommand` 的可见性（写它的 pass 之后要有屏障） |
 | 代码卫生清理 | 已删除 `src/legacy/`（37 个历史文件）、engine 侧 `GLFWwindow.cpp`/`GLFWwindowUtils.h`（`window_utils` 从未被调用）、根目录旧 shader 副本（`shader/{lighting,mrt,deferred}.*`）；示例遗留的 `triangle`/`texture_triangle`/`mirror` shader 本就不存在。全部可从 git `Initial commit` 追溯 |
-| Vulkan-Samples 覆盖 | `D:/Vulkan-samples/examples` 共 82 个示例，直接迁移 22 个、间接覆盖 29 个、新增 3 个，仍有 28 个未迁移（多为设备扩展 / headless）；光线追踪 7 项已在第 27 章迁移，逐项原因见 25.1 |
+| Vulkan-Samples 覆盖 | `D:/Vulkan-samples/examples` 共 82 个示例，直接迁移 23 个、间接覆盖 28 个、新增 3 个，仍有 28 个未迁移（多为设备扩展 / headless）；光线追踪 7 项已在第 27 章迁移，ssao 于 2026-12-12 完整迁移，逐项原因见 25.1 |
 | Validation 状态 | VUID 与 `WRITE_AFTER_WRITE`/`READ_AFTER_WRITE` hazard 全部为 0；offscreen/GBuffer 每帧独立附件组，`eSwapChain` 依赖已覆盖 depth 写入，见 4.14；48 个示例的回归扫描见 22.6 / 23.7 / 24.8 / 25.5 / 16.6 / 27.8 |
 | 加速结构描述符 | ✅ 已实现（2026-12-12）：`RayTracingComponent` 组件表 + `rt::AccelerationStructureView`（`IDeviceResource`），`GraphicsPipeline` / `ComputePipeline` 均可直接绑定 TLAS；`ray_query` 已回到 fragment 阶段，见 27.7 |
 | 交换链图像回读 | ✅ 已实现（见 12.2 / 13）：swapchain 申请了 `eTransferSrc`，`LoopSequence::getImageIndex()` 定位当前帧，`--dump` 可抓合成后的交换链帧；S8 平面回读见 13.4 |
@@ -4718,4 +4736,5 @@ grep -rn "data/\(models\|textures\|fonts\|levels\|heightmaps\)" --exclude-dir={b
 | 重构 | `extensions/interaction/{Camera.h,Camera.cpp,CameraController.h,CameraController.cpp,InteractionSystem.h/.cpp}` + `extensions/CMakeLists.txt` + `examples/common/RenderCommon.h` + 25 个示例 `test*.cpp` | **Camera 封装与内聚优化（2026-12-12）**：现象/目标：`Camera` 的 Position/Front/Yaw/Pitch/Zoom/MovementSpeed 等字段全部公开，示例可绕过 pitch/FOV 约束直接改状态；`ProcessKeyboard/ProcessMouseMovement/ProcessMouseScroll` 与数据模型耦合，`MouseSensitivity` 等输入参数也留在 Camera 内。根因：阶段 2 只把相机驱动从 GLFWwindow 迁到控制器，保留了 LearnOpenGL 的公开字段形状。修复：字段私有化，新增只读访问器、`Config` 构造参数与受约束 setter（pitch ±89、FOV 1..45、速度非负、worldUp 归一化/退化回退），`setYawPitchDegrees/rotateBy/moveLocal/setFovDegrees` 统一维护 Front/Right/Up 与状态不变量；删除 `CameraMovement` 与 `Process*`，输入解释（鼠标灵敏度、滚轮步长）下沉到 `FirstPersonCameraController::Settings`，`InteractionSystem` 构造透传 Settings；实现移入新增 `Camera.cpp`；保留原 4 参数构造函数，25 个示例与 `RenderCommon` 的字段/`GetViewMatrix` 调用机械迁移到 `position()/front()/fovDegrees()/viewMatrix()/setMovementSpeed()/setFovDegrees()`；DESIGN 4.8 / 10 / 29.1 与目录树同步更新。验证：Debug 全量构建 0 error；临时 CPU 自测覆盖初始基向量、pitch/FOV/速度约束、W/D 位移、鼠标灵敏度与 Y 轴符号、UI 模式跳过视角/滚轮、滚轮 FOV、pitch 上限，全部通过；oit `--dump` hash=`0x53a818c42425e3a3` 与既有基线一致；pipeline_statistics `--frames 5 --stats --dump` IA/VS/clipping/FS=`847746/531864/282582/129021` 与基线一致；gbuffer/heightmap_terrain/multi-lighting/csm/text_rendering `--dump`、simplest 6 s 冒烟、breakout `--self-test` 全部返回预期；0 VUID / 0 Validation Error/Warning；`src/` 零改动。无新增脚本或资源 |
 | 示例 | `examples/terraintessellation/{test11.cpp,CMakeLists.txt,shader/terrain.*,shader/skysphere.*,shader/*.hpp}` + `assets/textures/{terrain_heightmap_r16.ktx,terrain_texturearray_rgba.ktx,skysphere_rgba.ktx,terraintessellation_source_attribution.txt}` + `DESIGN.md` | **terraintessellation 完整迁移（2026-12-12）**：现象/目标：首批 test11 是程序化高度场简化版，缺参考的 KTX 高度图位移、6 层纹理数组、天空球、视锥剔除、pipeline statistics 与 UI；直接运行简化版（实体/线框）未复现 VUID/Validation Error。根因：首批为规避 KTX/纹理数组依赖做了降级。修复：按参考重写 4 个地形着色器并新增 skyvert/skyfrag；64×64 控制点 / 3969 patch / 15876 索引；TCS 屏幕空间细分 + 6 平面剔除；6 层纹理数组 + 天空球；QueryPool/UIOverlay；相机按 pipeline_statistics 的等价关系换算；交换链改 B8G8R8A8_UNORM；新增 `--no-tessellation/--no-ui/--dump/--dump-after/--frames/--stats`。验证：默认 VS=9042/TE=104666 与参考实机一致，PPM 与官方截图 meanAbsDiff=1.72/255；wireframe/无细分 PPM 正常；四路径 0 VUID / 0 Validation Error/Warning；`src/`、`extensions/` 零改动；会话中 VS 更新至 18.13 暂用 Ninja/cl 构建。新增资源如上 |
 | 重构 | `extensions/raytracing/{AccelerationStructureView.h,AccelerationStructureView.cpp,RayTracingCommon.h,RayTracingCommon.cpp}` + `examples/common/DescriptorLayoutConfig.h` + `src/SwapChain.cpp` + `examples/ray_query/{test47.cpp,CMakeLists.txt,shader/scene.vert,shader/scene.frag}` + `examples/{raytracing_basic/test42.cpp,raytracing_shadows/test43.cpp,raytracing_callable/test44.cpp,raytracing_sbtdata/test45.cpp,raytracing_reflections/test46.cpp,compute_raytracing/test48.cpp}` + `DESIGN.md` | **raytracing 家族整理与加速结构描述符能力（2026-12-12）**：现象/目标：① `ray_query` 因公共描述符层没有 acceleration-structure 组件，只能在 compute 阶段做 query（27.7 的刻意偏差）；② Debug + Validation 下 6 个 RT 示例报 `B8G8R8A8_SRGB` 不支持 storage image / 与 `layout(rgba8)` 不匹配、交换链图像缺 `TRANSFER_DST`、`RecordCopyToSwapchain` 在零光追设备上引用 RT stage（VUID-07949）；③ `sbtdata` 收尾只销毁管线/SBT，描述符池/布局/存储图/AS/缓冲全泄漏，`reflections` 未 `waitIdle` 就销毁在途管线（VUID-00765）。根因：描述符层没有 AS 资源类型；`StorageImage` 直接复用 sRGB 交换链格式；`SwapChain` usage 缺拷贝目标；屏障生产者阶段写死；两个示例收尾不完整。修复：新增 `rt::AccelerationStructureView`（`IDeviceResource`，`pNext` 生命周期由成员保证）与 `RayTracingComponent{eTopLevelAS,eInstanceRecords}` 组件表，`ray_query` 改为 `GraphicsPipeline` 光栅化 + fragment 阴影 query；RT 示例统一请求 `eR8G8B8A8Unorm` 交换链，`StorageImage::Create` 预检 `STORAGE_IMAGE|TRANSFER_SRC`；交换链 usage 补 `eTransferDst`；两个拷贝入口新增 `producerStage`（compute 示例传 `eComputeShader`）；补齐两个示例的完整 teardown。验证：Debug 全量 429 步 0 error；7 个 RT 示例 `--verify --frames 3` 全部 `rc=0` 且 0 VUID/Validation Error，`--verify` 数值与旧记录一致（如 basic hit ratio 0.46225、reflections asymmetry 37.0697）；两次 `--dump` PPM MD5 一致（新 MD5 与变化原因见 27.3 / 27.6）。 |
-| 验证 | `examples/ssao/{test32.cpp,shader/*}` + `DESIGN.md` | **SSAO 回归（2026-12-12）**：现象/目标：确认四段式延迟管线（G-Buffer → SSAO → blur → composite）在 Debug + Validation 下的稳定性、帧槽位一致性与文档数值。修改文件：仅 `DESIGN.md`（无代码改动）。验证：Debug 构建 `ssao` 目标 0 error；`--dump --dump-after 1/2/3/4` 四次的 5 张 PPM MD5 逐字节一致（frame `47acc70b…`、raw AO `cdf929eb…`、blur `8225b35b…`、position `9859e6cc…`、normal `df5e9595…`），全部 `rc=0` 且 0 VUID / Validation Error；AO 缓冲统计 mean=0.99724、min=0.502（byte 128）、AO<0.99 占比 4.52%，与 21.11 / 21.14 记录一致；`--no-ssao` 帧均值 0.448524 vs 默认 0.448060、`--debug-ao` 帧均值 0.998884，两变体均 `rc=0`、0 VUID。无新增脚本或资源。 |
+| 验证 | `examples/ssao/{test32.cpp,shader/*}` + `DESIGN.md` | **SSAO 回归（2026-12-12，旧实现）**：现象/目标：确认四段式延迟管线（G-Buffer → SSAO → blur → composite）在 Debug + Validation 下的稳定性、帧槽位一致性与文档数值。修改文件：仅 `DESIGN.md`（无代码改动）。验证：Debug 构建 `ssao` 目标 0 error；`--dump --dump-after 1/2/3/4` 四次的 5 张 PPM MD5 逐字节一致（frame `47acc70b…`、raw AO `cdf929eb…`、blur `8225b35b…`、position `9859e6cc…`、normal `df5e9595…`），全部 `rc=0` 且 0 VUID / Validation Error；AO 缓冲统计 mean=0.99724、min=0.502（byte 128）、AO<0.99 占比 4.52%，与 21.11 / 21.14 记录一致；`--no-ssao` 帧均值 0.448524 vs 默认 0.448060、`--debug-ao` 帧均值 0.998884，两变体均 `rc=0`、0 VUID。无新增脚本或资源。该 LearnOpenGL 简化版随后被同日完成的 Vulkan-Samples 完整迁移替换，见下一条记录。 |
+| 重构 | `examples/ssao/{test32.cpp,shader/gbuffer.vert,shader/gbuffer.frag,shader/ssao.frag,shader/blur.frag,shader/composite.frag}` + `extensions/model/GltfModelLoader.cpp` + `assets/models/sponza/{sponza.gltf,sponza.bin,*.ktx,source_attribution.txt}` + `DESIGN.md` | **ssao 完整迁移（2026-12-12）**：现象/目标：用户要求把 `D:/Vulkan-samples/examples/ssao` 完整迁移；现有 `examples/ssao` 是 LearnOpenGL 简化版（盒子场景、RGBA16F MRT、SSBO kernel、无材质），与参考的 Sponza + 三张固定格式 MRT + R8 AO + 特化常量不一致；参考模型 49 张贴图全为 KTX，现有 `GltfModelLoader` 的 stb 通路会整包加载失败。根因：旧示例为规避大资源/KTX 做了降级；tinygltf 外部图片解码只认 stb 格式。修复：按参考重写四段——`SsaoAttachmentDetail`（RGBA32F position+depth / RGBA8 normal / RGBA8 albedo）→ 全分辨率 R8 SSAO（64 样本 UBO + 4×4 噪声 + kernel/radius 特化常量）→ 4×4 box blur → 参考合成语义（`NdotL = max(0.5, dot)`，AO 乘整项，ssaoOnly/ssaoBlur）；`GltfModelLoader` 定义 `TINYGLTF_NO_EXTERNAL_IMAGE`，在 `decodeImage()` 中按扩展名把 `.ktx` 交给 `loadKtx`（只取基础 mip，GPU 生成 mip 链）；25 张 baseColor 去重成 `sampler2DArray`，逐 primitive 用 DrawRange push constant 选层；模型按 `PreTransformVertices` 加载、不去重/不生成法线切线；交换链 `B8G8R8A8_UNORM`，相机 60°/0.1/64，初始 eye `(1,0.75,0)`、yaw 180°（与参考截图同向）；UIOverlay 复刻三个 ImGui 复选框，CLI `--no-ssao/--no-blur/--ssao-only/--no-ui/--frames/--dump/--dump-after`；kernel/noise 固定种子 12345/98765，dump 六张 PPM。新增资源 `assets/models/sponza`（sponza.gltf 85,622 B、sponza.bin 11,887,940 B、49 张 KTX，约 268 MB；KTX 与 sponza.bin 和 `D:/Vulkan-samples/data/models/sponza` 逐字节一致，sponza.gltf 内容相同、入库时按 `.gitattributes` 统一为 LF）与 `source_attribution.txt`（Crytek / Frank Meinl，CC BY 3.0）。验证：Debug 构建 0 error、0 warning；`--no-ui --dump --dump-after 1/2/3/4` 六张 PPM MD5 逐字节一致（frame `3765b7fa…`、raw AO `3b935b5b…`、blur `54e24a5d…`、position `1adae107…`、normal `c7f772f0…`、albedo `52c94bb2…`），rc=0 且 0 VUID / Validation Error / Warning；AO 均值 0.968157、最暗 0.051、35.15% <0.99、9.19% <0.90；模糊前后 meanAbsDiff 3.116/255；`--no-ssao` meanAbsDiff 2.401/255（max 101）、`--no-blur` 0.863/255；UI 路径 `--frames 30` 0 VUID；`src/` 零改动。 |

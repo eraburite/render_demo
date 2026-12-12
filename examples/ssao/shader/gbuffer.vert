@@ -1,48 +1,38 @@
 #version 450
 
-// Geometry pass: world -> VIEW space.  The reference stores view-space position
-// and normal in the G-buffer because the SSAO kernel is built in view space and
-// the lighting pass treats the camera as the origin.  A UBO carries view+proj,
-// an SSBO carries the per-instance model matrices (same atlas style as gbuffer).
+// G-Buffer 几何阶段（对应 Vulkan-Samples ssao/gbuffer.vert）。
+// 输出视空间位置与法线：SSAO kernel 在视空间构建，合成阶段把相机放在视空间
+// 原点。model 在示例里是单位矩阵（顶点已按 PreTransformVertices 烘焙），
+// 仍保留完整乘法以与参考逐行一致。
 layout(location = 0) in vec3 inPos;
-layout(location = 1) in vec3 inColor;
-layout(location = 2) in vec2 inUV;
+layout(location = 1) in vec2 inUV;
+layout(location = 2) in vec3 inColor;
 layout(location = 3) in vec3 inNormal;
 
-layout(std140, set = 1, binding = 0) uniform CameraBlock
+layout(set = 0, binding = 0) uniform UBO
 {
+    mat4 projection;
+    mat4 model;
     mat4 view;
-    mat4 proj;
-} camera;
+} ubo;
 
-layout(std430, set = 2, binding = 0) readonly buffer Colors
-{
-    vec4 colors[];
-} palette;
-layout(std430, set = 3, binding = 0) readonly buffer Instances
-{
-    mat4 models[];
-} instances;
-
-layout(location = 0) out vec3 outViewPos;
-layout(location = 1) out vec3 outViewNormal;
-layout(location = 2) out vec3 outAlbedo;
+layout(location = 0) out vec3 outNormal;
+layout(location = 1) out vec2 outUV;
+layout(location = 2) out vec3 outColor;
+layout(location = 3) out vec3 outPos;
 
 void main()
 {
-    const mat4 model = instances.models[gl_InstanceIndex];
-    const vec4 world = model * vec4(inPos, 1.0);
-    const vec4 viewPos = camera.view * world;
-    gl_Position = camera.proj * viewPos;
+    gl_Position = ubo.projection * ubo.view * ubo.model * vec4(inPos, 1.0);
 
-    // view * inverse-transpose(model) == normal matrix into view space.
-    vec3 worldNormal = transpose(inverse(mat3(model))) * inNormal;
-    // Instance 0 is the room, seen from inside.  The reference flips its normals
-    // (invertedNormals=1) so the walls are lit from within; do the same here.
-    if (gl_InstanceIndex == 0) {
-        worldNormal = -worldNormal;
-    }
-    outViewPos = viewPos.xyz;
-    outViewNormal = mat3(camera.view) * worldNormal;
-    outAlbedo = palette.colors[gl_InstanceIndex].rgb * inColor;
+    outUV = inUV;
+
+    // 视空间顶点位置。
+    outPos = vec3(ubo.view * ubo.model * vec4(inPos, 1.0));
+
+    // 视空间法线：model 可能带缩放，使用逆转置。
+    mat3 normalMatrix = transpose(inverse(mat3(ubo.view * ubo.model)));
+    outNormal = normalMatrix * inNormal;
+
+    outColor = inColor;
 }

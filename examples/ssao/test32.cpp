@@ -1,30 +1,40 @@
-// ssao: screen-space ambient occlusion, migrated from LearnOpenGL/src/5.advanced_lighting/9.ssao.
+﻿// ssao（test32）：完整迁移自 D:/Vulkan-samples/examples/ssao。
 //
-// The reference is a four-pass chain: a view-space G-Buffer (position / normal /
-// albedo), an SSAO pass with a 64-sample hemisphere kernel rotated per-pixel by
-// a tiled 4x4 noise texture, a 4x4 box blur, and a deferred lighting pass where
-// AO modulates only the ambient term.  All four passes map directly onto render_demo:
-// the G-Buffer is GBufferAttachmentDetail, the post passes are offscreen quads,
-// the kernel is an SSBO and the noise a small RGBA8 texture.
+// 参考是一个四段式延迟管线：
+//   1. G-Buffer：RGBA32F 视空间位置（w 存线性深度）、RGBA8 法线、RGBA8 反照率
+//      + 深度，MRT 一次写出；
+//   2. SSAO：全分辨率 R8，64 个半球样本走 UBO，4x4 噪声纹理旋转 TBN，
+//      kernel 尺寸与半径用特化常量（64 / 0.3）；
+//   3. 模糊：4x4 盒式滤波（参考循环 [-2,2)，共 16 抽头）；
+//   4. 合成：视空间原点光源，NdotL = max(0.5, dot(n,l))，AO 直接乘到整项。
 //
-// Deliberate differences from the reference:
-//   * The random seed is FIXED.  The reference uses a default-constructed
-//     std::default_random_engine, which is implementation-defined and makes the
-//     kernel / noise (and therefore any --dump) non-reproducible across runs.
-//   * The scene is a hand-placed set of boxes rather than a loaded backpack; AO
-//     is strongest in the corners where boxes meet the floor and each other.
-//   * AO and blur buffers are RGBA16F with the value replicated into RGB, so the
-//     existing ImageDump path can display them without a new R32F readback codec.
-//   * The 800/600 hard-coded noiseScale in the reference shader becomes a UBO
-//     value derived from the actual framebuffer size.
+// 参考场景是 Crytek Sponza（assets/models/sponza，49 张 KTX，其中 48 张
+// 1024^2、white.ktx 为 4x4）。GltfModelLoader 增加了外部 KTX 解码旁路；
+// 模型贴图统一装进 sampler2DArray，逐图元 push constant 选层，避免为一个
+// 示例引入 bindless。
+//
+// 与参考的刻意差异（均不改变算法）：
+//   * 随机种子固定为 12345 / 98765，参考用 time(nullptr)，dump 不可复现；
+//   * 噪声纹理用 RGBA8 UNORM（参考是 RGBA32F）；纹理对象由框架统一创建，
+//     线性过滤会让旋转向量略有插值，AO 统计差异在噪声级别；
+//   * 参考用“模型 FlipY + 投影不翻 Y”，本工程写成“模型不翻 + 投影翻 Y”；
+//     初始相机取参考位置 (1, 0.75, 0)，yaw 180°。该视角与官方截图同向
+//     （yaw 0 会直视近端墙），说明参考 firstperson 矩阵与本工程 lookAt 的
+//     yaw 约定相差 180°；
+//   * 离屏附件固定为启动时的 1280x720，窗口缩放不重建（参考会重建）；
+//   * 参考的 ImGui 三个开关由 UIOverlay 复刻，另有等价 CLI 开关，
+//     --dump 自动化路径用 --no-ui 保证逐字节可复现。
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <iostream>
 #include <memory>
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -32,17 +42,22 @@
 
 #include "Camera.h"
 #include "GLFWwindow.h"
+#include "ModelLoader.h"
 #include "RenderCommon.h"
+#include "UIInputAdapter.h"
+#include "UIOverlay.h"
+#include "root_directory.h"
 
 #include "AttachmentDetailConfig.h"
 #include "DescriptorLayoutConfig.h"
-#include "Geometry.h"
 #include "ImageDump.h"
 #include "VertexInputStateConfig.h"
 
+#include "CmdOpBase.h"
 #include "CmdOpDrawFrame.h"
 #include "CmdSyncDevice.h"
 #include "IRenderPass.h"
+#include "ImageReadback.h"
 #include "LoopSequence.h"
 #include "OnceSequence.h"
 #include "RenderManager.h"
@@ -58,113 +73,151 @@
 namespace {
 
 constexpr uint32_t kKernelSize = 64;
-constexpr uint32_t kNoiseSize = 4;
+constexpr uint32_t kNoiseDim = 4;
+constexpr float kSsaoRadius = 0.3f;
+constexpr float kSsaoBias = 0.025f;
+constexpr float kFovDegrees = 60.0f;
 constexpr float kNearPlane = 0.1f;
-constexpr float kFarPlane = 50.0f;
-constexpr float kRadius = 0.5f;
-constexpr float kBias = 0.025f;
+constexpr float kFarPlane = 64.0f;
+constexpr uint32_t kWindowWidth = 1280;
+constexpr uint32_t kWindowHeight = 720;
+constexpr uint32_t kSceneTextureFallback = 1;
 
-// --- UBO / SSBO layouts ----------------------------------------------------
+// ---- std140 布局 -----------------------------------------------------------
 
-struct CameraBlock {
-    alignas(16) glm::mat4 view{1.0f};
-    alignas(16) glm::mat4 proj{1.0f};
-};
-
-struct SsaoBlock {
+// 参考 UBOSceneParams：projection / model / view / nearPlane / farPlane。
+// 3 个 mat4 后跟 2 个 float，std140 的块大小上取整到 16，因此是 208 B。
+struct SceneUBO {
     alignas(16) glm::mat4 projection{1.0f};
-    alignas(16) glm::vec4 noiseScale{0.0f};
-    alignas(16) glm::vec4 params{0.0f}; // x = radius, y = bias, z = kernel size, w = enable
+    alignas(16) glm::mat4 model{1.0f};
+    alignas(16) glm::mat4 view{1.0f};
+    float nearPlane = kNearPlane;
+    float farPlane = kFarPlane;
+    float padding[2] = {0.0f, 0.0f};
 };
+static_assert(sizeof(SceneUBO) == 208, "UBOSceneParams 必须与 std140 布局一致");
 
-struct LightBlock {
-    alignas(16) glm::vec4 lightPosView{0.0f};
-    alignas(16) glm::vec4 lightColor{0.2f, 0.2f, 0.7f, 1.0f};
-    alignas(16) glm::vec4 params{0.0f}; // x = ssao enable, y = AO-only
+// 参考 UBOSSAOParams：mat4 projection + 3 个 int（SSAO 生成与合成共用）。
+struct SsaoParams {
+    alignas(16) glm::mat4 projection{1.0f};
+    int32_t ssao = 1;
+    int32_t ssaoOnly = 0;
+    int32_t ssaoBlur = 1;
+    int32_t padding = 0;
 };
+static_assert(sizeof(SsaoParams) == 80, "UBOSSAOParams 必须与 std140 布局一致");
 
-// std430 vec3 stride is 16 bytes, not 12.  Padded explicitly.
 struct SsaoSample {
-    alignas(16) glm::vec3 value{0.0f};
+    alignas(16) glm::vec4 value{0.0f};
 };
-static_assert(sizeof(SsaoSample) == 16, "std430 vec3 must have a 16-byte stride");
+static_assert(sizeof(SsaoSample) == 16, "std140 vec4 数组元素必须是 16 B");
 
-// --- Descriptor tables -----------------------------------------------------
+// 逐图元材质层号。DrawRange 只支持 float3 推送，层号放在 x。
+struct MaterialPush {
+    float materialIndex = 0.0f;
+    float padding[2] = {0.0f, 0.0f};
+};
+static_assert(sizeof(MaterialPush) == 12, "材质层号推送块必须是 12 B");
 
-enum class GBufferComponent { eCamera };
+// ---- 描述符表 --------------------------------------------------------------
+
+enum class GBufferComponent { eScene, eColormap };
 using GBufferConfig = DescriptorComponentSpec<GBufferComponent>;
-inline constexpr auto GBufferComponentTable = std::make_tuple(GBufferConfig{
-    GBufferComponent::eCamera, vk::DescriptorType::eUniformBuffer, 1, vk::ShaderStageFlagBits::eVertex});
-
-// set3 uses the framework's shared instance table (eModelMatrix -> SSBO, vertex).
-
-enum class PaletteComponent { eColors };
-using PaletteConfig = DescriptorComponentSpec<PaletteComponent>;
-inline constexpr auto PaletteComponentTable = std::make_tuple(PaletteConfig{
-    PaletteComponent::eColors, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eVertex});
-
-enum class SsaoBlockComponent { eBlock };
-using SsaoBlockConfig = DescriptorComponentSpec<SsaoBlockComponent>;
-inline constexpr auto SsaoBlockComponentTable = std::make_tuple(SsaoBlockConfig{
-    SsaoBlockComponent::eBlock, vk::DescriptorType::eUniformBuffer, 1, vk::ShaderStageFlagBits::eFragment});
-
-enum class SsaoTexComponent { ePosition, eNormal, eNoise };
-using SsaoTexConfig = DescriptorComponentSpec<SsaoTexComponent>;
-inline constexpr auto SsaoTexComponentTable = std::make_tuple(
-    SsaoTexConfig{SsaoTexComponent::ePosition, vk::DescriptorType::eCombinedImageSampler, 1,
-                  vk::ShaderStageFlagBits::eFragment},
-    SsaoTexConfig{SsaoTexComponent::eNormal, vk::DescriptorType::eCombinedImageSampler, 1,
-                  vk::ShaderStageFlagBits::eFragment},
-    SsaoTexConfig{SsaoTexComponent::eNoise, vk::DescriptorType::eCombinedImageSampler, 1,
+inline constexpr auto GBufferComponentTable = std::make_tuple(
+    GBufferConfig{GBufferComponent::eScene, vk::DescriptorType::eUniformBuffer, 1,
+                  vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment},
+    GBufferConfig{GBufferComponent::eColormap, vk::DescriptorType::eCombinedImageSampler, 1,
                   vk::ShaderStageFlagBits::eFragment});
 
-enum class SsaoKernelComponent { eKernel };
-using SsaoKernelConfig = DescriptorComponentSpec<SsaoKernelComponent>;
-inline constexpr auto SsaoKernelComponentTable = std::make_tuple(SsaoKernelConfig{
-    SsaoKernelComponent::eKernel, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eFragment});
+enum class SsaoComponent { ePosition, eNormal, eNoise, eKernel, eParams };
+using SsaoConfig = DescriptorComponentSpec<SsaoComponent>;
+inline constexpr auto SsaoComponentTable = std::make_tuple(
+    SsaoConfig{SsaoComponent::ePosition, vk::DescriptorType::eCombinedImageSampler, 1,
+               vk::ShaderStageFlagBits::eFragment},
+    SsaoConfig{SsaoComponent::eNormal, vk::DescriptorType::eCombinedImageSampler, 1,
+               vk::ShaderStageFlagBits::eFragment},
+    SsaoConfig{SsaoComponent::eNoise, vk::DescriptorType::eCombinedImageSampler, 1,
+               vk::ShaderStageFlagBits::eFragment},
+    SsaoConfig{SsaoComponent::eKernel, vk::DescriptorType::eUniformBuffer, 1,
+               vk::ShaderStageFlagBits::eFragment},
+    SsaoConfig{SsaoComponent::eParams, vk::DescriptorType::eUniformBuffer, 1,
+               vk::ShaderStageFlagBits::eFragment});
 
 enum class BlurComponent { eSource };
 using BlurConfig = DescriptorComponentSpec<BlurComponent>;
 inline constexpr auto BlurComponentTable = std::make_tuple(BlurConfig{
     BlurComponent::eSource, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment});
 
-enum class CompositeTexComponent { ePosition, eNormal, eAlbedo, eOcclusion };
-using CompositeTexConfig = DescriptorComponentSpec<CompositeTexComponent>;
-inline constexpr auto CompositeTexComponentTable = std::make_tuple(
-    CompositeTexConfig{CompositeTexComponent::ePosition, vk::DescriptorType::eCombinedImageSampler, 1,
-                       vk::ShaderStageFlagBits::eFragment},
-    CompositeTexConfig{CompositeTexComponent::eNormal, vk::DescriptorType::eCombinedImageSampler, 1,
-                       vk::ShaderStageFlagBits::eFragment},
-    CompositeTexConfig{CompositeTexComponent::eAlbedo, vk::DescriptorType::eCombinedImageSampler, 1,
-                       vk::ShaderStageFlagBits::eFragment},
-    CompositeTexConfig{CompositeTexComponent::eOcclusion, vk::DescriptorType::eCombinedImageSampler, 1,
-                       vk::ShaderStageFlagBits::eFragment});
+enum class CompositeComponent { ePosition, eNormal, eAlbedo, eSsao, eSsaoBlur, eParams };
+using CompositeConfig = DescriptorComponentSpec<CompositeComponent>;
+inline constexpr auto CompositeComponentTable = std::make_tuple(
+    CompositeConfig{CompositeComponent::ePosition, vk::DescriptorType::eCombinedImageSampler, 1,
+                    vk::ShaderStageFlagBits::eFragment},
+    CompositeConfig{CompositeComponent::eNormal, vk::DescriptorType::eCombinedImageSampler, 1,
+                    vk::ShaderStageFlagBits::eFragment},
+    CompositeConfig{CompositeComponent::eAlbedo, vk::DescriptorType::eCombinedImageSampler, 1,
+                    vk::ShaderStageFlagBits::eFragment},
+    CompositeConfig{CompositeComponent::eSsao, vk::DescriptorType::eCombinedImageSampler, 1,
+                    vk::ShaderStageFlagBits::eFragment},
+    CompositeConfig{CompositeComponent::eSsaoBlur, vk::DescriptorType::eCombinedImageSampler, 1,
+                    vk::ShaderStageFlagBits::eFragment},
+    CompositeConfig{CompositeComponent::eParams, vk::DescriptorType::eUniformBuffer, 1,
+                    vk::ShaderStageFlagBits::eFragment});
 
-enum class CompositeLightComponent { eLight };
-using CompositeLightConfig = DescriptorComponentSpec<CompositeLightComponent>;
-inline constexpr auto CompositeLightComponentTable = std::make_tuple(CompositeLightConfig{
-    CompositeLightComponent::eLight, vk::DescriptorType::eUniformBuffer, 1, vk::ShaderStageFlagBits::eFragment});
+// ---- 命令行 ----------------------------------------------------------------
 
 struct Options {
     bool dump = false;
     uint32_t dumpAfter = 3;
+    uint32_t frames = 0; // 0 = 一直运行到关窗
     bool noSsao = false;
-    bool debugAo = false;
+    bool noBlur = false;
+    bool ssaoOnly = false;
+    bool noUi = false;
 };
+
+uint32_t parseUint(const std::string &text, const char *what)
+{
+    if (text.empty() || text.front() == '-') {
+        throw std::runtime_error(std::string("ssao: ") + what + " expects a non-negative integer, got '" + text + "'");
+    }
+    try {
+        size_t consumed = 0;
+        const unsigned long value = std::stoul(text, &consumed);
+        if (consumed != text.size()) {
+            throw std::invalid_argument("trailing characters");
+        }
+        return static_cast<uint32_t>(value);
+    } catch (const std::exception &) {
+        throw std::runtime_error(std::string("ssao: ") + what + " expects an integer, got '" + text + "'");
+    }
+}
 
 Options parseOptions(int argc, char **argv)
 {
     Options options;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
+        const auto next = [&]() -> std::string {
+            if (i + 1 >= argc) {
+                throw std::runtime_error("ssao: " + arg + " needs a value");
+            }
+            return argv[++i];
+        };
         if (arg == "--dump") {
             options.dump = true;
-        } else if (arg == "--dump-after" && i + 1 < argc) {
-            options.dumpAfter = static_cast<uint32_t>(std::stoul(argv[++i]));
+        } else if (arg == "--dump-after") {
+            options.dumpAfter = parseUint(next(), "--dump-after");
+        } else if (arg == "--frames") {
+            options.frames = parseUint(next(), "--frames");
         } else if (arg == "--no-ssao") {
             options.noSsao = true;
-        } else if (arg == "--debug-ao") {
-            options.debugAo = true;
+        } else if (arg == "--no-blur") {
+            options.noBlur = true;
+        } else if (arg == "--ssao-only") {
+            options.ssaoOnly = true;
+        } else if (arg == "--no-ui") {
+            options.noUi = true;
         } else {
             throw std::runtime_error("ssao: unknown argument " + arg);
         }
@@ -172,103 +225,311 @@ Options parseOptions(int argc, char **argv)
     return options;
 }
 
-// --- Kernel / noise --------------------------------------------------------
+// ---- G-Buffer 附件 ---------------------------------------------------------
+
+// 与参考的三张 MRT 格式逐项一致：位置 RGBA32F、法线 RGBA8、反照率 RGBA8。
+// 现有 GBufferAttachmentDetail 的法线是 RGBA32F，为了对齐参考单独定义。
+class SsaoAttachmentDetail : public IAttachmentDetail {
+public:
+    SsaoAttachmentDetail(vk::Format depthFormat, uint32_t width, uint32_t height) :
+        m_depthFormat(depthFormat), m_width(width), m_height(height)
+    {
+    }
+
+    bool isSwapChainSized() const override { return false; }
+
+    RenderPassBlueprint build(uint32_t, uint32_t, vk::SampleCountFlagBits) const override
+    {
+        RenderPassBlueprint blueprint;
+        blueprint.sampleCount = vk::SampleCountFlagBits::e1;
+        blueprint.swapChainSized = false;
+        blueprint.colorAttachmentCount = 3;
+        blueprint.framebufferCount = 2; // 由 RenderManager 覆写为 in-flight 帧数
+
+        const std::array<vk::Format, 3> formats = {
+            vk::Format::eR32G32B32A32Sfloat, // 视空间位置 + 线性深度
+            vk::Format::eR8G8B8A8Unorm,      // 法线（编码到 [0,1]）
+            vk::Format::eR8G8B8A8Unorm,      // 反照率（已乘材质贴图）
+        };
+        for (uint32_t i = 0; i < static_cast<uint32_t>(formats.size()); ++i) {
+            vk::AttachmentDescription attachment{};
+            attachment.format = formats[i];
+            attachment.samples = vk::SampleCountFlagBits::e1;
+            attachment.loadOp = vk::AttachmentLoadOp::eClear;
+            attachment.storeOp = vk::AttachmentStoreOp::eStore;
+            attachment.stencilLoadOp = vk::AttachmentLoadOp::eDontCare;
+            attachment.stencilStoreOp = vk::AttachmentStoreOp::eDontCare;
+            attachment.initialLayout = vk::ImageLayout::eUndefined;
+            attachment.finalLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
+            blueprint.attachments.push_back(attachment);
+
+            OffscreenTargetSpec target;
+            target.attachmentIndex = i;
+            target.format = formats[i];
+            target.fixedSize = true;
+            target.width = m_width;
+            target.height = m_height;
+            blueprint.offscreenTargets.push_back(target);
+        }
+
+        vk::AttachmentDescription depth{};
+        depth.format = m_depthFormat;
+        depth.samples = vk::SampleCountFlagBits::e1;
+        depth.loadOp = vk::AttachmentLoadOp::eClear;
+        depth.storeOp = vk::AttachmentStoreOp::eDontCare;
+        depth.stencilLoadOp = vk::AttachmentLoadOp::eDontCare;
+        depth.stencilStoreOp = vk::AttachmentStoreOp::eDontCare;
+        depth.initialLayout = vk::ImageLayout::eUndefined;
+        depth.finalLayout = vk::ImageLayout::eDepthStencilAttachmentOptimal;
+        blueprint.attachments.push_back(depth);
+
+        SubpassBlueprint subpass;
+        for (uint32_t i = 0; i < 3; ++i) {
+            subpass.colorAttachments.push_back(
+                vk::AttachmentReference(i, vk::ImageLayout::eColorAttachmentOptimal));
+        }
+        subpass.depthStencil = vk::AttachmentReference(3, vk::ImageLayout::eDepthStencilAttachmentOptimal);
+        blueprint.subpasses.push_back(subpass);
+        blueprint.dependencies = makeDependencies(DependencyPreset::eOffscreen);
+
+        for (int i = 0; i < 3; ++i) {
+            blueprint.clearValues.push_back(
+                vk::ClearValue(vk::ClearColorValue(std::array<float, 4>{0.0f, 0.0f, 0.0f, 1.0f})));
+        }
+        blueprint.clearValues.push_back(vk::ClearValue(vk::ClearDepthStencilValue(1.0f, 0)));
+        return blueprint;
+    }
+
+private:
+    vk::Format m_depthFormat;
+    uint32_t m_width;
+    uint32_t m_height;
+};
+
+// ---- 相机 / 场景 -----------------------------------------------------------
+
+// 参考投影：60° / 0.1 / 64，GLM_FORCE_DEPTH_ZERO_TO_ONE（Vulkan [0,1] 深度）。
+// 参考同时把模型顶点 Y 取反且投影不翻 Y；本工程改成模型不翻、投影翻 Y，
+// 两式对图像完全等价，等价相机的 eye Y 取反（见文件头）。
+glm::mat4 makeReferenceProjection(float aspect)
+{
+    const float f = 1.0f / std::tan(glm::radians(kFovDegrees) * 0.5f);
+    glm::mat4 projection(0.0f);
+    projection[0][0] = f / aspect;
+    projection[1][1] = f;
+    projection[2][2] = kFarPlane / (kNearPlane - kFarPlane);
+    projection[2][3] = -1.0f;
+    projection[3][2] = (kFarPlane * kNearPlane) / (kNearPlane - kFarPlane);
+    projection[1][1] *= -1.0f; // Vulkan Y-down
+    return projection;
+}
+
+struct SceneData {
+    std::vector<Vertex> vertices;
+    std::vector<uint32_t> indices;
+    std::vector<DrawRange> ranges;
+    std::vector<uint8_t> textureData;
+    uint32_t textureSize = 1;
+    uint32_t textureLayers = 0;
+};
+
+void writeTextureLayer(std::vector<uint8_t> &data, uint32_t layer, uint32_t size, const TextureImage *image)
+{
+    uint8_t *dst = data.data() + static_cast<size_t>(layer) * size * size * 4u;
+    if (image == nullptr) {
+        std::memset(dst, 255, static_cast<size_t>(size) * size * 4u);
+        return;
+    }
+    const uint32_t width = static_cast<uint32_t>(image->width);
+    const uint32_t height = static_cast<uint32_t>(image->height);
+    if (width == 0 || height == 0 || image->pixels.size() < static_cast<size_t>(width) * height * 4u) {
+        throw std::runtime_error("ssao: glTF material image data is incomplete");
+    }
+    if (width == size && height == size) {
+        std::memcpy(dst, image->pixels.data(), static_cast<size_t>(size) * size * 4u);
+        return;
+    }
+    // 4x4 的 white.ktx 等小图按最近邻放大到数组尺寸；所有 sponza 彩色贴图
+    // 本身就是 1024^2，会走上面的快速路径。
+    for (uint32_t y = 0; y < size; ++y) {
+        const uint32_t srcY = std::min(height - 1, y * height / size);
+        const uint8_t *srcRow = image->pixels.data() + static_cast<size_t>(srcY) * width * 4u;
+        uint8_t *dstRow = dst + static_cast<size_t>(y) * size * 4u;
+        for (uint32_t x = 0; x < size; ++x) {
+            const uint32_t srcX = std::min(width - 1, x * width / size);
+            std::memcpy(dstRow + static_cast<size_t>(x) * 4u, srcRow + static_cast<size_t>(srcX) * 4u, 4u);
+        }
+    }
+}
+
+SceneData loadScene(const std::string &path)
+{
+    ModelLoadOptions loadOptions;
+    // 逐项对齐参考的 FileLoadingFlags::PreTransformVertices | FlipY：节点变换
+    // 烘焙进顶点；不做去重、法线/切线生成、UV 翻转。模型不在这里翻 Y，
+    // 改由投影翻 Y 承担（见 makeReferenceProjection）。
+    loadOptions.flattenScene = true;
+    loadOptions.deduplicate = Toggle::eOff;
+    loadOptions.generateNormals = Toggle::eOff;
+    loadOptions.generateTangents = Toggle::eOff;
+    loadOptions.flipTexCoordV = Toggle::eOff;
+    loadOptions.log = true;
+    Model model = loadModel(path, loadOptions);
+    if (!model.valid()) {
+        throw std::runtime_error("ssao: failed to read triangle geometry from " + path + " ");
+    }
+
+    SceneData scene;
+    scene.vertices.reserve(model.vertices.size());
+    for (const MeshVertex &source : model.vertices) {
+        Vertex vertex;
+        vertex.position = source.position;
+        vertex.normal = source.normal;
+        vertex.texCoord = source.texCoord;
+        vertex.color = source.color;
+        vertex.tangent = source.tangent;
+        scene.vertices.push_back(vertex);
+    }
+    scene.indices = model.indices;
+
+    // 材质 baseColorTexture -> 纹理数组层。参考逐材质绑定 sampler2D；这里
+    // 把全部被引用的图像去重后装进一张 2D array。
+    std::vector<int> imageLayer(model.images.size(), -1);
+    std::vector<const TextureImage *> layerImages;
+    std::vector<int> materialLayer(model.materials.size(), -1);
+    int whiteLayer = -1;
+    for (size_t i = 0; i < model.materials.size(); ++i) {
+        const int imageIndex = model.materials[i].baseColorTexture;
+        if (imageIndex >= 0 && imageIndex < static_cast<int>(model.images.size())
+            && model.images[imageIndex].width > 0 && !model.images[imageIndex].pixels.empty()) {
+            if (imageLayer[imageIndex] < 0) {
+                imageLayer[imageIndex] = static_cast<int>(layerImages.size());
+                layerImages.push_back(&model.images[imageIndex]);
+            }
+            materialLayer[i] = imageLayer[imageIndex];
+        } else {
+            if (whiteLayer < 0) {
+                whiteLayer = static_cast<int>(layerImages.size());
+                layerImages.push_back(nullptr);
+            }
+            materialLayer[i] = whiteLayer;
+        }
+    }
+    if (layerImages.empty()) {
+        layerImages.push_back(nullptr);
+    }
+
+    uint32_t textureSize = kSceneTextureFallback;
+    for (const TextureImage *image : layerImages) {
+        if (image != nullptr) {
+            textureSize = std::max({textureSize, static_cast<uint32_t>(image->width),
+                                    static_cast<uint32_t>(image->height)});
+        }
+    }
+    scene.textureSize = textureSize;
+    scene.textureLayers = static_cast<uint32_t>(layerImages.size());
+    scene.textureData.assign(static_cast<size_t>(textureSize) * textureSize * 4u * scene.textureLayers, 0);
+    for (uint32_t layer = 0; layer < scene.textureLayers; ++layer) {
+        writeTextureLayer(scene.textureData, layer, textureSize, layerImages[layer]);
+    }
+
+    // 每个 glTF primitive 一个 draw；参考对每个 primitive 绑定一次材质，这里
+    // 换成 push constant 层号。
+    uint32_t primitiveCount = 0;
+    for (const Mesh &mesh : model.meshes) {
+        for (const Primitive &primitive : mesh.primitives) {
+            if (primitive.indexCount == 0) {
+                continue;
+            }
+            const uint64_t end = static_cast<uint64_t>(primitive.firstIndex) + primitive.indexCount;
+            if (end > scene.indices.size()) {
+                throw std::runtime_error("ssao: a primitive index window exceeds the index buffer");
+            }
+            int layer = whiteLayer >= 0 ? whiteLayer : 0;
+            if (primitive.materialIndex >= 0
+                && primitive.materialIndex < static_cast<int>(materialLayer.size())
+                && materialLayer[primitive.materialIndex] >= 0) {
+                layer = materialLayer[primitive.materialIndex];
+            }
+            DrawRange range;
+            range.firstIndex = primitive.firstIndex;
+            range.indexCount = primitive.indexCount;
+            range.pushConstant = {static_cast<float>(layer), 0.0f, 0.0f};
+            range.hasPushConstant = true;
+            scene.ranges.push_back(range);
+            ++primitiveCount;
+        }
+    }
+    if (scene.ranges.empty()) {
+        throw std::runtime_error("ssao: model has no drawable primitive");
+    }
+
+    std::cout << "[ssao] sponza: " << scene.vertices.size() << " vertices / " << scene.indices.size()
+              << " indices / " << primitiveCount << " primitives / " << scene.textureLayers << " texture layers @ "
+              << scene.textureSize << "^2\n";
+    std::cout << "[ssao] bounds min=(" << model.minBounds.x << ", " << model.minBounds.y << ", "
+              << model.minBounds.z << ") max=(" << model.maxBounds.x << ", " << model.maxBounds.y << ", "
+              << model.maxBounds.z << ")" << std::endl;
+    // 贴图已拷进数组，释放 glTF 加载器持有的 49 张基础图像（约 190 MB）。
+    model.images.clear();
+    model.images.shrink_to_fit();
+    return scene;
+}
+
+// ---- kernel / 噪声 ---------------------------------------------------------
 
 std::vector<SsaoSample> makeKernel()
 {
-    // Fixed seed: the reference leaves default_random_engine unseeded, so its
-    // dump is not reproducible.  Distribution and hemisphere scaling are the
-    // reference's, including the i/n quadratic lerp towards the origin.
+    // 参考用 time(nullptr) 播种；这里固定种子保证 dump 可复现。分布与
+    // 半球缩放的写法与参考逐行一致（i/n 的平方 lerp 向原点收拢）。
     std::mt19937 generator(12345u);
     std::uniform_real_distribution<float> randomFloats(0.0f, 1.0f);
     std::vector<SsaoSample> kernel;
     kernel.reserve(kKernelSize);
     for (uint32_t i = 0; i < kKernelSize; ++i) {
         glm::vec3 sample(randomFloats(generator) * 2.0f - 1.0f, randomFloats(generator) * 2.0f - 1.0f,
-                         randomFloats(generator)); // z in [0,1] => hemisphere
+                         randomFloats(generator));
         sample = glm::normalize(sample);
         sample *= randomFloats(generator);
         float scale = static_cast<float>(i) / static_cast<float>(kKernelSize);
-        scale = 0.1f + 0.9f * scale * scale; // ourLerp(0.1, 1, scale*scale)
-        sample *= scale;
-        kernel.push_back({sample});
+        scale = 0.1f + 0.9f * scale * scale;
+        kernel.push_back({glm::vec4(sample * scale, 0.0f)});
     }
     return kernel;
 }
 
-// 4x4 noise, RGBA8.  z = 0 (rotation about the surface normal).  Encoded to
-// [0,1] here and decoded with *2-1 in ssao.frag, because the sampler auto-creates
-// an UNORM view.
-std::vector<glm::vec4> makeNoise()
+std::vector<uint8_t> makeNoise()
 {
     std::mt19937 generator(98765u);
     std::uniform_real_distribution<float> randomFloats(0.0f, 1.0f);
-    std::vector<glm::vec4> noise;
-    noise.reserve(kNoiseSize * kNoiseSize);
-    for (uint32_t i = 0; i < kNoiseSize * kNoiseSize; ++i) {
-        const glm::vec3 n(randomFloats(generator) * 2.0f - 1.0f, randomFloats(generator) * 2.0f - 1.0f, 0.0f);
-        noise.push_back(glm::vec4(n * 0.5f + 0.5f, 1.0f));
+    std::vector<uint8_t> noise(kNoiseDim * kNoiseDim * 4u);
+    for (uint32_t i = 0; i < kNoiseDim * kNoiseDim; ++i) {
+        const float x = randomFloats(generator) * 2.0f - 1.0f;
+        const float y = randomFloats(generator) * 2.0f - 1.0f;
+        // 编码到 [0,1]：采样器自动创建的视图是 UNORM，shader 里再 *2-1。
+        noise[i * 4u + 0u] = static_cast<uint8_t>(std::lround((x * 0.5f + 0.5f) * 255.0f));
+        noise[i * 4u + 1u] = static_cast<uint8_t>(std::lround((y * 0.5f + 0.5f) * 255.0f));
+        noise[i * 4u + 2u] = 128u; // z = 0
+        noise[i * 4u + 3u] = 255u;
     }
     return noise;
 }
 
-// --- Scene -----------------------------------------------------------------
+// ---- 采样器 / UI -----------------------------------------------------------
 
-std::vector<glm::mat4> makeModels()
+std::shared_ptr<vk::Sampler> makeNearestSampler(const std::shared_ptr<vk::Device> &device)
 {
-    std::vector<glm::mat4> models;
-    {
-        glm::mat4 room = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 7.0f, 0.0f));
-        room = glm::scale(room, glm::vec3(15.0f, 15.0f, 15.0f));
-        models.push_back(room);
-    }
-    struct Box {
-        glm::vec3 position;
-        glm::vec3 scale;
-        float yawDeg;
-    };
-    static const Box boxes[] = {
-        {glm::vec3(-2.4f, 0.9f, -1.0f), glm::vec3(1.8f, 1.8f, 1.8f), 15.0f},
-        {glm::vec3( 2.2f, 0.7f, -1.6f), glm::vec3(1.4f, 1.4f, 1.4f), 55.0f},
-        {glm::vec3( 0.2f, 0.5f,  1.8f), glm::vec3(1.0f, 1.0f, 1.0f), 30.0f},
-        {glm::vec3(-3.0f, 0.35f,  2.6f), glm::vec3(0.7f, 0.7f, 0.7f), 70.0f},
-        {glm::vec3( 3.1f, 1.3f,  2.2f), glm::vec3(2.6f, 2.6f, 2.6f), 10.0f},
-        {glm::vec3(-0.6f, 0.6f, -3.4f), glm::vec3(1.2f, 1.2f, 1.2f), 45.0f},
-    };
-    for (const Box &box : boxes) {
-        glm::mat4 model = glm::translate(glm::mat4(1.0f), box.position);
-        model = glm::rotate(model, glm::radians(box.yawDeg), glm::vec3(0.0f, 1.0f, 0.0f));
-        models.push_back(glm::scale(model, box.scale));
-    }
-    return models;
-}
-
-// One colour per instance; instance 0 is the room shell (muted grey-blue), the
-// rest are distinctly coloured boxes so the AO contact edges stay legible.
-std::vector<glm::vec4> makePalette()
-{
-    return {
-        glm::vec4(0.42f, 0.45f, 0.52f, 1.0f), // room
-        glm::vec4(0.85f, 0.55f, 0.35f, 1.0f),
-        glm::vec4(0.40f, 0.58f, 0.78f, 1.0f),
-        glm::vec4(0.60f, 0.78f, 0.48f, 1.0f),
-        glm::vec4(0.80f, 0.72f, 0.42f, 1.0f),
-        glm::vec4(0.72f, 0.48f, 0.64f, 1.0f),
-        glm::vec4(0.45f, 0.72f, 0.72f, 1.0f),
-    };
-}
-
-std::shared_ptr<vk::Sampler> makeLinearSampler(const std::shared_ptr<vk::Device> &device)
-{
+    // 参考的 colorSampler：mag/min NEAREST、mipmap LINEAR、CLAMP_TO_EDGE。
     vk::SamplerCreateInfo info{};
-    info.magFilter = vk::Filter::eLinear;
-    info.minFilter = vk::Filter::eLinear;
+    info.magFilter = vk::Filter::eNearest;
+    info.minFilter = vk::Filter::eNearest;
     info.mipmapMode = vk::SamplerMipmapMode::eLinear;
     info.addressModeU = vk::SamplerAddressMode::eClampToEdge;
     info.addressModeV = vk::SamplerAddressMode::eClampToEdge;
     info.addressModeW = vk::SamplerAddressMode::eClampToEdge;
     info.minLod = 0.0f;
     info.maxLod = 0.0f;
+
     vk::Sampler sampler{};
     if (device->createSampler(&info, nullptr, &sampler) != vk::Result::eSuccess) {
         throw std::runtime_error("ssao: failed to create a sampler");
@@ -281,35 +542,50 @@ std::shared_ptr<vk::Sampler> makeLinearSampler(const std::shared_ptr<vk::Device>
     });
 }
 
+class UIDrawOp : public CmdOpBase {
+public:
+    explicit UIDrawOp(std::shared_ptr<UIOverlay> ui) : m_ui(std::move(ui)) {}
+    UpdateFrequency GetFrequency() const override { return UpdateFrequency::eStatic; }
+    void Record(const vk::CommandBuffer &cmd, uint32_t frame, DescriptorBindingState &) override
+    {
+        m_ui->draw(cmd, frame);
+    }
+
+private:
+    std::shared_ptr<UIOverlay> m_ui;
+};
+
 } // namespace
 
 void test(int argc, char **argv)
 {
     const Options options = parseOptions(argc, argv);
 
-    auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 0.0f, 7.0f));
-    camera->setMovementSpeed(6.0f);
-    GLFWwindow window(1280, 720, camera);
-    auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
+    // 参考相机：position (1, 0.75, 0)、firstperson、rotation.y = 90°。
+    // 模型 FlipY 已改由投影承担，等价 eye 的 Y 取反。
+    auto camera = std::make_shared<Camera>(glm::vec3(1.0f, 0.75f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f), 180.0f, 0.0f);
+    camera->setMovementSpeed(2.5f);
+    GLFWwindow window(kWindowWidth, kWindowHeight, camera);
 
-    const vk::Format depthFormat = mgr->DefaultDepthFormat();
-    const vk::Format aoFormat = vk::Format::eR16G16B16A16Sfloat;
-    const auto vertices = CubeVertices(glm::vec3(0.95f));
-    const auto models = makeModels();
-    const auto palette = makePalette();
-    const auto kernel = makeKernel();
-    const auto noise = makeNoise();
-    const uint32_t vertexCount = static_cast<uint32_t>(vertices.size());
-    const uint32_t instanceCount = static_cast<uint32_t>(models.size());
-
-    std::cout << "[ssao] " << instanceCount << " instances, " << kKernelSize << " kernel samples, 4x4 noise\n";
+    DeviceRequirement requirement;
+    // 参考交换链是 B8G8R8A8_UNORM，不是 sRGB；sRGB 会让贴图与输出二次编码。
+    requirement.swapchainFormat = vk::Format::eB8G8R8A8Unorm;
+    auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT, requirement);
 
     const vk::Extent2D extent = *mgr->getSwapChain()->getExtent2D();
+    const vk::Format depthFormat = mgr->DefaultDepthFormat();
+    const vk::Format aoFormat = vk::Format::eR8Unorm;
+    const auto kernel = makeKernel();
+    const auto noise = makeNoise();
+    const SceneData scene = loadScene(PROJECT_ROOT_PATH "/assets/models/sponza/sponza.gltf");
 
-    // ----- render passes ---------------------------------------------------
-    // Fixed-size offscreen passes: GBuffer (3 MRT) -> SSAO -> blur -> screen.
-    auto gbufferPass = mgr->CreateRenderPass(std::make_shared<GBufferAttachmentDetail>(
-        *mgr->getSwapChain()->getImageFormat(), depthFormat, extent.width, extent.height));
+    const uint32_t vertexCount = static_cast<uint32_t>(scene.vertices.size());
+    const uint32_t indexCount = static_cast<uint32_t>(scene.indices.size());
+
+    // ----- 渲染通道 --------------------------------------------------------
+    // G-Buffer（3 MRT + 深度）-> SSAO -> blur -> 交换链合成。
+    auto gbufferPass = mgr->CreateRenderPass(
+        std::make_shared<SsaoAttachmentDetail>(depthFormat, extent.width, extent.height));
     gbufferPass->createFramebuffers({}, gbufferPass->extent());
     if (gbufferPass->offscreenColorCountPerSet() != 3) {
         throw std::runtime_error("ssao: GBuffer pass did not expose three color targets");
@@ -325,61 +601,65 @@ void test(int argc, char **argv)
     auto screenPass = mgr->CreateRenderPass(std::make_shared<SimpleAttachmentDetail>(
         SimpleAttachmentDetail::Mode::eDirect, *mgr->getSwapChain()->getImageFormat(), depthFormat));
 
-    // ----- descriptor layouts ---------------------------------------------
-    // GBuffer: set1 camera UBO, set3 instance SSBO (empty set0 placeholder).
+    // ----- G-Buffer 描述符 -------------------------------------------------
+    // set0 场景 UBO，set1 材质纹理数组（静态共享）。逐图元层号走 push constant。
     auto gbufferLayout = std::make_shared<DescriptorLayoutAtlas>(MAX_FRAMES_IN_FLIGHT);
-    auto gEmpty0 = DescriptorLayoutAtlas::makeSet<GBufferComponent, GBufferComponentTable>(
-        0, {}, UpdateFrequency::eEachFrame, false);
-    auto gCameraSet = DescriptorLayoutAtlas::makeSet<GBufferComponent, GBufferComponentTable>(
-        1, {GBufferComponent::eCamera}, UpdateFrequency::eEachFrame, false);
-    gCameraSet.specs[0] = GBufferSpec{1, static_cast<uint32_t>(sizeof(CameraBlock)), DataTypes::eCustom};
-    auto gPaletteSet = DescriptorLayoutAtlas::makeSet<PaletteComponent, PaletteComponentTable>(
-        2, {PaletteComponent::eColors}, UpdateFrequency::eStatic, true);
-    gPaletteSet.specs[0] = GBufferSpec{instanceCount, static_cast<uint32_t>(sizeof(glm::vec4)), DataTypes::eCustom};
-    auto gInstanceSet = DescriptorLayoutAtlas::makeSet<InstanceComponent, InstanceComponentTable>(
-        3, {InstanceComponent::eModelMatrix}, UpdateFrequency::eStatic, true);
-    gInstanceSet.specs[0] =
-        GBufferSpec{instanceCount, static_cast<uint32_t>(sizeof(glm::mat4)), DataTypes::eCustom};
-    gbufferLayout->setDetails({gEmpty0, gCameraSet, gPaletteSet, gInstanceSet});
+    auto sceneSet = DescriptorLayoutAtlas::makeSet<GBufferComponent, GBufferComponentTable>(
+        0, {GBufferComponent::eScene}, UpdateFrequency::eEachFrame, false);
+    sceneSet.specs[0] = GBufferSpec{1, static_cast<uint32_t>(sizeof(SceneUBO)), DataTypes::eCustom};
+    auto colormapSet = DescriptorLayoutAtlas::makeSet<GBufferComponent, GBufferComponentTable>(
+        1, {GBufferComponent::eColormap}, UpdateFrequency::eStatic, true);
+    TextureImageSpec colormapSpec;
+    colormapSpec.width = scene.textureSize;
+    colormapSpec.height = scene.textureSize;
+    colormapSpec.channels = 4;
+    colormapSpec.miplevels = static_cast<uint32_t>(std::floor(std::log2(static_cast<float>(scene.textureSize)))) + 1u;
+    colormapSpec.layers = scene.textureLayers;
+    colormapSpec.format = vk::Format::eR8G8B8A8Unorm;
+    colormapSpec.mipsInData = false;
+    // 参考 vkglTF 的模型采样器是 MIRRORED_REPEAT + 线性 + mip + 各向异性。
+    colormapSpec.addressMode = vk::SamplerAddressMode::eMirroredRepeat;
+    colormapSpec.anisotropy = true;
+    colormapSet.specs[0] = colormapSpec;
+    gbufferLayout->setDetails({sceneSet, colormapSet});
+    gbufferLayout->setPushConstant(static_cast<uint32_t>(sizeof(MaterialPush)), vk::ShaderStageFlagBits::eFragment);
 
-    // SSAO: set0 UBO, set1 three samplers, set2 kernel SSBO.
+    // ----- SSAO 描述符 -----------------------------------------------------
+    // 与参考的 binding 0..4 一一对应：position / normal / noise / kernel / params。
     auto ssaoLayout = std::make_shared<DescriptorLayoutAtlas>(MAX_FRAMES_IN_FLIGHT);
-    auto ssaoBlockSet = DescriptorLayoutAtlas::makeSet<SsaoBlockComponent, SsaoBlockComponentTable>(
-        0, {SsaoBlockComponent::eBlock}, UpdateFrequency::eEachFrame, false);
-    ssaoBlockSet.specs[0] = GBufferSpec{1, static_cast<uint32_t>(sizeof(SsaoBlock)), DataTypes::eCustom};
-    auto ssaoTexSet = DescriptorLayoutAtlas::makeSet<SsaoTexComponent, SsaoTexComponentTable>(
-        1, {SsaoTexComponent::ePosition, SsaoTexComponent::eNormal, SsaoTexComponent::eNoise},
+    auto ssaoSet = DescriptorLayoutAtlas::makeSet<SsaoComponent, SsaoComponentTable>(
+        0, {SsaoComponent::ePosition, SsaoComponent::eNormal, SsaoComponent::eNoise, SsaoComponent::eKernel,
+            SsaoComponent::eParams},
         UpdateFrequency::eEachFrame, false);
-    // Position / normal stay GBufferSpec (views injected by hand); noise gets a
-    // real 4x4 RGBA8 UNORM texture with repeat addressing.
-    TextureImageSpec noiseSpec{kNoiseSize, kNoiseSize, 4, 1};
+    TextureImageSpec noiseSpec;
+    noiseSpec.width = kNoiseDim;
+    noiseSpec.height = kNoiseDim;
+    noiseSpec.channels = 4;
+    noiseSpec.miplevels = 1;
     noiseSpec.format = vk::Format::eR8G8B8A8Unorm;
     noiseSpec.addressMode = vk::SamplerAddressMode::eRepeat;
-    ssaoTexSet.specs[2] = noiseSpec;
-    auto ssaoKernelSet = DescriptorLayoutAtlas::makeSet<SsaoKernelComponent, SsaoKernelComponentTable>(
-        2, {SsaoKernelComponent::eKernel}, UpdateFrequency::eStatic, true);
-    ssaoKernelSet.specs[0] =
-        GBufferSpec{kKernelSize, static_cast<uint32_t>(sizeof(SsaoSample)), DataTypes::eCustom};
-    ssaoLayout->setDetails({ssaoBlockSet, ssaoTexSet, ssaoKernelSet});
+    noiseSpec.anisotropy = false;
+    ssaoSet.specs[2] = noiseSpec;
+    ssaoSet.specs[3] = GBufferSpec{kKernelSize, static_cast<uint32_t>(sizeof(SsaoSample)), DataTypes::eCustom};
+    ssaoSet.specs[4] = GBufferSpec{1, static_cast<uint32_t>(sizeof(SsaoParams)), DataTypes::eCustom};
+    ssaoLayout->setDetails({ssaoSet});
 
-    // Blur: set0 source sampler.
+    // ----- 模糊描述符 -------------------------------------------------------
     auto blurLayout = std::make_shared<DescriptorLayoutAtlas>(MAX_FRAMES_IN_FLIGHT);
     auto blurSet = DescriptorLayoutAtlas::makeSet<BlurComponent, BlurComponentTable>(
         0, {BlurComponent::eSource}, UpdateFrequency::eEachFrame, false);
     blurLayout->setDetails({blurSet});
 
-    // Composite: set0 four samplers, set1 light UBO.
+    // ----- 合成描述符 -------------------------------------------------------
     auto compositeLayout = std::make_shared<DescriptorLayoutAtlas>(MAX_FRAMES_IN_FLIGHT);
-    auto compositeTexSet = DescriptorLayoutAtlas::makeSet<CompositeTexComponent, CompositeTexComponentTable>(
-        0, {CompositeTexComponent::ePosition, CompositeTexComponent::eNormal, CompositeTexComponent::eAlbedo,
-            CompositeTexComponent::eOcclusion},
+    auto compositeSet = DescriptorLayoutAtlas::makeSet<CompositeComponent, CompositeComponentTable>(
+        0, {CompositeComponent::ePosition, CompositeComponent::eNormal, CompositeComponent::eAlbedo,
+            CompositeComponent::eSsao, CompositeComponent::eSsaoBlur, CompositeComponent::eParams},
         UpdateFrequency::eEachFrame, false);
-    auto compositeLightSet = DescriptorLayoutAtlas::makeSet<CompositeLightComponent, CompositeLightComponentTable>(
-        1, {CompositeLightComponent::eLight}, UpdateFrequency::eEachFrame, false);
-    compositeLightSet.specs[0] = GBufferSpec{1, static_cast<uint32_t>(sizeof(LightBlock)), DataTypes::eCustom};
-    compositeLayout->setDetails({compositeTexSet, compositeLightSet});
+    compositeSet.specs[5] = GBufferSpec{1, static_cast<uint32_t>(sizeof(SsaoParams)), DataTypes::eCustom};
+    compositeLayout->setDetails({compositeSet});
 
-    // ----- assets ----------------------------------------------------------
+    // ----- 资源与管线 -------------------------------------------------------
     auto gbufferAsset = mgr->CreateShaderAssetGroup(gbufferLayout);
     gbufferAsset->addShaderSpirvCode("vert", std::vector<uint32_t>(shader::GBUFFER_VERT_SPV.begin(),
                                                                    shader::GBUFFER_VERT_SPV.end()));
@@ -401,81 +681,84 @@ void test(int argc, char **argv)
     compositeAsset->addShaderSpirvCode("frag", std::vector<uint32_t>(shader::COMPOSITE_FRAG_SPV.begin(),
                                                                      shader::COMPOSITE_FRAG_SPV.end()));
 
-    // Cross-pass sampled views must be bound before CreatePipeline.
-    auto sampler = makeLinearSampler(mgr->getLogicalDevice());
+    // 跨 pass 采样视图必须在 CreatePipeline 之前挂到 asset 上。
+    auto sampler = makeNearestSampler(mgr->getLogicalDevice());
     const auto bindView = [&](const std::shared_ptr<ShaderAssetGroup> &asset, uint32_t set, uint32_t binding,
                               uint32_t frame, vk::ImageView view) {
         auto combine = std::shared_ptr<TextureSamplerCombine>(
             new TextureSamplerCombine(view, *sampler, vk::ImageLayout::eShaderReadOnlyOptimal),
-            [sampler](TextureSamplerCombine *pointer) { delete pointer; });
+            [](TextureSamplerCombine *pointer) { delete pointer; });
         asset->addDescriptorResource(ResourceKey::make_key(ResourceId(set, binding), frame), combine);
     };
 
-    const uint32_t gbufferSets = gbufferPass->offscreenViews().size() / 3;
+    const uint32_t gbufferSets = static_cast<uint32_t>(gbufferPass->offscreenViews().size() / 3u);
     for (uint32_t frame = 0; frame < MAX_FRAMES_IN_FLIGHT; ++frame) {
         const uint32_t slot = frame % gbufferSets;
         const auto &gbufferViews = gbufferPass->offscreenViews();
-        // SSAO pass samples position (slot 0) and normal (slot 1).
-        bindView(ssaoAsset, 1, 0, frame, gbufferViews[slot * 3 + 0]);
-        bindView(ssaoAsset, 1, 1, frame, gbufferViews[slot * 3 + 1]);
-        // Blur pass samples the raw SSAO output.
+        bindView(ssaoAsset, 0, 0, frame, gbufferViews[slot * 3u + 0u]);
+        bindView(ssaoAsset, 0, 1, frame, gbufferViews[slot * 3u + 1u]);
         bindView(blurAsset, 0, 0, frame, ssaoPass->offscreenViews()[frame]);
-        // Composite samples all three GBuffer targets and the blurred AO.
-        bindView(compositeAsset, 0, 0, frame, gbufferViews[slot * 3 + 0]);
-        bindView(compositeAsset, 0, 1, frame, gbufferViews[slot * 3 + 1]);
-        bindView(compositeAsset, 0, 2, frame, gbufferViews[slot * 3 + 2]);
-        bindView(compositeAsset, 0, 3, frame, blurPass->offscreenViews()[frame]);
+        bindView(compositeAsset, 0, 0, frame, gbufferViews[slot * 3u + 0u]);
+        bindView(compositeAsset, 0, 1, frame, gbufferViews[slot * 3u + 1u]);
+        bindView(compositeAsset, 0, 2, frame, gbufferViews[slot * 3u + 2u]);
+        bindView(compositeAsset, 0, 3, frame, ssaoPass->offscreenViews()[frame]);
+        bindView(compositeAsset, 0, 4, frame, blurPass->offscreenViews()[frame]);
     }
 
-    // ----- pipelines -------------------------------------------------------
     auto vertexInput = std::make_shared<VertexInputAtlas>(
         0,
-        std::vector<VertexComponent>{VertexComponent::ePosition, VertexComponent::eColor, VertexComponent::eUV,
+        std::vector<VertexComponent>{VertexComponent::ePosition, VertexComponent::eUV, VertexComponent::eColor,
                                      VertexComponent::eNormal},
-        vertexCount, 0u, DataTypes::eUnsignedInt, false, 0u, instanceCount);
-    // The reference flips the room's normals to render the inside; our cube is
-    // seen from inside with no culling, so disable cull for the GBuffer pass.
+        vertexCount, indexCount, DataTypes::eUnsignedInt);
     GraphicsPipelineConfig gbufferConfig;
-    gbufferConfig.cullMode = vk::CullModeFlagBits::eNone;
-    auto gbufferPipeline = mgr->CreatePipeline(vertexInput, gbufferLayout, gbufferAsset, gbufferPass, 0, gbufferConfig);
+    // 参考：背面剔除、CCW、深度 LESS_OR_EQUAL。
+    gbufferConfig.cullMode = vk::CullModeFlagBits::eBack;
+    gbufferConfig.frontFace = vk::FrontFace::eCounterClockwise;
+    gbufferConfig.depthCompareOp = vk::CompareOp::eLessOrEqual;
+    auto gbufferPipeline = mgr->CreatePipeline(vertexInput, gbufferLayout, gbufferAsset, gbufferPass, 0,
+                                               gbufferConfig);
 
     auto emptyVertexInput = std::make_shared<VertexInputAtlas>(0, std::vector<VertexComponent>{}, 0u, 0u,
                                                                DataTypes::eUnsignedInt, true, 0u);
-    GraphicsPipelineConfig screenConfig;
-    screenConfig.depthTestEnable = false;
-    screenConfig.depthWriteEnable = false;
-    screenConfig.cullMode = vk::CullModeFlagBits::eNone;
-    auto ssaoPipeline = mgr->CreatePipeline(emptyVertexInput, ssaoLayout, ssaoAsset, ssaoPass, 0, screenConfig);
-    auto blurPipeline = mgr->CreatePipeline(emptyVertexInput, blurLayout, blurAsset, blurPass, 0, screenConfig);
-    auto compositePipeline =
-        mgr->CreatePipeline(emptyVertexInput, compositeLayout, compositeAsset, screenPass, 0, screenConfig);
+    GraphicsPipelineConfig postConfig;
+    postConfig.depthTestEnable = false;
+    postConfig.depthWriteEnable = false;
+    postConfig.cullMode = vk::CullModeFlagBits::eNone;
 
-    // ----- static uploads --------------------------------------------------
+    GraphicsPipelineConfig ssaoConfig = postConfig;
+    // 参考把 kernel 大小与半径烘进 SSAO 管线，移动端噪声尺寸除外。
+    ssaoConfig.addSpecialization("frag",
+                                 {makeSpecializationConstant(0, static_cast<int32_t>(kKernelSize)),
+                                  makeSpecializationConstant(1, kSsaoRadius)});
+    auto ssaoPipeline = mgr->CreatePipeline(emptyVertexInput, ssaoLayout, ssaoAsset, ssaoPass, 0, ssaoConfig);
+    auto blurPipeline = mgr->CreatePipeline(emptyVertexInput, blurLayout, blurAsset, blurPass, 0, postConfig);
+    auto compositePipeline =
+        mgr->CreatePipeline(emptyVertexInput, compositeLayout, compositeAsset, screenPass, 0, postConfig);
+
+    // ----- 静态上传 ---------------------------------------------------------
     auto upload = mgr->UploadSequence();
     {
         auto sync = std::make_shared<CmdSyncDevice>(gbufferAsset);
-        sync->OnUpdateRawData(ResourceTypes::eVertex, vertices);
-        sync->OnUpdateRawData(ResourceId(2, 0), 0u, palette);
-        sync->OnUpdateRawData(ResourceId(3, 0), 0u, models);
+        sync->OnUpdateRawData(ResourceTypes::eVertex, scene.vertices);
+        sync->OnUpdateRawData(ResourceTypes::eIndex, scene.indices);
+        sync->OnUpdateRawData(ResourceId(1, 0), 0u, scene.textureData);
         upload->submit(sync, gbufferAsset);
     }
     {
+        // SSAO 集合按帧非共享：noise / kernel 的每个 in-flight 槽位都要上传，
+        // 否则未上传的槽位仍处于 UNDEFINED，会触发 VUID-vkCmdDraw-None-09600。
         auto sync = std::make_shared<CmdSyncDevice>(ssaoAsset);
-        // Kernel set is shared (one upload).  The sampler set is eEachFrame /
-        // non-shared because position & normal views are injected per frame, so
-        // the engine builds a SEPARATE noise TextureImage for every frame slot
-        // -- all of them need the pixel data or the untouched ones stay in
-        // UNDEFINED layout and trip VUID-vkCmdDraw-None-09600.
-        sync->OnUpdateRawData(ResourceId(2, 0), 0u, kernel);
         for (uint32_t frame = 0; frame < MAX_FRAMES_IN_FLIGHT; ++frame) {
-            sync->OnUpdateRawData(ResourceId(1, 2), frame, noise);
+            sync->OnUpdateRawData(ResourceId(0, 2), frame, noise);
+            sync->OnUpdateRawData(ResourceId(0, 3), frame, kernel);
         }
         upload->submit(sync, ssaoAsset);
     }
 
-    // ----- frame loop ------------------------------------------------------
+    // ----- 绘制 -------------------------------------------------------------
     auto sequence = mgr->DrawFrameSequence();
     auto gbufferDraw = std::make_shared<CmdOpDrawFrame>(gbufferPipeline);
+    gbufferDraw->setDrawRanges(scene.ranges);
     auto ssaoDraw = std::make_shared<CmdOpDrawFrame>(ssaoPipeline);
     auto blurDraw = std::make_shared<CmdOpDrawFrame>(blurPipeline);
     auto compositeDraw = std::make_shared<CmdOpDrawFrame>(compositePipeline);
@@ -483,12 +766,49 @@ void test(int argc, char **argv)
     auto ssaoFrameSync = std::make_shared<CmdSyncDevice>(ssaoAsset);
     auto compositeFrameSync = std::make_shared<CmdSyncDevice>(compositeAsset);
 
+    // ----- UIOverlay --------------------------------------------------------
+    UIOverlay::CreateInfo uiInfo{};
+    uiInfo.device = mgr->getLogicalDevice();
+    uiInfo.allocator = mgr->getMemoryAllocator();
+    uiInfo.memoryProperties = mgr->memoryProperties();
+    uiInfo.queue = *mgr->getGraphicsQueue();
+    uiInfo.queueFamilyIndex = mgr->getQueueFamilyIndices().graphicsFamily.value();
+    uiInfo.maxFrames = MAX_FRAMES_IN_FLIGHT;
+    uiInfo.renderPass = screenPass->handle();
+    uiInfo.sampleCount = screenPass->sampleCount();
+    uiInfo.pipelineCache = mgr->pipelineCache();
+    uiInfo.fontPath = PROJECT_ROOT_PATH "/assets/fonts/Roboto-Medium.ttf";
+    uiInfo.scale = 1.0f;
+    std::shared_ptr<UIOverlay> ui;
+    std::shared_ptr<UIDrawOp> uiDrawOp;
+    if (!options.noUi) {
+        ui = std::make_shared<UIOverlay>(uiInfo);
+        uiDrawOp = std::make_shared<UIDrawOp>(ui);
+    }
+
+    bool ssaoEnabled = !options.noSsao;
+    bool ssaoBlur = !options.noBlur;
+    bool ssaoOnly = options.ssaoOnly;
+    const std::string deviceName = mgr->deviceProperties().deviceName.data();
+    bool uiVisible = !options.noUi;
+    // --dump / --frames 等自动化路径启用 UI 光标模式，避免鼠标移动改变相机
+    // 导致两次 dump 不一致。
+    const bool automatedRun = options.dump || options.frames > 0;
+    if (ui || automatedRun) {
+        window.setUICursorMode(true);
+    }
+
     uint32_t framesRendered = 0;
     bool dumpDone = false;
     while (!window.shouldClose()) {
         window.poolEvents();
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
+        if (ui && window.keyPressed(GLFW_KEY_F1)) {
+            uiVisible = !uiVisible;
+            ui->setVisible(uiVisible);
+            window.setUICursorMode(uiVisible);
+        }
         if (!sequence->prepareFrame()) {
             continue;
         }
@@ -498,29 +818,44 @@ void test(int argc, char **argv)
             static_cast<float>(swapExtent.width) / static_cast<float>(swapExtent.height > 0 ? swapExtent.height : 1);
 
         const glm::mat4 view = camera->viewMatrix();
-        glm::mat4 projection = glm::perspective(glm::radians(camera->fovDegrees()), aspect, kNearPlane, kFarPlane);
-        projection[1][1] *= -1.0f; // Vulkan NDC y-down
+        const glm::mat4 projection = makeReferenceProjection(aspect);
 
-        CameraBlock cameraBlock;
-        cameraBlock.view = view;
-        cameraBlock.proj = projection;
+        SceneUBO sceneUbo;
+        sceneUbo.projection = projection;
+        sceneUbo.view = view;
+        sceneUbo.model = glm::mat4(1.0f);
+        sceneUbo.nearPlane = kNearPlane;
+        sceneUbo.farPlane = kFarPlane;
 
-        SsaoBlock ssaoBlock;
-        ssaoBlock.projection = projection;
-        ssaoBlock.noiseScale = glm::vec4(static_cast<float>(extent.width) / kNoiseSize,
-                                         static_cast<float>(extent.height) / kNoiseSize, 0.0f, 0.0f);
-        ssaoBlock.params = glm::vec4(kRadius, kBias, static_cast<float>(kKernelSize), 1.0f);
+        SsaoParams params;
+        params.projection = projection;
+        params.ssao = ssaoEnabled ? 1 : 0;
+        params.ssaoOnly = ssaoOnly ? 1 : 0;
+        params.ssaoBlur = ssaoBlur ? 1 : 0;
 
-        // The reference puts the light in view space every frame (view-space
-        // deferred shading), so its appearance follows the camera.
-        const glm::vec3 lightPosView = glm::vec3(view * glm::vec4(2.0f, 4.0f, -2.0f, 1.0f));
-        LightBlock lightBlock;
-        lightBlock.lightPosView = glm::vec4(lightPosView, 1.0f);
-        lightBlock.params = glm::vec4(options.noSsao ? 0.0f : 1.0f, options.debugAo ? 1.0f : 0.0f, 0.0f, 0.0f);
+        // ---- UI 面板 ------------------------------------------------------
+        if (ui && uiVisible) {
+            const UIInputState input = makeUIInputState(window.input(), swapExtent.width, swapExtent.height);
+            const float deltaTime = input.deltaTime;
+            ui->beginFrame(input);
+            ui->beginPanel("Screen space ambient occlusion", deviceName.c_str(), deltaTime * 1000.0f,
+                           1.0f / deltaTime);
+            if (ui->header("Settings")) {
+                ui->checkBox("Enable SSAO", &ssaoEnabled);
+                ui->checkBox("SSAO blur", &ssaoBlur);
+                ui->checkBox("SSAO pass only", &ssaoOnly);
+            }
+            ui->endPanel();
+            ui->endFrame(frame);
+            // UI 改值后本帧立即生效。
+            params.ssao = ssaoEnabled ? 1 : 0;
+            params.ssaoOnly = ssaoOnly ? 1 : 0;
+            params.ssaoBlur = ssaoBlur ? 1 : 0;
+        }
 
-        gbufferDraw->OnUpdateRawData(ResourceId(1, 0), frame, cameraBlock);
-        ssaoDraw->OnUpdateRawData(ResourceId(0, 0), frame, ssaoBlock);
-        compositeDraw->OnUpdateRawData(ResourceId(1, 0), frame, lightBlock);
+        gbufferDraw->OnUpdateRawData(ResourceId(0, 0), frame, sceneUbo);
+        ssaoDraw->OnUpdateRawData(ResourceId(0, 4), frame, params);
+        compositeDraw->OnUpdateRawData(ResourceId(0, 5), frame, params);
 
         sequence->beginRecording();
         sequence->record(gbufferFrameSync);
@@ -529,22 +864,29 @@ void test(int argc, char **argv)
         sequence->recordPass(gbufferPass, [&]() { sequence->record(gbufferDraw); });
         sequence->recordPass(ssaoPass, [&]() { sequence->record(ssaoDraw); });
         sequence->recordPass(blurPass, [&]() { sequence->record(blurDraw); });
-        sequence->recordPass(screenPass, [&]() { sequence->record(compositeDraw); });
+        sequence->recordPass(screenPass, [&]() {
+            sequence->record(compositeDraw);
+            if (uiDrawOp && uiVisible) {
+                sequence->record(uiDrawOp);
+            }
+        });
         sequence->endRecording();
         sequence->submitFrame();
-
         ++framesRendered;
+
         if (options.dump && !dumpDone && framesRendered >= options.dumpAfter) {
             ImageReadback readback(mgr->getLogicalDevice(), mgr->memoryProperties(), mgr->getMemoryAllocator(),
                                    mgr->getGraphicsQueue(), *mgr->getQueueFamilyIndices().graphicsFamily);
-
             const uint32_t slot = frame % gbufferSets;
             std::string frameLabel = "frame";
-            if (options.noSsao) {
+            if (options.ssaoOnly) {
+                frameLabel = "frame-ssao-only";
+            } else if (options.noSsao) {
                 frameLabel = "frame-no-ssao";
-            } else if (options.debugAo) {
-                frameLabel = "frame-ao";
+            } else if (options.noBlur) {
+                frameLabel = "frame-no-blur";
             }
+
             DumpRequest frameRequest;
             frameRequest.label = frameLabel;
             frameRequest.image = mgr->getSwapChain()->getImages()[sequence->getImageIndex()];
@@ -552,6 +894,9 @@ void test(int argc, char **argv)
             frameRequest.extent = swapExtent;
             frameRequest.layout = vk::ImageLayout::ePresentSrcKHR;
             frameRequest.encoding = DumpEncoding::eColor;
+            // 参考合成 shader 只写 rgb，交换链 alpha 未定义；不能按覆盖掩码
+            // 判黑，否则 dump 的帧均值永远是 0。
+            frameRequest.alphaIsCoverage = false;
 
             DumpRequest rawAo;
             rawAo.label = "ssao-raw";
@@ -559,7 +904,7 @@ void test(int argc, char **argv)
             rawAo.format = aoFormat;
             rawAo.extent = ssaoPass->extent();
             rawAo.layout = vk::ImageLayout::eShaderReadOnlyOptimal;
-            rawAo.encoding = DumpEncoding::eColor;
+            rawAo.encoding = DumpEncoding::eCoverage;
 
             DumpRequest blurAo = rawAo;
             blurAo.label = "ssao-blur";
@@ -567,31 +912,41 @@ void test(int argc, char **argv)
 
             DumpRequest position = rawAo;
             position.label = "ssao-position";
-            position.image = gbufferPass->offscreenImages()[slot * 3 + 0];
+            position.image = gbufferPass->offscreenImages()[slot * 3u + 0u];
             position.format = vk::Format::eR32G32B32A32Sfloat;
             position.encoding = DumpEncoding::ePosition;
             position.referenceScale = 8.0f;
+            // 参考把线性深度放在 w，不能当 alpha 覆盖掩码。
+            position.alphaIsCoverage = false;
 
             DumpRequest normal = rawAo;
             normal.label = "ssao-normal";
-            normal.image = gbufferPass->offscreenImages()[slot * 3 + 1];
-            normal.format = vk::Format::eR32G32B32A32Sfloat;
-            normal.encoding = DumpEncoding::eNormal;
+            normal.image = gbufferPass->offscreenImages()[slot * 3u + 1u];
+            normal.format = vk::Format::eR8G8B8A8Unorm;
+            normal.encoding = DumpEncoding::eColor; // G-Buffer 已编码为 n*0.5+0.5
 
-            const auto results = DumpImages(readback, {frameRequest, rawAo, blurAo, position, normal}, "dump", 0);
+            DumpRequest albedo = rawAo;
+            albedo.label = "ssao-albedo";
+            albedo.image = gbufferPass->offscreenImages()[slot * 3u + 2u];
+            albedo.format = vk::Format::eR8G8B8A8Unorm;
+            albedo.encoding = DumpEncoding::eColor;
+
+            const auto results =
+                DumpImages(readback, {frameRequest, rawAo, blurAo, position, normal, albedo}, "dump", 0);
             for (const DumpResult &result : results) {
                 std::cout << "[dump] " << result.path.string() << " mean=(" << result.meanColor.r << ","
-                          << result.meanColor.g << "," << result.meanColor.b << ")\n";
+                          << result.meanColor.g << "," << result.meanColor.b << ")" << std::endl;
             }
             dumpDone = true;
-            if (!sequence->presentFrame()) {
-                continue;
-            }
+            (void)sequence->presentFrame();
             break;
         }
 
         if (!sequence->presentFrame()) {
             continue;
+        }
+        if (options.frames > 0 && framesRendered >= options.frames) {
+            break;
         }
     }
 }

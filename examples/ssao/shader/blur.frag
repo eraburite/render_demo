@@ -1,22 +1,28 @@
 #version 450
 
-// 4x4 box blur of the raw AO buffer (9.ssao_blur.fs).  The reference's loop runs
-// x,y in [-2,2) and divides by 16; it is a plain box filter with no bilateral
-// depth weighting, so it only removes the noise-texture banding.
-layout(location = 0) in vec2 inUV;
-layout(location = 0) out vec4 outColor;
+// SSAO 模糊阶段（对应 Vulkan-Samples ssao/blur.frag）。
+// 参考的循环是 x,y ∈ [-2,2)，实际为 4x4 盒式滤波并除以 16；没有双边深度
+// 权重，只负责抹掉噪声纹理造成的条带。
+layout(set = 0, binding = 0) uniform sampler2D samplerSSAO;
 
-layout(set = 0, binding = 0) uniform sampler2D ssaoInput;
+layout(location = 0) in vec2 inUV;
+
+layout(location = 0) out float outFragColor;
 
 void main()
 {
-    const vec2 texelSize = 1.0 / vec2(textureSize(ssaoInput, 0));
+    const int blurRange = 2;
+    int n = 0;
+    vec2 texelSize = 1.0 / vec2(textureSize(samplerSSAO, 0));
     float result = 0.0;
-    for (int x = -2; x < 2; ++x) {
-        for (int y = -2; y < 2; ++y) {
-            result += texture(ssaoInput, inUV + vec2(float(x), float(y)) * texelSize).r;
+    for (int x = -blurRange; x < blurRange; x++)
+    {
+        for (int y = -blurRange; y < blurRange; y++)
+        {
+            vec2 offset = vec2(float(x), float(y)) * texelSize;
+            result += texture(samplerSSAO, inUV + offset).r;
+            n++;
         }
     }
-    const float ao = result / 16.0;
-    outColor = vec4(vec3(ao), 1.0);
+    outFragColor = result / (float(n));
 }

@@ -1,4 +1,4 @@
-// Single translation unit that compiles the tinygltf and stb_image
+﻿// Single translation unit that compiles the tinygltf and stb_image
 // implementations for the whole frameworkExtensions library
 // (extensions/texture/TextureLoader.cpp only includes the stb header for
 // declarations).
@@ -9,7 +9,15 @@
 #define TINYGLTF_IMPLEMENTATION
 #define STB_IMAGE_IMPLEMENTATION
 #define TINYGLTF_NO_STB_IMAGE_WRITE
+// 外部图片一律由本文件下方的 decodeImage() 解码。tinygltf 自带的 stb 回调
+// 只认 PNG/JPEG，遇到 Vulkan-Samples 资产包的 .ktx 会让整个模型加载失败；
+// 关掉它的外部图片解码后，每张图片都保留 uri，由 decodeImage() 按扩展名
+// 分派到 stb_image 或 KtxLoader。内嵌图片（data URI / .glb bufferView）仍由
+// tinygltf 自己解码，行为不变。
+#define TINYGLTF_NO_EXTERNAL_IMAGE
 #include "GltfModelLoader.h"
+
+#include "KtxLoader.h"
 
 #include <tinygltf/tiny_gltf.h>
 #include <glm/gtc/matrix_transform.hpp>
@@ -17,8 +25,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <filesystem>
+#include <iostream>
 #include <limits>
 #include <stdexcept>
 
@@ -193,9 +203,39 @@ std::string resolveUri(const std::string &baseDirectory, const std::string &uri)
     return (std::filesystem::path(baseDirectory) / candidate).string();
 }
 
+bool hasSuffix(const std::string &value, const char *suffix)
+{
+    const size_t length = std::strlen(suffix);
+    return value.size() >= length && value.compare(value.size() - length, length, suffix) == 0;
+}
+
 void decodeImage(const std::string &uri, TextureImage &out)
 {
     if (uri.empty()) return;
+
+    // Vulkan-Samples 资产包的模型贴图是 KTX 1.0（未压缩 RGBA8）。这里只取
+    // 基础 mip 交给 TextureImage；较大贴图由 GPU 侧重新生成 mip 链。
+    if (hasSuffix(uri, ".ktx") || hasSuffix(uri, ".KTX")) {
+        try {
+            const KtxTexture ktx = loadKtx(uri, false);
+            if (ktx.format != vk::Format::eR8G8B8A8Unorm && ktx.format != vk::Format::eR8G8B8A8Srgb) {
+                std::cerr << "gltf: ignoring KTX '" << uri << "': only RGBA8 is supported for model images\n";
+                return;
+            }
+            if (!ktx.data.empty()) {
+                const size_t baseBytes = static_cast<size_t>(ktx.width) * ktx.height * 4u;
+                // KTX 数据按 (mip -> layer -> face) 紧凑排列，基础 mip 在最前。
+                out.width = static_cast<int>(ktx.width);
+                out.height = static_cast<int>(ktx.height);
+                out.mipLevels = ktx.mipLevels;
+                out.pixels.assign(ktx.data.begin(), ktx.data.begin() + static_cast<std::ptrdiff_t>(baseBytes));
+            }
+        } catch (const std::exception &error) {
+            std::cerr << "gltf: failed to decode KTX '" << uri << "': " << error.what() << "\n";
+        }
+        return;
+    }
+
     int width = 0;
     int height = 0;
     int channels = 0;

@@ -1,62 +1,67 @@
 #version 450
 
-// SSAO pass, matching 9.ssao.fs.  64 hemisphere samples are rotated into view
-// space per fragment by a TBN built from the surface normal and a 4x4 tiling
-// noise texture.  Each sample is projected to screen space and compared against
-// the depth stored in gPosition.  The reference's exact parameters are used:
-// radius 0.5, bias 0.025, smoothstep range check, occlusion = 1 - sum / 64.
-layout(location = 0) in vec2 inUV;
-layout(location = 0) out vec4 outColor;
+// SSAO 生成阶段（对应 Vulkan-Samples ssao/ssao.frag）。
+// kernel 尺寸与半径由特化常量注入，64 个半球样本经 4x4 噪声纹理旋转到每个
+// 像素的切空间，再投影回屏幕与 G-Buffer 线性深度比较。
+layout(set = 0, binding = 0) uniform sampler2D samplerPositionDepth;
+layout(set = 0, binding = 1) uniform sampler2D samplerNormal;
+layout(set = 0, binding = 2) uniform sampler2D ssaoNoise;
 
-layout(std140, set = 0, binding = 0) uniform SsaoBlock
+layout(constant_id = 0) const int SSAO_KERNEL_SIZE = 64;
+layout(constant_id = 1) const float SSAO_RADIUS = 0.5;
+
+layout(set = 0, binding = 3) uniform UBOSSAOKernel
+{
+    vec4 samples[SSAO_KERNEL_SIZE];
+} uboSSAOKernel;
+
+layout(set = 0, binding = 4) uniform UBO
 {
     mat4 projection;
-    vec4 noiseScale; // xy = width / 4, height / 4
-    vec4 params;     // x = radius, y = bias, z = kernelSize, w = ssao enable
 } ubo;
 
-layout(set = 1, binding = 0) uniform sampler2D gPosition;
-layout(set = 1, binding = 1) uniform sampler2D gNormal;
-layout(set = 1, binding = 2) uniform sampler2D texNoise;
+layout(location = 0) in vec2 inUV;
 
-// std430 vec3 has a 16-byte stride; the CPU side pads each sample accordingly.
-layout(std430, set = 2, binding = 0) readonly buffer SsaoKernel
-{
-    vec3 samples[64];
-} kernel;
+layout(location = 0) out float outFragColor;
 
 void main()
 {
-    const vec4 positionSample = texture(gPosition, inUV);
-    if (positionSample.w < 0.5) {
-        outColor = vec4(1.0); // no geometry -> fully unoccluded
-        return;
-    }
-    const vec3 fragPos = positionSample.xyz;
-    const vec3 normal = normalize(texture(gNormal, inUV).xyz);
-    // Noise is stored as [0,1] RGBA8; remap to [-1,1] and tile every 4 pixels.
-    const vec3 randomVec = normalize(texture(texNoise, inUV * ubo.noiseScale.xy).xyz * 2.0 - 1.0);
-    const vec3 tangent = normalize(randomVec - normal * dot(randomVec, normal));
-    const vec3 bitangent = cross(normal, tangent);
-    const mat3 TBN = mat3(tangent, bitangent, normal);
+    // 取 G-Buffer 值。
+    vec3 fragPos = texture(samplerPositionDepth, inUV).rgb;
+    vec3 normal = normalize(texture(samplerNormal, inUV).rgb * 2.0 - 1.0);
 
-    const int kernelSize = int(ubo.params.z + 0.5);
-    const float radius = ubo.params.x;
-    const float bias = ubo.params.y;
-    float occlusion = 0.0;
-    for (int i = 0; i < kernelSize; ++i) {
-        vec3 samplePos = TBN * kernel.samples[i];
-        samplePos = fragPos + samplePos * radius;
-        vec4 offset = ubo.projection * vec4(samplePos, 1.0);
+    // 用噪声查表得到随机向量。
+    ivec2 texDim = textureSize(samplerPositionDepth, 0);
+    ivec2 noiseDim = textureSize(ssaoNoise, 0);
+    const vec2 noiseUV = vec2(float(texDim.x) / float(noiseDim.x), float(texDim.y) / float(noiseDim.y)) * inUV;
+    vec3 randomVec = texture(ssaoNoise, noiseUV).xyz * 2.0 - 1.0;
+
+    // 构建 TBN 矩阵。
+    vec3 tangent = normalize(randomVec - normal * dot(randomVec, normal));
+    vec3 bitangent = cross(tangent, normal);
+    mat3 TBN = mat3(tangent, bitangent, normal);
+
+    // 计算遮蔽值。
+    float occlusion = 0.0f;
+    // 抑制条带。
+    const float bias = 0.025f;
+    for (int i = 0; i < SSAO_KERNEL_SIZE; i++)
+    {
+        vec3 samplePos = TBN * uboSSAOKernel.samples[i].xyz;
+        samplePos = fragPos + samplePos * SSAO_RADIUS;
+
+        // 投影。
+        vec4 offset = vec4(samplePos, 1.0f);
+        offset = ubo.projection * offset;
         offset.xyz /= offset.w;
-        offset.xyz = offset.xyz * 0.5 + 0.5;
-        const float sampleDepth = texture(gPosition, offset.xy).z;
-        // Reject samples beyond the radius so nearby surfaces do not darken
-        // unrelated pixels (the reference uses the same smoothstep falloff).
-        const float rangeCheck = smoothstep(0.0, 1.0, radius / max(abs(fragPos.z - sampleDepth), 1e-4));
-        occlusion += (sampleDepth >= samplePos.z + bias ? 1.0 : 0.0) * rangeCheck;
-    }
+        offset.xyz = offset.xyz * 0.5f + 0.5f;
 
-    const float ao = 1.0 - occlusion / float(kernelSize);
-    outColor = vec4(vec3(ao), 1.0);
+        float sampleDepth = -texture(samplerPositionDepth, offset.xy).w;
+
+        float rangeCheck = smoothstep(0.0f, 1.0f, SSAO_RADIUS / abs(fragPos.z - sampleDepth));
+        occlusion += (sampleDepth >= samplePos.z + bias ? 1.0f : 0.0f) * rangeCheck;
+    }
+    occlusion = 1.0 - (occlusion / float(SSAO_KERNEL_SIZE));
+
+    outFragColor = occlusion;
 }
