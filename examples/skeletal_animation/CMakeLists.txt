@@ -9,6 +9,6 @@ add_render_example(skeletal_animation test23.cpp
 if(RENDER_DEMO_ASSIMP_DLL)
     add_custom_command(TARGET skeletal_animation POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${RENDER_DEMO_ASSIMP_DLL}" "$<TARGET_FILE_DIR:skeletal_animation>"
+            "${RENDER_DEMO_ASSIMP_DLL}" "$<TARGET_FILE_DIR:skeletal_animation>/assimp-vc140-mt.dll"
         COMMENT "Copying assimp runtime next to skeletal_animation")
 endif()

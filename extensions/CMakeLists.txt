@@ -12,12 +12,13 @@
 #   * zero third-party: ModelAsset / ModelLoader / PostProcess / Builder /
 #     BinaryReader / FormatsCommon, PMX / PMD / XFile / VMD, SkeletonAnimator,
 #     KtxLoader, ImageDump -- only Vulkan + GLM (already core deps) + stdlib.
-#   * header-only, vendored in external/ (shipped with the repo, always on):
+#   * header-only, supplied by tools/setup_external.ps1 into external/:
 #     tinygltf + stb_image (GltfModelLoader), tiny_obj_loader (ObjModelLoader),
 #     stb_image (TextureLoader).
-#   * assimp: vendored *headers* only; the importer DLL is bound at run time via
-#     GetProcAddress, so there is no link-time import and no SDK is needed to
-#     build.  A missing DLL only makes that one loader report "unavailable".
+#   * assimp: headers and a shared DLL installed by tools/setup_assimp.ps1; the
+#     importer DLL is bound at run time via GetProcAddress, so there is no
+#     link-time import.  A missing DLL only makes that loader report
+#     "unavailable".
 #   * FreeType is deliberately NOT here: it needs a link-time .lib, so the glyph
 #     atlas stays in examples/common behind RENDER_DEMO_HAS_FREETYPE.
 #
@@ -29,13 +30,14 @@
 # ---------------------------------------------------------------------------
 
 # ---- Dear ImGui (UIOverlay) ------------------------------------------------
-# external/ is populated by tools/setup_imgui.ps1; the source is not tracked.
-# The overlay lives in extensions/ui/ so the examples never include imgui.h.
+# external/imgui is populated by tools/setup_external.ps1 (-Libraries imgui);
+# the source is not tracked.  The overlay lives in extensions/ui/ so the
+# examples never include imgui.h.
 set(RENDER_DEMO_IMGUI_DIR "${CMAKE_SOURCE_DIR}/external/imgui")
 if(NOT EXISTS "${RENDER_DEMO_IMGUI_DIR}/imgui.h")
     message(FATAL_ERROR
-        "Dear ImGui not found under ${RENDER_DEMO_IMGUI_DIR}. "
-        "Run: powershell -ExecutionPolicy Bypass -File tools/setup_imgui.ps1")
+        "Dear ImGui not found under ${RENDER_DEMO_IMGUI_DIR}.\n"
+        "Run: powershell -ExecutionPolicy Bypass -File tools/setup_external.ps1 -Libraries imgui")
 endif()
 set(RENDER_DEMO_IMGUI_SOURCES
     "${RENDER_DEMO_IMGUI_DIR}/imgui.cpp"
@@ -76,33 +78,32 @@ if(MSVC)
     set_source_files_properties(${RENDER_DEMO_IMGUI_SOURCES} PROPERTIES COMPILE_OPTIONS "/w")
 endif()
 
-# ---- assimp runtime (vendored headers + run-time DLL binding) --------------
-# The headers under external/assimp are part of the repository (see .gitignore),
-# so the API is known at compile time without any external checkout.  No assimp
-# symbol is referenced at link time: every entry point is fetched with
-# GetProcAddress inside AssimpModelLoader.cpp.  This block only tells the loader
-# where to look for the DLL; a build with no discoverable DLL still compiles and
-# the loader reports why it is unavailable instead of failing at process start.
+# ---- assimp runtime (script-managed headers + run-time DLL binding) --------
+# tools/setup_assimp.ps1 always installs the headers and a shared DLL under
+# external/assimp.  No assimp symbol is referenced at link time: every entry
+# point is fetched with GetProcAddress inside AssimpModelLoader.cpp.  CMake no
+# longer probes machine-wide assimp installations; a missing DLL still compiles
+# and the loader reports why it is unavailable instead of failing at start.
 target_include_directories(frameworkExtensions PUBLIC
     "${CMAKE_SOURCE_DIR}/external/assimp/include")
 
-set(RENDER_DEMO_ASSIMP_DIR "" CACHE PATH "Directory containing dlls/assimp-vc140-mt.dll")
-if(NOT RENDER_DEMO_ASSIMP_DIR AND DEFINED ENV{ASSIMP_DIR})
-    set(RENDER_DEMO_ASSIMP_DIR "$ENV{ASSIMP_DIR}")
+unset(RENDER_DEMO_ASSIMP_DIR CACHE)  # 旧版本的本机探测变量，已由脚本固定路径取代
+unset(RENDER_DEMO_ASSIMP_DLL CACHE)
+set(RENDER_DEMO_ASSIMP_DLL "")
+file(GLOB _RENDER_DEMO_ASSIMP_DLLS
+    "${CMAKE_SOURCE_DIR}/external/assimp/bin/assimp-*.dll")
+if(_RENDER_DEMO_ASSIMP_DLLS)
+    list(GET _RENDER_DEMO_ASSIMP_DLLS 0 RENDER_DEMO_ASSIMP_DLL)
+    # 子目录作用域不会自动向父目录回传：示例在 examples/ 的另一个
+    # 子目录里检查这个变量，必须显式提升，否则 POST_BUILD 拷贝不生效。
+    set(RENDER_DEMO_ASSIMP_DLL "${RENDER_DEMO_ASSIMP_DLL}" PARENT_SCOPE)
 endif()
-if(NOT RENDER_DEMO_ASSIMP_DIR)
-    foreach(candidate "D:/LearnOpenGL" "C:/LearnOpenGL" "$ENV{USERPROFILE}/LearnOpenGL")
-        if(EXISTS "${candidate}/dlls/assimp-vc140-mt.dll")
-            set(RENDER_DEMO_ASSIMP_DIR "${candidate}")
-            break()
-        endif()
-    endforeach()
-endif()
-if(RENDER_DEMO_ASSIMP_DIR)
-    set(RENDER_DEMO_ASSIMP_DLL "${RENDER_DEMO_ASSIMP_DIR}/dlls/assimp-vc140-mt.dll")
+
+if(RENDER_DEMO_ASSIMP_DLL)
     target_compile_definitions(frameworkExtensions PRIVATE
         RENDER_DEMO_ASSIMP_DLL_HINT="${RENDER_DEMO_ASSIMP_DLL}")
     message(STATUS "assimp runtime hint: ${RENDER_DEMO_ASSIMP_DLL}")
 else()
-    message(STATUS "assimp runtime hint: none found (set RENDER_DEMO_ASSIMP_DIR to enable .dae/.fbx loading)")
+    message(STATUS "assimp runtime hint: external/assimp/bin/assimp-*.dll not found; "
+                   "run tools/setup_external.ps1 -Libraries assimp (assimp formats degrade)")
 endif()

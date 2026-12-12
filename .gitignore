@@ -12,12 +12,10 @@
 /build
 /build*
 /captures
-# Vendored third-party dependencies (glm / glfw / assimp / freetype / tinygltf /
-# stb_image / tiny_obj_loader) are deliberately versioned: the framework
-# extension layer in extensions/ must build from a fresh clone with no external
-# SDK checkout.  Only transient local backups are ignored.
-/external/*.bak
-/external/**/*.bak
+# 三方依赖目录（glm / glfw / freetype / assimp / imgui / tinygltf /
+# stb_image / tiny_obj_loader）不入库，统一由 tools/setup_external.ps1
+# 下载并按需编译，产物仍写入 external/ 的约定目录。
+/external/
 .externalNativeBuild
 .vscode
 *.doc

@@ -26,6 +26,6 @@ License: Apache License 2.0 -- see "Roboto-Medium-license.txt" in this directory
 Why it is here
 --------------
 extensions/ui/UIOverlay (used by the pipeline_statistics example) renders its
-ImGui panel with the same font as the reference VulkanUIOverlay.  The setup
-script tools/setup_imgui.ps1 copies this font together with the ImGui 1.65
-sources; the license file is versioned beside it for redistribution.
+ImGui panel with the same font as the reference VulkanUIOverlay.  The font and
+its license are versioned in this directory; tools/setup_imgui.ps1 only fetches
+the ImGui 1.65 sources and does not copy font assets.

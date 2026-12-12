@@ -94,7 +94,7 @@
 | 构建 | CMake ≥ 3.22，需 `glslangValidator` 编译着色器并转成 `*.hpp` 字节码头 |
 | 目标产物 | `myEngine` 静态库 + `frameworkExtensions`（框架拓展层，见 26/27）+ `example_common` + **48 个**可执行示例（simplest / multi-lighting / offscreen / gbuffer / particle / raw2rgb，迁移示例 test7..test48，见 10–27） |
 
-依赖约定：`globalConfig` 接口目标统一提供 `src/`、`examples/common/`、`external/`、`external/glm/include`、`external/glfw/include`、`build_vs/generated`；`frameworkExtensions` 再以 PUBLIC 方式追加 `extensions/model`、`extensions/texture`、`extensions/debug`、`extensions/raytracing` 四个头文件根，因此 48 个示例沿用无前缀的短 include 名（见 26/27）。`external/` 下三方依赖全部入库，fresh clone 无需外部 SDK 即可构建。
+依赖约定：`globalConfig` 接口目标统一提供 `src/`、`examples/common/`、`external/`、`external/glm/include`、`external/glfw/include`、`build_vs/generated`；`frameworkExtensions` 再以 PUBLIC 方式追加 `extensions/model`、`extensions/texture`、`extensions/debug`、`extensions/raytracing` 四个头文件根，因此 48 个示例沿用无前缀的短 include 名（见 26/27）。`external/` 下三方依赖不入库，fresh clone 先执行 `tools/setup_external.ps1` 下载并按需编译（见 26.3），之后即可构建，不需要外部 SDK checkout。
 
 ---
 
@@ -120,7 +120,7 @@ render_demo/
 │   ├── ltc/{ltc1.f32,ltc2.f32}     # LTC 1/2 查找表（64×64 RGBA32F 小端，各 64 KB，见 22.4）
 │   └── diagrams/{src/*.mmd,*.svg}  # 设计书插图的 mermaid 源码与预渲染 SVG（不参与运行，见 31.6）
 ├── doc/                            # 设计讨论存档（当前为空）
-├── external/                       # 全部入库（见 26.3）：glm（含 share/）/ glfw（含 lib/glfw3.lib）/ stb_image.h / tiny_obj_loader.h / tinygltf（json.hpp + tiny_gltf.h）/ assimp 头文件（仅头，见 15.2）/ freetype 头文件（仅头，见 23.6）；仅 *.bak 备份被忽略
+├── external/                       # 脚本生成、整体不入库（见 26.3）：tools/setup_external.ps1 下载/编译 glm / glfw / freetype / assimp / imgui / tinygltf / stb_image / tiny_obj_loader 到约定目录
 ├── extensions/                     # ===== 框架拓展能力（静态库 frameworkExtensions，与 src 平级，见 26）=====
 │   ├── CMakeLists.txt              # 拓展库定义 + 三方依赖策略 + assimp 运行期 DLL 探测
 │   ├── model/                      # 模型加载：加载器中立数据层 / 注册表 / 插件 / 后处理流水线 / 7 种格式加载器 / 骨骼动画
@@ -1141,7 +1141,7 @@ layout 转换与 `vkCmdCopyImageToBuffer`，其它层保持原布局。一个 PP
 
 **③ 模型加载器（`examples/common/{ModelLoader,GltfModelLoader,ObjModelLoader}.*`，见 14）**
 
-`tinygltf/json.hpp` 与 `tiny_gltf.h` 作为 header-only vendored 到 `external/tinygltf/`（MIT），OBJ 走 `external/tiny_obj_loader.h`。加载器刻意停在**纯 CPU 数据层**：
+`tinygltf/json.hpp` 与 `tiny_gltf.h` 由 `tools/setup_external.ps1` 下载到 `external/tinygltf/`（MIT，header-only），OBJ 走同一脚本生成的 `external/tiny_obj_loader.h`。加载器刻意停在**纯 CPU 数据层**：
 
 ```cpp
 Model m = loadModel(PROJECT_ROOT_PATH "/assets/models/deer.gltf"); // 扩展名决定用哪个加载器
@@ -1797,9 +1797,9 @@ MTL → `Material` 的映射（MLT 是 Phong 模型，与 PBR 字段没有一一
 
 ### 15.2 assimp 的接入方式：运行期动态绑定
 
-assimp 的预编译产物是 vc140 的 `assimp.lib` + `assimp-vc140-mt.dll`，当前工具链是 Visual Studio 18 2026。**能不能链**与**该不该链**是两个问题，先在工作区建独立探针工程用 `D:/LearnOpenGL/includes` + `lib/assimp.lib` 编译并跑通 `aiImportFile`（backpack 解析出 79 mesh / 2 material），确认可行之后，第二个问题才是决定项：
+assimp 现在由 `tools/setup_assimp.ps1` 用当前工具链（Visual Studio 18 2026）从 5.4.3 源码构建共享库，不再依赖 vc140 预编译包；下面的动态绑定结论与具体版本无关。**能不能链**与**该不该链**是两个问题：此前先在独立探针工程里跑通 `aiImportFile`（backpack 解析出 79 mesh / 2 material），确认可行之后，第二个问题才是决定项：
 
-`example_common` 会把注册表链进**全部 21 个示例**。若链接期导入，DLL 缺失时受影响的是 21 个 exe 的**启动**——一个可选格式的能力缺失，炸掉了整个仓库的可运行性。改成 `LoadLibraryW` + `GetProcAddress` 后，爆炸半径收敛为"`.dae/.fbx` 打不开，并在异常里说清原因"。
+`example_common` 会把注册表链进**全部 48 个示例**。若链接期导入，DLL 缺失时受影响的是 48 个 exe 的**启动**——一个可选格式的能力缺失，炸掉了整个仓库的可运行性。改成 `LoadLibraryW` + `GetProcAddress` 后，爆炸半径收敛为"`.dae/.fbx` 打不开，并在异常里说清原因"。
 
 代价是真实的：C++ 侧的 `aiMaterial`/`aiScene` 访问器（`material.inl` 里的 `GetTextureCount` 等）本质是导出 C 函数的 **inline 包装**，没有可解析的符号。所以 `AssimpModelLoader.cpp` 只走 C API（`aiGetMaterialTextureCount` / `aiGetMaterialTexture` / `aiGetMaterialColor` / `aiGetMaterialString` / `aiGetMaterialFloatArray`），并直接读 `aiScene` / `aiMesh` 的公开结构体字段——后者是纯数据，不涉及函数符号。
 
@@ -1809,9 +1809,9 @@ DLL 的候选顺序（`AssimpModelLoader::runtime()` 只尝试一次，结果与
 2. 裸名 `"assimp-vc140-mt.dll"`（走 exe 目录 / PATH，**CMake 的 POST_BUILD 拷贝让这一条通常命中**）
 3. `RENDER_DEMO_ASSIMP_DLL_HINT`——CMake 探测到的绝对路径，编译期定义注入
 
-路径必须显式转宽字符再 `LoadLibraryW`：`std::getenv` 给的是 ANSI 串，含中文的模型路径会在这里静默失败。`RENDER_DEMO_ASSIMP_DIR` 是 cache 变量，回退 `ASSIMP_DIR` 环境变量，最后自动探测 `D:/LearnOpenGL` 等常见位置；**找不到只打印提示，不报错**——没有 assimp 的环境仍然要能构建出另外 20 个示例。
+路径必须显式转宽字符再 `LoadLibraryW`：`std::getenv` 给的是 ANSI 串，含中文的模型路径会在这里静默失败。DLL 的定位与拷贝完全由 `external/assimp/bin` 驱动；**找不到只打印提示，不报错**——没有 assimp 的环境仍然能构建其余示例。
 
-头文件 vendored 在 `external/assimp/include`（45 个文件 / 633 KB），只取 `aiScene`/`aiMesh`/`aiMaterial`/`aiTexture` 与 C API 声明，锁定 API 版本，避免依赖开发机上的 assimp 安装。它和 `external/tinygltf` 一样是 `.gitignore` 里 `/external/*` 的**显式例外**——`AssimpModelLoader.cpp` 由 GLOB 无条件编译，头文件不入库的话新克隆会直接构建失败；之所以必须锁定版本，是因为 `aiScene` 这些结构体本身就是 ABI，对着机器上任意一版 assimp 头文件编译，就是"本地能跑、换台机器读到垃圾"的典型来源。
+头文件与运行期 DLL 都由 `tools/setup_assimp.ps1` 从 assimp 5.4.3 源码编译并安装到 `external/assimp/{include,bin}`，两者来自同一次构建，避免头文件与 DLL 版本错配。`aiScene` 这些结构体本身就是 ABI，对着机器上任意一版 assimp 头文件编译，就是"本地能跑、换台机器读到垃圾"的典型来源，因此版本必须锁定。header 不在仓库跟踪，`AssimpModelLoader.cpp` 由 GLOB 无条件编译，所以 CMake 在配置期检查 `external/assimp/include/assimp/scene.h`，缺失时直接提示运行 `tools/setup_external.ps1`。DLL 固定从 `external/assimp/bin/assimp-*.dll` 发现，不再提供 `RENDER_DEMO_ASSIMP_DIR` / `ASSIMP_DIR` 本机路径探测；**找不到只打印提示，不报错**——没有 assimp 的环境仍然要能构建出其余示例。
 
 ### 15.3 一个模型一条索引缓冲，N 个材质窗口
 
@@ -1880,7 +1880,7 @@ struct DrawRange {
 | 材质模型 | `Ns/1000` → roughness 的经验映射，`Pm` 缺省 0 | 同 18.6 |
 | 蒙皮/动画 | `dancing_vampire.dae` 只能渲染 bind pose | `Model` 没有 joint/weight 字段（见 14.6） |
 | 场景图 | 示例固定 `flattenScene = true` | 单物体演示不需要层级；需要逐节点绘制时应关掉它并保留 `ModelNode::transform` |
-| assimp 版本 | 绑定 vc140 的 5.x 产物的 C API，头文件来自 LearnOpenGL 的 vendored 副本 | 更高版本若改了 `aiScene` 布局需要重新对齐头文件 |
+| assimp 版本 | 固定 5.4.3：头文件与 DLL 由 `tools/setup_assimp.ps1` 从同一次源码构建产出 | 更高版本若改了 `aiScene` 布局需要重新对齐头文件 |
 | 资源 | `assets/models/backpack/` 入库 `obj` + `mtl` + `diffuse.jpg` + `normal.png` + `specular.jpg`（约 33 MB，见 31.3） | 目录里的 `roughness.jpg` / `ao.jpg` 仍未复制——`backpack.mtl` 没有引用它们（`map_Kd` / `map_Bump` / `map_Ks` 三个槽位已齐全） |
 
 ### 15.7 构建与验证状态
@@ -3148,12 +3148,12 @@ const glm::mat4 projection = glm::ortho(0.0f, float(w), float(h), 0.0f);
 - 新增 `DumpEncoding::eCoverage`：单通道图里的"红"没有意义，灰度才是它的语义——字形覆盖率、AO、mask 都能用同一套编码。
 - **dump 的 alpha 规则会咬文字**：`ImageDump` 一律把 `alpha < 0.5` 的像素写成黑色（G-Buffer 的覆盖率约定，见 8.4 的文件头注释）。开混合时帧缓冲 alpha 恒为 1（`ONE_MINUS_SRC_ALPHA` 叠在清屏 alpha=1 上），所以完全看不出来；`--no-blend` 时 alpha 就是覆盖率，字形框内的透明部分在 PPM 里变黑——而屏幕上那里是文字颜色。这一项的差异量是 0.495/255、0.65% 像素，别误判成"混合关掉后画错了"。
 
-### 23.6 构建：头文件入库，库从外部找
+### 23.6 构建：脚本生成头文件与静态库
 
-- FreeType 头文件 vendored 到 `external/freetype/include`（93 个文件 / 1.4 MB），`.gitignore` 的 `/external/*` 加例外——与 assimp 同一条规则：构建不能依赖开发机上的外部 checkout。
-- **为什么不能直接把 `D:/LearnOpenGL/includes` 加进 include 路径**：那个目录同时带着 LearnOpenGL 自己的 `GLFW/`、`glm/`、`stb_image.h`。目标自己的 include 目录排在继承来的目录**之前**，于是那份 `GLFW/glfw3.h` 和旧 `stb_image.h` 抢先命中，`example_common` 整库编译失败（`GLFW_TRUE` 未声明、`stbi_load_16_from_memory` 找不到）。这不是"加个顺序就能解决"的问题，入库一份头文件才是稳的。
-- 只找静态库 `lib/freetype.lib`（4 MB，不需要 DLL）；`RENDER_DEMO_FREETYPE_DIR` cache 变量 → `FREETYPE_DIR` 环境变量 → 自动探测 `D:/LearnOpenGL`。
-- 找不到时 `examples/CMakeLists.txt` 直接 `continue()` 跳过该示例，其余 40 个照常构建（当前共 41 个示例）。
+- `tools/setup_freetype.ps1` 从 FreeType 2.10.2 源码编译静态库，并把头文件与 `lib/freetype.lib` 安装到 `external/freetype`；`external/` 整体不入库（见 26.3）。
+- **为什么不能直接把 `D:/LearnOpenGL/includes` 加进 include 路径**：那个目录同时带着 LearnOpenGL 自己的 `GLFW/`、`glm/`、`stb_image.h`。目标自己的 include 目录排在继承来的目录**之前**，于是那份 `GLFW/glfw3.h` 和旧 `stb_image.h` 抢先命中，`example_common` 整库编译失败（`GLFW_TRUE` 未声明、`stbi_load_16_from_memory` 找不到）。这不是"加个顺序就能解决"的问题，独立一份 include 根才是稳的。
+- 只找静态库 `external/freetype/lib/freetype.lib`（不需要 DLL）；不再提供 `RENDER_DEMO_FREETYPE_DIR` / `FREETYPE_DIR` 本机路径探测，路径固定由脚本产出。
+- 找不到时 `examples/CMakeLists.txt` 直接 `continue()` 跳过该示例，其余示例照常构建（当前共 48 个示例）。
 
 ### 23.7 验证
 
@@ -3558,7 +3558,7 @@ submitFrame → fetchBlocking → presentFrame
 | compute 家族与组合场景 | computecloth、computecullandlod、computenbody、computeparticles、deferredshadows、vulkanscene（9） | 框架已有 `ComputePipeline` / `CmdOpComputeDispatch`，缺的是多缓冲乒乓与间接派发 |
 | headless / UI / 纯演示 | computeheadless、renderheadless、imgui、debugmarker、gears（5） | 框架以 `IUnifiedWindow` + GLFW 为前提；UI 层已由 `extensions/ui` 提供（test39 使用），但 headless 与这些示例的窗口/录制抽象仍未迁移 |
 | 查询池实现边界 | — | 只覆盖 occlusion / pipeline-statistics；timestamp 仍是 `SequenceBase` 的旧池；occlusion 每帧 WAIT 阻塞，pipeline_statistics 已改为 `fetch()` 非阻塞显示 + 最终 WAIT |
-| pipeline_statistics UI 边界 | — | 面板依赖 `external/imgui`（`tools/setup_imgui.ps1` 拉取，不入库）与 `assets/fonts/Roboto-Medium.ttf`；只覆盖鼠标左/中/右键、滚轮与 `F1` 开关，无键盘导航、DPI 缩放与独立 overlay pass；UI 与场景共用 render pass，绘制在 `vkCmdEndQuery` 之后。相机初始视图与参考 firstperson 矩阵逐值等价（lookAt eye (3,-1,2.75)），但 WASD/鼠标沿用本项目 Camera，UI 模式禁用鼠标视角 |
+| pipeline_statistics UI 边界 | — | 面板依赖 `external/imgui`（`tools/setup_external.ps1 -Libraries imgui` 拉取，不入库）与 `assets/fonts/Roboto-Medium.ttf`；只覆盖鼠标左/中/右键、滚轮与 `F1` 开关，无键盘导航、DPI 缩放与独立 overlay pass；UI 与场景共用 render pass，绘制在 `vkCmdEndQuery` 之后。相机初始视图与参考 firstperson 矩阵逐值等价（lookAt eye (3,-1,2.75)），但 WASD/鼠标沿用本项目 Camera，UI 模式禁用鼠标视角 |
 | 多 binding 实现边界 | — | 固定绑定 0（逐顶点）+ 1（逐实例）、固定 `InstanceData` 48 B stride；更多槽位或自定义 stride 要继续扩展 `VertexInputAtlas` |
 | 窗口缩放 | — | pipeline_statistics 用 1280×720（参考默认），occlusion/instancing 用 800×600；resize 时投影按当前 extent 重算，但离屏/查询资源未重建 |
 
@@ -3589,30 +3589,46 @@ submitFrame → fetchBlocking → presentFrame
 | 依赖强度 | 涉及实现 | 处理方式 |
 | --- | --- | --- |
 | **零三方** | `ModelAsset` / `ModelLoader` / `ModelLoaderPlugin` / `ModelPostProcess` / `ModelBuilder` / `ModelBinaryReader` / `ModelFormatsCommon` / `BuiltinModelLoaders` / PMX / PMD / XFile / VMD / `SkeletonAnimator` / `KtxLoader` / `ImageDump`（**15 组、26 文件**） | 只用 Vulkan + GLM + 标准库；PMX/PMD/XFile/VMD/KTX 均为手写二进制解析，直接纳入 |
-| **header-only，随仓库入库** | `GltfModelLoader`（tinygltf + stb_image）、`ObjModelLoader`（tiny_obj_loader + stb_image）、`TextureLoader`（stb_image）（3 组、6 文件） | 弱依赖：`external/` 的单头库随仓库提交后，构建不需要任何外部 checkout |
-| **运行期动态绑定** | `AssimpModelLoader`（1 组、2 文件） | 只 vendored **头文件**；导入符号全部走 `GetProcAddress`，无链接期 assimp 符号。DLL 缺失时该加载器只报告 unavailable，不影响其余 40 个示例启动 |
+| **header-only，脚本生成** | `GltfModelLoader`（tinygltf + stb_image）、`ObjModelLoader`（tiny_obj_loader + stb_image）、`TextureLoader`（stb_image）（3 组、6 文件） | 弱依赖：`external/` 的单头库由 `tools/setup_external.ps1` 下载，构建前执行一次即可，不需要外部 SDK checkout |
+| **运行期动态绑定** | `AssimpModelLoader`（1 组、2 文件） | 头文件与 DLL 均由 `tools/setup_assimp.ps1` 下载并编译；导入符号全部走 `GetProcAddress`，无链接期 assimp 符号。DLL 缺失时该加载器只报告 unavailable，不影响其余示例启动 |
 | **链接期强依赖（不纳入）** | `FontAtlas`（FreeType，1 组、2 文件） | 唯一需要本机 `freetype.lib` 的实现，**留在 `examples/common/`**，由 `RENDER_DEMO_HAS_FREETYPE` 条件编译与 `examples/CMakeLists.txt` 的 skip 双重隔离；未启用时只跳过 `text_rendering` |
 
-**结论**：三项能力中 26 个文件零三方依赖、6 个只依赖随仓库入库的 header-only 库、1 个是运行期可选 DLL；唯一「强依赖」（FreeType）被挡在拓展层之外。因此 `extensions/` 可从 fresh clone 直接构建，不把任何外部 SDK 绑进框架。
+**结论**：三项能力中 26 个文件零三方依赖、6 个只依赖脚本生成的 header-only 库、1 个是运行期可选 DLL；唯一「强依赖」（FreeType）被挡在拓展层之外。因此 `extensions/` 在运行 `tools/setup_external.ps1` 后即可构建，不把任何外部 SDK 绑进框架。
 
 两条实现约束在拆库后仍成立，也是**必须建一个库而非三个**的原因：
 
 1. **实现宏跨 TU**：`extensions/model/GltfModelLoader.cpp` 是全库唯一定义 `STB_IMAGE_IMPLEMENTATION` / `TINYGLTF_IMPLEMENTATION` 的 TU（供 `texture/TextureLoader.cpp` 与 `model/ObjModelLoader.cpp` 使用），`ObjModelLoader.cpp` 是 `TINYOBJLOADER_IMPLEMENTATION` 唯一 TU。拆库会破坏实现可见性并产生重复符号 / 未定义符号。
 2. **链接锚点不丢**：`BuiltinModelLoaders.cpp` 由 `ModelLoaderRegistry` 构造函数**显式调用** `registerBuiltinModelLoaders()`（不是纯静态自注册），所以从 `example_common` 移到 `frameworkExtensions` 后 MSVC 仍会拉入全部 7 个加载器的目标文件；30.5 用 `--list` 复核。
 
-### 26.3 `external/` ignore 解除与自包含构建
+### 26.3 `external/` 脚本化：整体不入库，按需下载编译
 
-原 `.gitignore` 用 `/external/*` 整体忽略，再逐个 `!` 放行 `tinygltf/` / `stb_image.h` / `assimp/` / `freetype/`，导致 **glm（430 文件）、glfw（9 文件）、`tiny_obj_loader.h` 从未入库**。后果是 fresh clone 缺 `glm/glm.hpp`、`GLFW/glfw3.h` 与 `lib/glfw3.lib`，必须依赖旁边 `D:/LearnOpenGL` checkout 才能构建——这恰好让拓展层变成事实上的强外部依赖，与 26.2 的准入判据矛盾。
+> 本节取代此前「精确放行、external 全部入库」的方案；旧方案的入库数量与理由保留在附录 A 的对应历史条目中，不再作为当前构建前提。
 
-改为精确忽略，只排除无用的 `*.bak` 备份：
+`.gitignore` 现在整体忽略该目录：
 
 ```gitignore
-# Vendored third-party dependencies ... are deliberately versioned ...
-/external/*.bak
-/external/**/*.bak
+# 三方依赖由 tools/setup_external.ps1 下载/编译，不入库
+/external/
 ```
 
-本次新增入库 **440 个文件**：`external/glm`（430，含 `share/glm/*.cmake`）、`external/glfw`（9，含 `lib/glfw3.lib` 1.1 MB）、`external/tiny_obj_loader.h`（1）；此前已入库的 assimp / freetype / tinygltf / stb_image 头不变。此后 `cmake -S . -B build_vs` 在无外部 SDK 的机器上即可完成配置与构建。仍保留两个**可选**增强：assimp DLL（运行期，缺失只降级该加载器）与 `freetype.lib`（链接期，缺失只跳过 `text_rendering`）。`git check-ignore` 复核仅命中 `stb_image.h.bak`。
+`tools/setup_external.ps1` 是唯一入口，按固定顺序调用各库脚本；下载缓存在 `%TEMP%\render_demo-deps`，每个文件按 SHA256 校验，重复执行不会重复下载。脚本固定以下版本，保证与迁移时的头文件/行为一致：
+
+| 库 | 版本 | 处理方式 | 产物 |
+| --- | --- | --- | --- |
+| GLM | 1.0.2 | 下载源码包，解压 | `external/glm/include/glm` |
+| GLFW | 3.4.0 | 源码 CMake 编译静态库 | `external/glfw/{include,lib/glfw3.lib}` |
+| FreeType | 2.10.2 | 源码 CMake 编译静态库（内置 zlib） | `external/freetype/{include,lib/freetype.lib}` |
+| assimp | 5.4.3 | 源码 CMake 编译共享库 | `external/assimp/{include,bin/assimp-*.dll}` |
+| Dear ImGui | 1.65 | 下载源码包，取核心文件 | `external/imgui` |
+| tinygltf | v2.4.2（commit `3639a23`） | 下载 3 个文件 | `external/tinygltf` |
+| tinyobjloader | v1.0.6 | 下载单头文件 | `external/tiny_obj_loader.h` |
+| stb_image | v2.21（commit `c963e40`） | 下载单头文件 | `external/stb_image.h` |
+
+- 各库脚本为 `tools/setup_<库名>.ps1`，可单独执行；`setup_external.ps1 -Libraries glm,glfw` 只装指定依赖，`-Clean` 先清空 `external/` 再重建。
+- 下载走 `curl.exe --ssl-no-revoke`（本机 schannel 吊销检查会失败），没有 curl 时回退 `Invoke-WebRequest`；编译使用本机 CMake 默认生成器（Windows 上为最新 Visual Studio）。
+- CMake 配置期检查 glm / glfw / stb_image / tiny_obj_loader / tinygltf / assimp 头的存在性，缺失时 `FATAL_ERROR` 直接给出 `setup_external.ps1` 命令；ImGui 的检查在 `extensions/CMakeLists.txt`。
+- FreeType 与 assimp 的运行时仍保持可选：FreeType 库缺失只跳过 `text_rendering`，assimp DLL 缺失只降级该加载器；两者都不影响其余示例构建。
+- fresh clone 的构建顺序变为：先 `powershell -ExecutionPolicy Bypass -File tools/setup_external.ps1`，再 `cmake -S . -B build_vs`。
 
 ### 26.4 CMake 改造与兼容性
 
@@ -3646,9 +3662,10 @@ submitFrame → fetchBlocking → presentFrame
 
 | 限制 | 说明 |
 | --- | --- |
-| FreeType 仍是唯一链接期三方 | 若要把字形图集也纳入拓展层，需给它独立 `OPTIONAL` target 并 vendor `freetype.lib`；当前按 30.2 准入判据刻意留在示例层 |
-| assimp DLL 未入库 | 只 vendored 头；运行期 DLL 由 `RENDER_DEMO_ASSIMP_DIR` / PATH 提供，缺失时降级 |
-| `glfw3.lib` 为 MSVC 预编译库 | 入库解决 Windows 构建，但 Linux / macOS 仍需各自使用系统 GLFW；`globalConfig` 目前按 Windows 布局硬编码 |
+| FreeType 仍是唯一链接期三方 | 若要把字形图集也纳入拓展层，需给它独立 `OPTIONAL` target；当前按 30.2 准入判据刻意留在示例层，库由 `setup_freetype.ps1` 生成 |
+| assimp 依赖脚本编译 | 头文件与 DLL 由 `setup_assimp.ps1` 从源码构建，CMake 固定从 `external/assimp/bin` 取 DLL；DLL 缺失时该加载器只降级，仍可在运行期用环境变量 `RENDER_DEMO_ASSIMP_DLL` 临时换一个 DLL |
+| 依赖脚本面向 Windows | 使用 PowerShell + MSVC + CMake 本机生成器构建 `glfw3.lib` / `freetype.lib` / assimp DLL；Linux / macOS 仍需各自提供系统库，`globalConfig` 目前按 Windows 布局硬编码 |
+| 首次构建需要网络 | `external/` 不入库，fresh clone 必须先执行 `setup_external.ps1` 下载源码；仅完全离线的机器可提前准备缓存目录 |
 | 拓展层尚未可选关闭 | `frameworkExtensions` 总是构建；如需「纯核心」构建，可加 `RENDER_DEMO_ENABLE_EXTENSIONS` 并让 `add_render_example` 条件链接 |
 | 三个能力共处一个库 | 由 26.2 的实现宏约束决定；若将来拆库，需先把 stb / tinygltf 的实现抽成独立 `detail` TU |
 
@@ -3662,12 +3679,12 @@ pipeline_statistics 的参考面板需要一个即时 UI 渲染器。实现放�
 | --- | --- |
 | `extensions/ui/UIOverlay.h/.cpp` | 对外的 `CreateInfo` / `UIInputState` 与面板 API（`beginFrame` / `beginPanel` / `header` / `checkBox` / `sliderInt` / `comboBox` / `text` / `draw`）；内部创建 ImGui 上下文、字体图集（`TextureImage` + 一次性提交）、字体采样器描述符、UI 图形管线与逐帧 host-visible 顶点/索引缓冲 |
 | `extensions/ui/shader/ui.vert/.frag` | 由 `vulkan_compile_shader` 构建期编成 `ui_vert.hpp` / `ui_frag.hpp`（`ui_shader` 命名空间），与示例 shader 同一机制 |
-| `tools/setup_imgui.ps1` | 校验 `D:/Vulkan-samples/external/imgui` 的 ImGui 1.65，复制 `imgui.cpp` / `imgui_draw.cpp` / `imgui_widgets.cpp` 与头文件到 `external/imgui`，并把 `Roboto-Medium.ttf` 与 Apache 2.0 许可复制到 `assets/fonts/`；脚本可入库，`external/imgui` 不入库 |
+| `tools/setup_imgui.ps1` | 下载官方 Dear ImGui 1.65 源码包（SHA256 固定），校验 `IMGUI_VERSION` 后把 `imgui.cpp` / `imgui_draw.cpp` / `imgui_widgets.cpp` 与头文件安装到 `external/imgui`；字体已在 `assets/fonts/` 入库，脚本不再复制资源；`external/imgui` 不入库 |
 | `assets/fonts/Roboto-Medium.ttf` / `Roboto-Medium-license.txt` | 面板字体（162,588 B）与许可，与参考资源一致；`source_attribution.txt` 补记来源 |
 | `extensions/CMakeLists.txt` | 固定检查 `external/imgui/imgui.h`，缺失时 `FATAL_ERROR` 并提示运行脚本；ImGui include 目录设为 **PRIVATE**，ImGui 自身的旧代码用 `/w` 静音；`frameworkExtensions` 仍是唯一静态库 |
 | `examples/common/GLFWwindow.*` | UI 光标模式（`GLFW_CURSOR_NORMAL`）、鼠标按键/位置缓存、滚轮累积与 `deltaTime`；UI 模式下关闭相机鼠标视角，`F1` 在示例侧切换 |
 
-隔离边界：`src/` 零 ImGui；示例只 `#include "UIOverlay.h"`，不接触 `imgui.h`；`external/imgui` 是构建期源码依赖（不同于 assimp 的运行期 DLL），由脚本按需拉取，fresh clone 需先执行 `powershell -ExecutionPolicy Bypass -File tools/setup_imgui.ps1`。UI 的 Vulkan 资源全部经 `TextureImage` / `DeviceMemoryAllocator` 创建；每个 UI 顶点/索引缓冲使用**独立** `vkAllocateMemory`——分配器的子分配会让多个缓冲共享同一 `VkDeviceMemory`，而一个 `VkDeviceMemory` 同一时刻只能 map 一次（VUID-vkMapMemory-memory-00678），共享时 `vkMapMemory`/`vkUnmapMemory` 会连续报错。
+隔离边界：`src/` 零 ImGui；示例只 `#include "UIOverlay.h"`，不接触 `imgui.h`；`external/imgui` 是构建期源码依赖（不同于 assimp 的运行期 DLL），由脚本按需拉取，fresh clone 需先执行 `powershell -ExecutionPolicy Bypass -File tools/setup_external.ps1 -Libraries imgui`。UI 的 Vulkan 资源全部经 `TextureImage` / `DeviceMemoryAllocator` 创建；每个 UI 顶点/索引缓冲使用**独立** `vkAllocateMemory`——分配器的子分配会让多个缓冲共享同一 `VkDeviceMemory`，而一个 `VkDeviceMemory` 同一时刻只能 map 一次（VUID-vkMapMemory-memory-00678），共享时 `vkMapMemory`/`vkUnmapMemory` 会连续报错。
 
 ## 27. 硬件光线追踪：设备协商 + `extensions/raytracing/` + 7 个示例
 
@@ -3832,7 +3849,9 @@ swapchain img : UNDEFINED → TRANSFER_DST → (copy) → PRESENT_SRC
 ## 28. 构建与运行
 
 ```bash
-# 需要：CMake >= 3.22、Vulkan SDK、glslangValidator、GLFW/GLM（已内置 external）
+# 首次构建：CMake >= 3.22、Vulkan SDK、glslangValidator、MSVC 工具链、可访问 GitHub。
+# 三方依赖不入库，先由脚本下载并按需编译到 external/（见 26.3）。
+powershell -ExecutionPolicy Bypass -File tools/setup_external.ps1
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
 cmake --build build -j
 
@@ -3885,8 +3904,8 @@ python tools/gltf2obj.py assets/models/deer.gltf /tmp/deer.obj             # 用
 ./build/examples/model_loading/model_loading --yaw 40 --dump            # 绕 Y 轴旋转后抓帧
 ./build/examples/model_loading/model_loading --yaw 40 --resize-after 3 --dump-after 6 --dump
                                                                         # resize 后投影重算 + 取景校验
-# assimp 的 DLL 位置：默认找 exe 目录 / PATH，也可显式指定
-#   cmake -S . -B build_vs -DRENDER_DEMO_ASSIMP_DIR=D:/LearnOpenGL
+# assimp 的 DLL 由脚本固定安装到 external/assimp/bin，构建后自动拷到相关示例目录；
+# 运行期仍可用环境变量临时替换（不是 CMake 变量）：
 #   set RENDER_DEMO_ASSIMP_DLL=D:/somewhere/assimp-vc140-mt.dll
 
 # 顺序无关透明（见 17）：加权混合 OIT，两个 subpass + 一步合成
@@ -4320,9 +4339,9 @@ grep -rn "data/\(models\|textures\|fonts\|levels\|heightmaps\)" --exclude-dir={b
 | `obj`（tinyobj，默认） | 1 image | **2 image** | 拿到 `diffuse.jpg` + `specular.jpg` |
 | `assimp`（`--loader assimp`） | 1 image | **3 image** | 三张全拿到，含 `normal.png` |
 
-**顺带查清的一个加载器差异**：补图后 tiny_obj 只到 2 image，少的正是 `normal.png`。原因在 vendored 的 `external/tiny_obj_loader.h:1231`——它只匹配**小写** `map_bump` / `bump` 关键字，而 `backpack.mtl` 写的是 `map_Bump`（大写 B），于是 `bump_texname` 为空，`ObjModelLoader` 的 `normal_texname.empty() ? bump_texname : normal_texname` 也就拿不到东西。assimp 的 MTL 解析对大小写不敏感，所以 3 张齐全。
+**顺带查清的一个加载器差异**：补图后 tiny_obj 只到 2 image，少的正是 `normal.png`。原因在脚本下载的 `external/tiny_obj_loader.h:1231`——它只匹配**小写** `map_bump` / `bump` 关键字，而 `backpack.mtl` 写的是 `map_Bump`（大写 B），于是 `bump_texname` 为空，`ObjModelLoader` 的 `normal_texname.empty() ? bump_texname : normal_texname` 也就拿不到东西。assimp 的 MTL 解析对大小写不敏感，所以 3 张齐全。
 
-这条差异**刻意不修**：改 `backpack.mtl` 的大小写会让文件 MD5 偏离上游（失去"原样入库"的可核对性），改 vendored 头文件则引入本地补丁。而且 19.6 已写明示例只用 `texture(diffuseMap, uv)` 着色，normal/specular 目前是"数据层如实保留"——补图的价值是**资源自洽 + assimp 路径数据完整**，不是画面变化。
+这条差异**刻意不修**：改 `backpack.mtl` 的大小写会让文件 MD5 偏离上游（失去"原样入库"的可核对性），改脚本下载的头文件则引入本地补丁。而且 19.6 已写明示例只用 `texture(diffuseMap, uv)` 着色，normal/specular 目前是"数据层如实保留"——补图的价值是**资源自洽 + assimp 路径数据完整**，不是画面变化。
 
 **"不改画面"是实测的**：缺图副本（1 image）与仓库原路径（2 image）各跑一次 `--dump`，`0000_model.ppm` 的 MD5 同为 `96832267b39de748df4a6dd0cbf70fb6`，`coverage=0.119404 uniqueColors=996` 也逐位相同，且与 19.5 记录的历史基线一致。贴图数量变化只影响材质槽位的填充，不进入光栅化路径。
 
@@ -4465,7 +4484,7 @@ grep -rn "data/\(models\|textures\|fonts\|levels\|heightmaps\)" --exclude-dir={b
 | --- | --- |
 | mip 链 bloom | `physically_based_bloom` 的降/升采样各是一遍独立 pass，输出各自成像、靠 `base + tent(coarse)` 相加而不是混合到同一张图；真正的「一图多级 + blend」需要 attachment 视图级 mip 目标（见 22.3） |
 | 面光源 | LTC 表以 128 KB 二进制随仓库分发（`assets/ltc`），不依赖参考实现的 `ltc_matrix.hpp`；单灯固定 4 顶点的矩形，不支持任意多边形/贴图发光体（见 22.4） |
-| 文字字形来源 | FreeType 是**链接期**依赖：头文件已 vendor 到 `external/freetype`，`lib/freetype.lib` 仍需 `RENDER_DEMO_FREETYPE_DIR`（默认探测 `D:/LearnOpenGL`）；找不到时 `examples/text_rendering` 整个跳过，其余示例不受影响（见 23.6） |
+| 文字字形来源 | FreeType 是**链接期**依赖：头文件与静态库都由 `tools/setup_freetype.ps1` 固定产出到 `external/freetype`，不需要额外路径变量；找不到时 `examples/text_rendering` 整个跳过，其余示例不受影响（见 23.6） |
 | 文字字符集 | 图集默认只烘焙 ASCII 32..126（95 个字形），其它码点计入 `missingGlyphs` 后被跳过；要中文/emoji 得把码点范围、shelf 装箱与图集尺寸一起放大（见 23.2） |
 | 文字布局 | 单行推进（无换行、无 kerning、无 bidi）：逐字取 `advance` 累加，与参考一致；多行需要自己按 `lineHeight` 分行 |
 | 单通道 dump | `R8Unorm` 已进 `ImageReadback`/`ImageDump` 格式表，`eCoverage` 把单通道复制成灰度；但 PPM 仍按"alpha<0.5 写黑"处理，所以关掉混合时字形框内的透明部分在文件里是黑的（屏幕上不是，见 23.5） |
@@ -4482,7 +4501,7 @@ grep -rn "data/\(models\|textures\|fonts\|levels\|heightmaps\)" --exclude-dir={b
 | 深度通道导出 | G-Buffer 与 offscreen 的深度 `storeOp = DontCare`，内容不留存，因此没有深度 PPM；深度用 position 通道反推（`eLinearDepth`） |
 | 单张阴影图范围 | `shadow_mapping` 用固定正交光盒 `[-10,10]` / `near=1` / `far=7.5`（与参考 3.1.x 一致），物体移出光盒即失去阴影；大场景应改用 `csm` 的视锥拟合光空间，不要把该示例当通用阴影方案 |
 | 模型格式 | 已支持 glTF/GLB 与 OBJ/MTL，新格式只需一个 `IModelLoader` 实现 + 一次注册（见 14）；`.dae/.fbx/.3ds` 等经 assimp 覆盖（见 15）；蒙皮与动画片段已在数据层（见 18），**形变目标/形变动画（morph）仍无字段**，assimp 的 `mNumMeshChannels` 目前被忽略 |
-| assimp 依赖 | 运行期动态绑定 `assimp-vc140-mt.dll`，缺失时只有 assimp 格式不可用（异常里报出查找过的路径），其余示例不受影响；**不随仓库分发** DLL（14 MB），需自备并放到 exe 目录或设 `RENDER_DEMO_ASSIMP_DLL`（见 15.2） |
+| assimp 依赖 | 运行期动态绑定 `assimp-vc140-mt.dll`，缺失时只有 assimp 格式不可用（异常里报出查找过的路径），其余示例不受影响；DLL 由 `tools/setup_assimp.ps1` 编译到 `external/assimp/bin` 并在构建后拷到相关示例目录，也可用 `RENDER_DEMO_ASSIMP_DLL` 覆盖（见 15.2） |
 | 模型示例着色 | `model_loading` 只做贴图着色，法线/高光贴图虽已解析进 `Material` 但未采样（见 15.6） |
 | 场景图烘焙 | `flattenScene` 一旦开启，节点变换被烘进顶点、层级被塌缩为 identity 根节点；需要逐节点绘制或做节点级动画时必须关掉它（见 15.4） |
 | 混合状态 | 逐附件混合需要 `independentBlend`（已默认请求）；MSAA 与逐附件混合的组合未验证，OIT 示例固定 1x（见 17.7） |
@@ -4642,3 +4661,4 @@ grep -rn "data/\(models\|textures\|fonts\|levels\|heightmaps\)" --exclude-dir={b
 | 重构 | `examples/pipeline_statistics/{test39.cpp,shader/,CMakeLists.txt}` + `src/{GraphicsPipeline.*,typedefs.h,SwapChain.*,RenderManager.cpp}` + `extensions/debug/ImageDump.*` + `assets/models/{torusknot,venus}.gltf` | **pipeline_statistics（2026-12-12）**：现象：示例默认 120 帧后自行关窗；场景只画 1~4 个平色立方体（默认 1 个在视锥左缘），与参考的 4 模型网格完全不同。根因：首版迁移只做了查询对拍的最小场景；`Options.frames` 默认 120 且循环无条件按该帧数 break；参考的模型加载/网格/相机/交换链颜色通路/光照/细分/线框/混合/丢弃/剔除逻辑均未迁移。修复：按 `D:/Vulkan-Samples/examples/pipelinestatistics` 逐项复刻——模型 `PreTransformVertices + FlipY`（不去重、不生成法线/切线、不归一化）；每网格单元一个 draw，逐 draw push `vec3` 偏移（`(i - grid/2) * 2.5`，y 外层/x 内层）；相机用参考 firstperson 矩阵的等价 lookAt（eye `(3,-1,2.75)`、yaw `-136.5°`、pitch `15.25°`）；投影 `60°/0.1/256`、Vulkan [0,1] 深度且不翻 Y；交换链 `B8G8R8A8_UNORM`（`DeviceRequirement::swapchainFormat`）；shader 逐字对齐（alpha 0.5）；clear color `(0.025,0.025,0.025)`、深度 `LESS_OR_EQUAL`、混合因子与参考一致；`ImageDump` 增加 `alphaIsCoverage`（本示例关闭，避免 alpha 0.5 被写成黑色）；discard 管线省略 frag stage 绕开 VUID-06894；新增 scene.tesc/scene.tese；query 默认 6 位、细分时 8 位，`--verify` 用索引数 × 实例数对拍 IA 计数；默认 `frames=0` 运行到关窗。新增资源：`assets/models/torusknot.gltf`（93,170 B）与 `venus.gltf`（1,484,113 B），与 `D:/Vulkan-samples/data/models` 逐字节一致；sphere/teapot 原已存在。验证：Debug/Release 0 error、全量 Debug 构建 0 error；默认画面与参考截图（去掉 ImGui 面板）目视一致；UIOverlay 审计确认参考面板为 ImGui 1.65、绘制在 `vkCmdEndQuery` 之后，不进入计数器，本工程无 ImGui/UI 层故面板未迁移（需新增依赖与字体/ui 着色器）；IA/VS/clipping 与参考截图逐项一致（847746 / 282582 / 531864），FS 129021 vs 参考 129024；18 组变体 `--dump --verify` 全通过；细分 patches=282582、evaluations=1130328（grid 3 venus）；`--frames 300` 按 300 帧退出，默认窗口 5 s 后仍存活；标准 Validation 与同步校验（shader 启发式 + submit-time）全部 0 VUID / hazard；OIT 回归 hash 保持 `0x53a818c42425e3a3`。无新增脚本 |
 | 重构 | `examples/pipeline_statistics/test39.cpp` + `extensions/ui/{UIOverlay.h,UIOverlay.cpp,shader/ui.vert,shader/ui.frag}` + `extensions/CMakeLists.txt` + `examples/common/GLFWwindow.{h,cpp}` + `tools/setup_imgui.ps1` + `assets/fonts/{Roboto-Medium.ttf,Roboto-Medium-license.txt,source_attribution.txt}` | **pipeline_statistics UI（2026-12-12）**：现象与根因：① 参考的 ImGui 面板此前未迁移（工程无 UI 层）；② 首次接入 UIOverlay 后场景全黑——IA vertices/primitives 仍为 847746/282582，但 VS invocations=8838、FS=0。根因是几何上传早于 `CreatePipeline()`：顶点/索引设备缓冲在 `CreatePipeline()` 中才创建，`CmdSyncDevice::OnUpdateRawData` 找不到输入资源而静默丢弃数据，随后管线创建出空缓冲（索引全 0 的退化三角形），故 IA 计数正常而 VS/FS 归零；③ UI 顶点/索引缓冲原先经分配器子分配共享同一 `VkDeviceMemory`，持久映射触发 VUID-vkMapMemory-memory-00678 与 VUID-vkUnmapMemory-memory-00689。修复：启动时先建 asset/描述符，`refreshDraw()` 内先 `CreatePipeline`（创建输入缓冲）再 `uploadModel()`；UI 改设置重建管线后清空 pipeline 缓存并对所选模型重新上传，object 切换则复用已建管线并按需上传；UI 顶点/索引缓冲改为每个缓冲独立 `vkAllocateMemory`；`UIOverlay` 一次性提交检查 `vkQueueSubmit` 返回值。实现：新增 `extensions/ui/UIOverlay`（ImGui 1.65 上下文/风格、Roboto 字体图集、字体描述符、UI 管线、逐帧 host-visible 缓冲）与 ui.vert/frag；CMake 在 `external/imgui/imgui.h` 缺失时 FATAL_ERROR 并提示脚本，ImGui include 为 PRIVATE、其源码 `/w`；`GLFWwindow` 增加 UI 光标模式、鼠标按键/位置/滚轮与 `deltaTime`；示例接入面板（Object/Grid/Cull/Blending/Wireframe/Tessellation/Discard + 8 行统计）、`F1` 开关与 `--no-ui`，UI 绘制在 `vkCmdEndQuery` 之后；4 模型启动加载、query 固定 8 位。验证：Debug/Release 0 error；`--no-ui` 与 UI 路径计数器一致（847746 / 282582 / 531864，FS 129021），dump 均值 0.0847836；UI 路径 0 VUID；16 组 CLI 变体全通过（细分 patches=282582、evaluations=1130328；discard 的 clipping/FS=0）；脚本化运行时设置切换（wireframe→sphere→grid5→tess→discard→关-所有→blend）最终 IA 338400 / primitives 112800 精确匹配、0 VUID；`--frames 12` 面板与场景截图确认（球体 5×5、Cull None、Blending 勾选）。新增脚本 `tools/setup_imgui.ps1`（同时复制字体许可）；新增资源 `assets/fonts/Roboto-Medium.ttf`（162,588 B）、`Roboto-Medium-license.txt`，并更新 `source_attribution.txt`；`external/imgui` 由脚本生成、不入库 |
 
+| 构建 | `.gitignore` + 顶层 `CMakeLists.txt` + `extensions/CMakeLists.txt` + `examples/skeletal_animation/CMakeLists.txt` + `tools/setup_*.ps1` + `assets/fonts/source_attribution.txt` | **三方依赖脚本化（2026-12-12）**：现象：`external/` 共 583 个跟踪文件（约 8.9 MB），glm/glfw 整包入库、assimp/freetype 仅头文件、`tools/setup_imgui.ps1` 从 `D:/Vulkan-samples` 复制 ImGui，assimp DLL 与 freetype.lib 依赖 LearnOpenGL 本机路径；fresh clone 无法独立构建，且预编译库与头文件存在版本错配风险。根因：早期采用「三方源码入库」策略，脚本只做本地复制而非下载/编译。修复：`.gitignore` 改为整体忽略 `/external/`；新增 `tools/setup_common.ps1`（下载、SHA256 校验、解压、CMake 多配置构建）、`tools/setup_external.ps1`（一键/按库调度，支持 `-Clean`）以及 `setup_glm/glfw/freetype/assimp/imgui/tinygltf/tinyobjloader/stb_image.ps1`；锁定 GLM 1.0.2、GLFW 3.4.0、FreeType 2.10.2、assimp 5.4.3、ImGui 1.65、tinygltf v2.4.2（commit 3639a23）、tinyobjloader v1.0.6、stb_image v2.21（commit c963e40），下载缓存 `%TEMP%\render_demo-deps`，重复执行复用；CMake 配置期检查必需头并在缺失时提示运行脚本，移除 `RENDER_DEMO_FREETYPE_DIR` / `RENDER_DEMO_ASSIMP_DIR` 等本机路径探测、固定使用 `external/` 脚本产物，FreeType/GLFW 同时生成 Debug/Release 静态库按配置链接（消除 LNK4098），assimp DLL 固定从 `external/assimp/bin` 发现并把 `RENDER_DEMO_ASSIMP_DLL` 提升到父作用域使 POST_BUILD 拷贝生效；ImGui 脚本改为下载官方 1.65 源码包，不再复制字体；`git rm -r --cached external` 取消 583 个文件的跟踪。验证：`setup_external.ps1 -Clean` 全量重建 rc=0；Release/Debug 全量构建 0 error、0 LNK4098；`model_formats --list` 7 个 loader、`--self-test` 65/65；`model_loading --model assets/models/vampire/dancing_vampire.dae --dump` 45066 顶点/3 贴图；`skeletal_animation --static --dump` 正常；`text_rendering --stats --dump` 墨迹包围盒 0 px 误差；`pipeline_statistics --frames 5 --stats --dump` IA 847746/282582、VS 531864、FS 129021；上述 Debug 运行 0 VUID / 0 Validation Error / 0 Warning。无新增资源 |

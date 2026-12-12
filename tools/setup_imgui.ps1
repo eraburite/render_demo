@@ -1,26 +1,31 @@
-﻿# 一键准备 pipeline_statistics 的 UIOverlay 依赖：
-#   * Dear ImGui 1.65 核心源码 -> external/imgui（external/ 不入 Git）
-#   * 参考 UI 字体 Roboto-Medium.ttf 与 Apache 2.0 许可 -> assets/fonts/
-#
-# 参考实现：D:/Vulkan-samples/base/VulkanUIOverlay.* + external/imgui。
-# 本脚本只复制核心文件（不含 demo/backends），渲染器与输入适配由
-# extensions/ui/UIOverlay 自行实现。
-#
-# 用法：
-#   powershell -ExecutionPolicy Bypass -File tools/setup_imgui.ps1
-# 可选参数：
-#   -Source <imgui 源码目录>  -FontSource <Roboto-Medium.ttf>
+﻿# ---------------------------------------------------------------------------
+# Dear ImGui 1.65（UIOverlay 的构建期源码依赖）
+# 输出：external/imgui 下的核心源码与头文件
+# 说明：只取核心文件，不含 demo/backends；Roboto 字体已在 assets/fonts/ 入库，
+#       本脚本不再从参考工程复制资源。
+# 用法：powershell -ExecutionPolicy Bypass -File tools/setup_imgui.ps1
+# ---------------------------------------------------------------------------
 
-param(
-    [string]$Source = "D:/Vulkan-samples/external/imgui",
-    [string]$Dest = (Join-Path $PSScriptRoot "..\external\imgui"),
-    [string]$FontSource = "D:/Vulkan-samples/data/Roboto-Medium.ttf",
-    [string]$FontDest = (Join-Path $PSScriptRoot "..\assets\fonts\Roboto-Medium.ttf"),
-    [string]$FontLicenseSource = "D:/Vulkan-samples/data/Robot-Medium-license.txt",
-    [string]$FontLicenseDest = (Join-Path $PSScriptRoot "..\assets\fonts\Roboto-Medium-license.txt")
-)
+. (Join-Path $PSScriptRoot "setup_common.ps1")
 
-$ErrorActionPreference = "Stop"
+$archive = Get-DependencyFile `
+    -Url "https://github.com/ocornut/imgui/archive/refs/tags/v1.65.zip" `
+    -FileName "imgui-v1.65.zip" `
+    -Sha256 "29fcfc8c5c63c717b89e537610bb60bbbd84d9473d458fb17ae20925bf736f3a"
+
+$source = Expand-DependencyArchive -Archive $archive -Name "imgui-1.65"
+
+$header = Join-Path $source "imgui.h"
+Assert-FileExists -Path $header
+$versionLine = Select-String -LiteralPath $header -Pattern '#define\s+IMGUI_VERSION\s+"([^"]+)"' |
+    Select-Object -First 1
+if (-not $versionLine) {
+    throw "无法从 $header 读取 IMGUI_VERSION"
+}
+$version = $versionLine.Matches[0].Groups[1].Value
+if ($version -ne "1.65") {
+    throw "期望 Dear ImGui 1.65，实际为 $version；UIOverlay 按 1.65 适配"
+}
 
 $required = @(
     "imgui.cpp",
@@ -35,42 +40,12 @@ $required = @(
     "LICENSE.txt"
 )
 
-$header = Join-Path $Source "imgui.h"
-if (-not (Test-Path -LiteralPath $header)) {
-    throw "找不到 ImGui 源码：$Source（期望 imgui.h）"
-}
-
-$versionLine = Select-String -LiteralPath $header -Pattern '#define\s+IMGUI_VERSION\s+"([^"]+)"' |
-    Select-Object -First 1
-if (-not $versionLine) {
-    throw "无法从 $header 读取 IMGUI_VERSION"
-}
-$version = $versionLine.Matches[0].Groups[1].Value
-if ($version -ne "1.65") {
-    throw "期望 Dear ImGui 1.65，实际为 $version；参考 UIOverlay 按 1.65 适配"
-}
-
-New-Item -ItemType Directory -Force -Path $Dest | Out-Null
+$destination = Reset-ExternalDirectory -Name "imgui"
+Write-SetupStep "安装 Dear ImGui $version -> external/imgui"
 foreach ($name in $required) {
-    $from = Join-Path $Source $name
-    if (-not (Test-Path -LiteralPath $from)) {
-        throw "缺少文件：$from"
-    }
-    Copy-Item -LiteralPath $from -Destination (Join-Path $Dest $name) -Force
+    $from = Join-Path $source $name
+    Assert-FileExists -Path $from
+    Copy-Item -LiteralPath $from -Destination (Join-Path $destination $name) -Force
 }
 
-if (-not (Test-Path -LiteralPath $FontSource)) {
-    throw "找不到参考 UI 字体：$FontSource"
-}
-if (-not (Test-Path -LiteralPath $FontLicenseSource)) {
-    throw "找不到 Roboto 许可文件：$FontLicenseSource"
-}
-$fontDir = Split-Path -Parent $FontDest
-New-Item -ItemType Directory -Force -Path $fontDir | Out-Null
-Copy-Item -LiteralPath $FontSource -Destination $FontDest -Force
-Copy-Item -LiteralPath $FontLicenseSource -Destination $FontLicenseDest -Force
-
-Write-Host "ImGui $version -> $Dest"
-Write-Host "Roboto-Medium.ttf -> $FontDest"
-Write-Host "Roboto license -> $FontLicenseDest"
-Write-Host "完成。请确认后继续实现 extensions/ui/UIOverlay 与 pipeline_statistics 面板。"
+Write-Host "    ImGui 就绪：external/imgui（$($required.Count) 个文件）" -ForegroundColor Green
