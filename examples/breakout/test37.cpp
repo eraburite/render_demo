@@ -57,6 +57,7 @@
 #include "Camera.h"
 #include "FontAtlas.h"
 #include "GLFWwindow.h"
+#include "StateMachine.h"
 #include "ImageDump.h"
 #include "TextureLoader.h"
 
@@ -346,6 +347,22 @@ struct Input {
     bool down = false;
 };
 
+struct Game;
+
+// 三个状态都不持有 Game 指针，也不保存在 Game 内部：stateForPointer() 返回
+// 函数内静态对象，Game 只保存当前状态指针，因此 Game 仍可按值复制（自测需要）。
+struct MenuState final : IState<Game, Input> {
+    void onUpdate(Game &game, float dt, const Input &input) override;
+};
+struct ActiveState final : IState<Game, Input> {
+    void onUpdate(Game &game, float dt, const Input &input) override;
+};
+struct WinState final : IState<Game, Input> {
+    void onUpdate(Game &game, float dt, const Input &input) override;
+};
+
+IState<Game, Input> *stateForPointer(GameState state);
+
 struct CollisionInfo {
     bool hit = false;
     Direction direction = Direction::eUp;
@@ -430,6 +447,7 @@ struct Game {
     uint32_t levelsCleared = 0;
 
     Input previousInput;
+    StateMachine<Game, Input> m_stateMachine;
 
     void initialise(std::vector<Level> loadedLevels, uint32_t startLevel)
     {
@@ -446,52 +464,39 @@ struct Game {
         ball.color = glm::vec3(1.0f);
         ball.reset(playerPos + glm::vec2(kPlayerSize.x / 2.0f - kBallRadius, -kBallRadius * 2.0f),
                    kInitialBallVelocity);
-        state = GameState::eMenu;
+        previousInput = Input{};
+        setState(GameState::eMenu);
     }
 
-    // --- input -------------------------------------------------------------
-    void processInput(float dt, const Input &input)
+    // 活动状态下的划板/发球逻辑；MenuState 在 ENTER 切换后的同一帧也会调用它，
+    // 复刻迁移前“processInput + 条件 update”的帧内顺序。
+    void applyActiveInput(float dt, const Input &input)
     {
-        const auto pressed = [&](bool now, bool before) { return now && !before; };
-
-        if (state == GameState::eMenu) {
-            if (pressed(input.enter, previousInput.enter)) {
-                state = GameState::eActive;
-            }
-            if (pressed(input.up, previousInput.up)) {
-                level = (level + 1) % static_cast<uint32_t>(levels.size());
-            }
-            if (pressed(input.down, previousInput.down)) {
-                level = level > 0 ? level - 1 : static_cast<uint32_t>(levels.size() - 1);
-            }
-        } else if (state == GameState::eWin) {
-            if (input.enter) {
-                chaos = false;
-                state = GameState::eMenu;
+        const float velocity = kPlayerVelocity * dt;
+        if (input.left && player.position.x >= 0.0f) {
+            player.position.x -= velocity;
+            if (ball.stuck) {
+                ball.position.x -= velocity;
             }
         }
-
-        if (state == GameState::eActive) {
-            const float velocity = kPlayerVelocity * dt;
-            if (input.left && player.position.x >= 0.0f) {
-                player.position.x -= velocity;
-                if (ball.stuck) {
-                    ball.position.x -= velocity;
-                }
-            }
-            if (input.right && player.position.x <= width - player.size.x) {
-                player.position.x += velocity;
-                if (ball.stuck) {
-                    ball.position.x += velocity;
-                }
-            }
-            if (input.space) {
-                ball.stuck = false;
+        if (input.right && player.position.x <= width - player.size.x) {
+            player.position.x += velocity;
+            if (ball.stuck) {
+                ball.position.x += velocity;
             }
         }
-
-        previousInput = input;
+        if (input.space) {
+            ball.stuck = false;
+        }
     }
+
+    void setState(GameState next)
+    {
+        state = next;
+        m_stateMachine.transition(*this, stateForPointer(next));
+    }
+
+    void tick(float dt, const Input &input) { m_stateMachine.update(*this, dt, input); }
 
     // --- simulation --------------------------------------------------------
     void update(float dt)
@@ -514,7 +519,7 @@ struct Game {
             ++livesLost;
             if (lives == 0) {
                 resetLevel();
-                state = GameState::eMenu;
+                setState(GameState::eMenu);
             }
             resetPlayer();
         }
@@ -523,7 +528,7 @@ struct Game {
             resetLevel();
             resetPlayer();
             chaos = true;
-            state = GameState::eWin;
+            setState(GameState::eWin);
             ++levelsCleared;
         }
     }
@@ -726,9 +731,65 @@ struct Game {
         resetLevel();
         resetPlayer();
         chaos = false;
-        state = GameState::eActive;
+        setState(GameState::eActive);
     }
 };
+
+// ---------------------------------------------------------------------------
+// 状态机实现：状态对象无成员，Game 只保存当前 IState 指针，因此 Game 可复制。
+// ---------------------------------------------------------------------------
+void MenuState::onUpdate(Game &game, float dt, const Input &input)
+{
+    const auto pressed = [&](bool now, bool before) { return now && !before; };
+    const bool wasMenu = game.state == GameState::eMenu;
+
+    if (wasMenu && pressed(input.enter, game.previousInput.enter)) {
+        game.setState(GameState::eActive);
+    }
+    if (wasMenu && pressed(input.up, game.previousInput.up)) {
+        game.level = (game.level + 1) % static_cast<uint32_t>(game.levels.size());
+    }
+    if (wasMenu && pressed(input.down, game.previousInput.down)) {
+        game.level = game.level > 0 ? game.level - 1 : static_cast<uint32_t>(game.levels.size() - 1);
+    }
+
+    game.previousInput = input;
+    // 迁移前 processInput 在同一帧把 state 改成 eActive 后，主循环还会执行
+    // 活动输入与 update；这里复刻这一帧内顺序，保证 demo dump 逐字节一致。
+    if (wasMenu && game.state == GameState::eActive) {
+        game.applyActiveInput(dt, input);
+        game.update(dt);
+    }
+}
+
+void ActiveState::onUpdate(Game &game, float dt, const Input &input)
+{
+    game.applyActiveInput(dt, input);
+    game.previousInput = input;
+    game.update(dt);
+}
+
+void WinState::onUpdate(Game &game, float, const Input &input)
+{
+    if (input.enter) {
+        game.chaos = false;
+        game.setState(GameState::eMenu);
+    }
+    game.previousInput = input;
+}
+
+IState<Game, Input> *stateForPointer(GameState state)
+{
+    static MenuState menu;
+    static ActiveState active;
+    static WinState win;
+    switch (state) {
+    case GameState::eMenu: return &menu;
+    case GameState::eActive: return &active;
+    case GameState::eWin: return &win;
+    }
+    return &menu;
+}
 
 // ---------------------------------------------------------------------------
 // Sprite kinds: one pipeline (and therefore one draw) per texture
@@ -1141,7 +1202,7 @@ void runSelfTests()
             level.bricks.push_back(brick);
             Game game;
             game.initialise({level}, 0);
-            game.state = GameState::eActive;
+            game.setState(GameState::eActive);
             game.ball.stuck = false;
             return game;
         };
@@ -1172,6 +1233,30 @@ void runSelfTests()
         check(lost.lives == 2 && lost.livesLost == 1, "the ball falling past the floor costs one life");
         check(lost.ball.stuck && lost.ball.position.y < lost.height,
               "a lost ball is parked back on the paddle");
+
+        // StateMachine：菜单 ENTER 切活动、W 选关、胜利 ENTER 回菜单。
+        Level second;
+        second.load(assetPath("assets/levels/one.lvl"), 1280.0f, 360.0f);
+        Game menuGame;
+        menuGame.initialise({one, second}, 0);
+        Input enterInput;
+        enterInput.enter = true;
+        menuGame.tick(1.0f / 60.0f, enterInput);
+        check(menuGame.state == GameState::eActive, "ENTER in menu enters active state");
+
+        Game menuSelect;
+        menuSelect.initialise({one, second}, 0);
+        Input upInput;
+        upInput.up = true;
+        menuSelect.tick(1.0f / 60.0f, upInput);
+        check(menuSelect.level == 1, "W in menu selects the next level");
+
+        Game winRetry = makeGame(true);
+        winRetry.update(1.0f / 60.0f);
+        Input retryInput;
+        retryInput.enter = true;
+        winRetry.tick(1.0f / 60.0f, retryInput);
+        check(winRetry.state == GameState::eMenu && !winRetry.chaos, "ENTER on win screen returns to menu");
     }
 
     std::cout << (selfTestFailures == 0 ? "[self-test] all checks passed\n" : "[self-test] FAILURES: ")
@@ -1572,10 +1657,7 @@ void test(int argc, char **argv)
             input.down = snapshot.keyDown(GLFW_KEY_S);
         }
 
-        game.processInput(dt, input);
-        if (game.state == GameState::eActive) {
-            game.update(dt);
-        }
+        game.tick(dt, input);
         if (options.demo) {
             if (game.state == GameState::eWin) {
                 if (++winHold > 60) {
