@@ -1,38 +1,65 @@
 #version 450
 
-layout (set = 0, binding = 0) uniform TerrainUBO {
-    mat4 viewProj;
-    vec4 eye;
-    vec4 tessParams;
-} ubo;
+// 地形片元阶段：按位移图采样的原始高度在 6 层 2D 纹理数组之间混合，再叠加
+// 方向光与距离雾。与参考一致：高度带以 0..255 的纹素值表示，所以这里把
+// 采样器返回的 0..1 高度乘以 255，而不是直接使用归一化值。
 
-layout (location = 0) in vec3 inNormal;
-layout (location = 1) in vec3 inColor;
-layout (location = 2) in vec2 inUV;
-layout (location = 3) in vec3 inWorldPos;
-layout (location = 4) in vec3 inViewVec;
+layout(set = 0, binding = 0) uniform sampler2D samplerHeight;
+layout(set = 0, binding = 1) uniform sampler2DArray samplerLayers;
 
-layout (location = 0) out vec4 outFragColor;
+layout(location = 0) in vec3 inNormal;
+layout(location = 1) in vec2 inUV;
+layout(location = 2) in vec3 inViewVec;
+layout(location = 3) in vec3 inLightVec;
+layout(location = 4) in vec3 inEyePos;
+layout(location = 5) in vec3 inWorldPos;
+
+layout(location = 0) out vec4 outFragColor;
+
+vec3 sampleTerrainLayer()
+{
+    // 高度带，一个数组层对应一段。
+    vec2 layers[6];
+    layers[0] = vec2(-10.0, 10.0);
+    layers[1] = vec2(5.0, 45.0);
+    layers[2] = vec2(45.0, 80.0);
+    layers[3] = vec2(75.0, 100.0);
+    layers[4] = vec2(95.0, 140.0);
+    layers[5] = vec2(140.0, 190.0);
+
+    vec3 color = vec3(0.0);
+
+    // 高度换算到与高度带一致的 0..255 单位。
+    float height = textureLod(samplerHeight, inUV, 0.0).r * 255.0;
+
+    for (int i = 0; i < 6; i++)
+    {
+        float range = layers[i].y - layers[i].x;
+        float weight = (range - abs(height - layers[i].y)) / range;
+        weight = max(0.0, weight);
+        color += weight * texture(samplerLayers, vec3(inUV * 16.0, i)).rgb;
+    }
+
+    return color;
+}
+
+float fog(float density)
+{
+    const float LOG2 = -1.442695;
+    float dist = gl_FragCoord.z / gl_FragCoord.w * 0.1;
+    float d = density * dist;
+    return 1.0 - clamp(exp2(d * d * LOG2), 0.0, 1.0);
+}
 
 void main()
 {
     vec3 N = normalize(inNormal);
-    vec3 L = normalize(vec3(0.5, 1.0, 0.3));
-    vec3 V = normalize(inViewVec);
-    vec3 R = reflect(-L, N);
+    vec3 L = normalize(inLightVec);
+    vec3 ambient = vec3(0.5);
+    vec3 diffuse = max(dot(N, L), 0.0) * vec3(1.0);
 
-    // Base gradient from the CPU-generated height colours; add snow on peaks.
-    vec3 base = inColor;
-    base = mix(base, vec3(0.92, 0.94, 0.98), smoothstep(8.0, 13.0, inWorldPos.y));
+    vec4 color = vec4((ambient + diffuse) * sampleTerrainLayer(), 1.0);
 
-    float ambient = 0.25;
-    float diffuse = max(dot(N, L), 0.0);
-    float specular = pow(max(dot(R, V), 0.0), 24.0) * 0.2;
-    vec3 color = (ambient + diffuse) * base + specular;
-
-    // Fade distant terrain into the (dark) clear colour.
-    float fog = clamp((length(inViewVec) - 45.0) / 110.0, 0.0, 0.75);
-    color = mix(color, vec3(0.05, 0.06, 0.09), fog);
-
-    outFragColor = vec4(color, 1.0);
+    const vec4 fogColor = vec4(0.47, 0.5, 0.67, 0.0);
+    outFragColor = mix(color, fogColor, fog(0.25));
 }

@@ -1,0 +1,19 @@
+terraintessellation 资源说明
+============================
+
+来源：Vulkan-Samples 数据包（Sascha Willems）
+  https://github.com/KhronosGroup/Vulkan-Samples
+  本地参考副本：D:/Vulkan-samples/data/textures/
+
+文件：
+  terrain_heightmap_r16.ktx       1024 x 1024，R16_UNORM，1 级 mip
+                                  高度场。细分控制阶段用它抬升剔除球，细分求值
+                                  阶段用它做位移，片元阶段用它选择材质层。
+                                  必须按 UNORM 采样：sRGB 解码会把存储的高度
+                                  变成 gamma 曲线。
+  terrain_texturearray_rgba.ktx   512 x 512，RGBA8_UNORM，6 个数组层，1 级 mip
+                                  每层一种地形材质；片元阶段按高度带混合。
+  skysphere_rgba.ktx              1024 x 1024，RGBA8_UNORM，11 级 mip
+                                  等距柱状天空贴图，贴在 sphere.gltf 球体内表面。
+
+使用位置：examples/terraintessellation（test11.cpp）。

@@ -1165,8 +1165,8 @@ Model m = loadModel(PROJECT_ROOT_PATH "/assets/models/deer.gltf"); // 扩展名�
 
 大资源不入库：参考的 Sponza（268 MB + KTX）与 FlightHelmet（53 MB + 外置 PNG）被**轻量内嵌模型替代**——`assets/models/` 只放数据内嵌在 `.gltf` 里的 suzanne（376 KB）、deer（1.4 MB）、sphere（140 KB）、armor（1.2 MB）。因此：
 
-- 加载器不需要 KTX 解码器；纹理数组（`VK_IMAGE_VIEW_TYPE_2D_ARRAY`）未实现也不构成阻塞。
-- KTX 依赖的 terraintessellation 改用**程序化高度场**（CPU 生成 sin/cos 叠加地形），既保留"高度驱动动态细分"的技术核心，又让工程自包含、可离线构建与冒烟测试。
+- 首批迁移时没有 KTX 解码器，纹理数组（`VK_IMAGE_VIEW_TYPE_2D_ARRAY`）也未实现；terraintessellation 因此改用**程序化高度场**（CPU 生成 sin/cos 叠加地形）。
+- 后续 §11 的 `KtxLoader` 与 texturearray 已补齐这两项能力；terraintessellation 于 2026-12-12 恢复参考的 KTX 高度图、6 层纹理数组与天空球，详见 10.7。
 
 ### 10.4 迁移示例一览
 
@@ -1175,7 +1175,7 @@ Model m = loadModel(PROJECT_ROOT_PATH "/assets/models/deer.gltf"); // 扩展名�
 | geometryshader | test7.cpp | 实体 Phong + `G` 键切换「几何着色器法线可视化」；geom stage 从三角形生成 6 条线段（每顶点 1 条，起红止蓝），`normaldebug.geom` 用 `line_strip` 输出 | suzanne 7958 顶点（非索引） |
 | tessellation | test8.cpp | 左右分屏：左 pass-through 细分、右 PN-triangles（10 控制点 B 样条）；用 specialization constant 把 clip.x 压到半屏并设 tessLevel=6 | deer 展开为 3588 个 patch |
 | deferred | test9.cpp | MRT G-Buffer（position/normal/albedo 三附件）+ 全屏三角形合成 6 个点光源 Blinn-Phong；`--dump` 用 ImageReadback 导出各通道 | armor 15843 源顶点 → 57651 展开 |
-| terraintessellation | test11.cpp | 程序化高度场 32×32=1024 个四边形 patch（4 控制点/patch）；TCS 按 patch 到相机距离动态设 tess level（1..8，近细远粗）；`W` 键切换 `eFill`/`eLine` | 4096 控制点，128×128 世界单位 |
+| terraintessellation | test11.cpp | KTX 高度图驱动 63×63=3969 个四边形 patch（4 控制点/patch，索引绘制）；TCS 屏幕空间自适应细分（1..64）+ 6 平面视锥剔除；6 层纹理数组按高度混合；天空球 + pipeline statistics；UIOverlay 面板 | 4096 控制点 / 15876 索引；VS=9042、TE=104666（与参考实机一致） |
 | gltfloading | test10.cpp | 节点树世界矩阵写入 set3 SSBO，单次 instanced draw 用 `gl_InstanceIndex` 取矩阵；`--model` 换模型 | deer 2440 源顶点 / 10764 索引 |
 | gltfscenerendering | test13.cpp | 递归场景图（SceneRoot→BranchLeft/Right→4 叶）；每节点一个 SSBO 矩阵；`--toggle-node N` / `V` 键切换节点可见性（把矩阵置零推出裁剪空间） | deer 7 节点演示树 |
 | multithreading | test12.cpp | worker 线程并行做视锥剔除 + 录制 secondary（`SecondaryRecorder`），primary `executeSecondaries` 聚合；每线程独立 pipeline/SSBO/push constant 上色（线程数 = `hardware_concurrency()` 钳在 2..8） | 1000 个立方体，约 788 个存活 |
@@ -1199,10 +1199,10 @@ Model m = loadModel(PROJECT_ROOT_PATH "/assets/models/deer.gltf"); // 扩展名�
 
 | 项 | 参考示例 | 本项目 | 原因 |
 | --- | --- | --- | --- |
-| 资源 | Sponza 268 MB / FlightHelmet 53 MB + KTX | 内嵌数据的轻量 glTF（suzanne/deer/armor）+ 程序化高度场 | 保持仓库自包含、离线可构建；避免引入 KTX 解码器与 2D 纹理数组 |
-| UI | ImGui overlay（滑块/下拉框/复选框） | 命令行参数 + 键盘快捷键 | 框架未集成 ImGui；调试交互用最小的按键状态机 |
-| glTF 材质 | 完整 PBR + 法线贴图 + alphaMask 特化 | 简化的法线/顶点色光照 | 无纹理数组与 bindless；聚焦于渲染技术（细分/几何/MRT/场景图）本身 |
-| 视锥剔除 | `vks::Frustum` 逐物体 | 简化的 clip-space 判定或按组剔除 | 避免引入独立 frustum 模块 |
+| 资源 | Sponza 268 MB / FlightHelmet 53 MB + KTX | 首批 13 个示例用内嵌轻量 glTF；terraintessellation 已补入 3 个 KTX（约 14 MB，见 10.7） | 保持仓库自包含；只对确实需要纹理数组的示例引入 KTX |
+| UI | ImGui overlay（滑块/下拉框/复选框） | 首批示例用命令行 + 键盘；terraintessellation 已接 UIOverlay（见 10.7，其余示例见 25.2） | UIOverlay 是后续能力，按示例逐步接入 |
+| glTF 材质 | 完整 PBR + 法线贴图 + alphaMask 特化 | 简化的法线/顶点色光照；terraintessellation 使用 6 层地形纹理数组 | 无 bindless；聚焦于渲染技术（细分/几何/MRT/场景图）本身 |
+| 视锥剔除 | `vks::Frustum` 逐物体 | 多数示例简化为 clip-space 或按组剔除；terraintessellation 内置 6 平面球测试（见 10.7） | 其余示例无需独立 frustum 模块 |
 | 命令行 | `VulkanExampleBase` 统一解析 | 各示例自行解析 `--model` / `--wireframe` / `--toggle-node` 等（`multithreading` 的线程数取 `hardware_concurrency()`，不开放 CLI） | 框架没有全局 CLI 层 |
 
 **线程安全约定**：`VkCommandPool` 不是线程安全的，`SecondaryRecorder` 为每个线程建独立 pool；`DescriptorBindingState` 也不能跨命令缓冲共享，每个 secondary 持有自己的一份。帧同步仍由 `LoopSequence` 的 fence/semaphore 负责，工作线程只录制、不提交。
@@ -1228,17 +1228,39 @@ Model m = loadModel(PROJECT_ROOT_PATH "/assets/models/deer.gltf"); // 扩展名�
 - 构建前需清掉 shell 里的代理变量（`unset https_proxy http_proxy HTTPS_PROXY HTTP_PROXY ALL_PROXY all_proxy`），否则 MSBuild 的自定义 build 步骤会以 MSB6001 失败。
 - 这些示例是交互式窗口，冒烟测试的做法是启动后运行若干秒再终止，从 stdout 里 grep `VUID` 与前述统计行；`particle` 额外支持 `--frames N` 自退出。
 
-**交互入口一览**（这批示例无 ImGui，全部是键盘 + CLI，且每个示例只暴露必要的几个；pipeline_statistics 的 ImGui 面板见 25.2）：
+**交互入口一览**（首批示例以键盘 + CLI 为主；terraintessellation 已接入 UIOverlay（见 10.7），pipeline_statistics 的 UI 面板见 25.2）：
 
 | 示例 | 键盘 | 命令行 |
 | --- | --- | --- |
 | geometryshader | `G` 切换实体 / 法线可视化 | — |
 | tessellation | — | — |
 | deferred | — | `--dump`：首帧把 G-Buffer 各通道写成 `dump/*.ppm` |
-| terraintessellation | `W` 切换线框（也可 `--wireframe` 指定初始状态） | `--wireframe` |
+| terraintessellation | `L` 线框、`T` 细分开关、`[`/`]` 因子 ±0.05、`F1` 显隐 UI | `--wireframe`、`--no-tessellation`、`--no-ui`、`--dump`、`--dump-after N`、`--frames N`、`--stats` |
 | gltfloading | — | `--model <path>`（默认 `assets/models/deer.gltf`） |
 | gltfscenerendering | `V` 循环隐藏下一个节点 | `--toggle-node N` |
 | multithreading | — | —（线程数 `std::thread::hardware_concurrency()`，钳在 2..8） |
+
+### 10.7 terraintessellation 完整迁移（2026-12-12）
+
+10.3/10.5 记录的是首批迁移时的简化取舍。本轮在 `examples/terraintessellation` 内补齐参考实现，`src/` 与 `extensions/` 零改动：
+
+| 项 | 实现 |
+| --- | --- |
+| 资源 | 新增 `assets/textures/terrain_heightmap_r16.ktx`、`terrain_texturearray_rgba.ktx`、`skysphere_rgba.ktx`（来自 Vulkan-Samples data，约 14 MB）与来源说明；`KtxLoader` 直接读取 R16/RGBA8 数据 |
+| 地形 | 64×64 控制点、63×63=3969 个四边形 patch、15876 索引；CPU 按参考 Sobel 生成控制点法线；TES 从高度图采样并沿 -Y 位移 32 单位 |
+| 细分/剔除 | TCS 按屏幕空间边缘长度设 1..64 级细分；6 平面视锥球测试把不可见 patch 的细分级别置 0 |
+| 材质/天空 | 6 层 512² 纹理数组按 0..255 高度带混合 + 方向光 + 距离雾；`sphere.gltf`（FlipY）+ 1024² 11 mip 等距柱状贴图构成内表面天空球，不写深度、正面剔除 |
+| 统计/UI | pipeline-statistics 统计 VS/TE invocation；UIOverlay 面板含 Tessellation/Wireframe 复选框、因子滑条（x0.01，文本显示 0.75）与统计区；`F1` 显隐 |
+| 相机 | 沿用 pipeline_statistics 已验证的换算：`eye=-translation`、`yaw=yaw_ref-90°`、`pitch=-pitch_ref`，参考 `(18,22.5,57.5)/yaw159/pitch-12` → `(-18,-22.5,-57.5)/yaw69/pitch+12`；自建 Vulkan [0,1] 投影且不翻转 Y |
+| 交换链 | 参考使用 B8G8R8A8_UNORM；本示例显式请求，避免 sRGB 二次编码导致地形/天空发白 |
+| 交互 | 键盘 `L`/`T`/`[`/`]`/`F1`；CLI 增加 `--no-tessellation`（passthrough）、`--no-ui`、`--dump`、`--dump-after N`、`--frames N`、`--stats`；`--dump/--frames` 自动暂停鼠标视角以保证可复现 |
+
+验证（2026-12-12，validation layer，Debug）：
+
+- 默认运行 `VS=9042 / TE=104666`，与参考窗口实机统计一致；PPM 的地形轮廓、材质、天空、雾与参考截图一致（排除 UI 区域后与官方 1280×720 截图的平均绝对像素差 1.72/255）。
+- `--wireframe` 自适应线框近密远疏、无裂缝；`--no-tessellation` 的 `TE=13096`，地形轮廓不变。
+- 默认/线框/无细分/UI 四条路径 **VUID = 0 / Validation Error = 0 / Validation Warning = 0**。
+- 会话中 Visual Studio 自动更新到 18.13 并要求重启，MSBuild 暂不可用；本轮改用 `cmake -G Ninja` + `cl.exe` 完成构建与验证，`build_vs` 可在重启后照常重建。
 
 ---
 
@@ -4672,3 +4694,4 @@ grep -rn "data/\(models\|textures\|fonts\|levels\|heightmaps\)" --exclude-dir={b
 | 重构 | `extensions/interaction/StateMachine.h` + `examples/breakout/test37.cpp` | **交互/IO 抽象阶段 4b（2026-12-12）**：现象/目标：breakout 的 `GameState{eMenu,eActive,eWin}` 由 `processInput`/`update` 内的 if/else 驱动，新增状态必须改两个函数与主循环。根因：状态转移与状态内行为没有多态边界。修复：新增通用 `StateMachine<Context,Input>` + `IState`（onEnter/onUpdate/onExit，transition 幂等）；breakout 改为 `MenuState/ActiveState/WinState` 三个无成员状态，`stateForPointer()` 返回函数内静态对象，`Game::tick()` 多态分发；`Game::setState()` 同步 `state` 镜像；`MenuState` 在 ENTER 切换后的同一帧调用 `applyActiveInput()+update()`，复刻迁移前“processInput + 条件 update”的帧内顺序；`Game` 仍可按值复制（自测的 return by value 安全）。验证：Debug 全量构建 0 error；`breakout --self-test` 23 项全过（新增 ENTER 进活动、W 选关、胜利 ENTER 回菜单）；`--demo --dump --frames 150` 两张 PPM 与基线逐字节一致；0 VUID / 0 Validation Error；`src/` 零改动。无新增脚本或资源 |
 | 重构 | `extensions/ui/FontAtlas.h/.cpp` + `CMakeLists.txt` + `extensions/CMakeLists.txt` + `examples/CMakeLists.txt` | **交互/IO 抽象阶段 4c（2026-12-12）**：现象/目标：`FontAtlas` 仍在 `examples/common/`，FreeType 链接挂在 `example_common`，与“三方依赖隔离在 extensions”红线不一致；缺失 FreeType 时 `breakout` 仍会构建但在运行期抛异常。根因：历史准入判据把链接期强依赖挡在拓展层之外，且 skip 条件只覆盖 `text_rendering`。修复：`FontAtlas.h/.cpp` 以 `git mv` 迁入 `extensions/ui/`，由 `frameworkExtensions` 的 `ui/*.cpp` GLOB 编译；FreeType include/宏改为 `frameworkExtensions` PRIVATE、链接 PUBLIC；`example_common` 转为 INTERFACE 仅转发 `globalConfig` + `frameworkExtensions`；`examples/CMakeLists.txt` 的 skip 条件扩展为 `text_rendering` + `breakout`；CMake 注释与 DESIGN 26.1/26.2/26.4/26.6/26.7/29.1 同步更新。验证：Debug/Release 全量构建 0 error；text_rendering 2 张 PPM、breakout 2 张 PPM 与阶段 0 基线逐字节一致；`breakout --self-test` 23 项全过；0 VUID / 0 Validation Error；`src/` 零改动。无新增脚本或资源 |
 | 重构 | `extensions/interaction/{Camera.h,Camera.cpp,CameraController.h,CameraController.cpp,InteractionSystem.h/.cpp}` + `extensions/CMakeLists.txt` + `examples/common/RenderCommon.h` + 25 个示例 `test*.cpp` | **Camera 封装与内聚优化（2026-12-12）**：现象/目标：`Camera` 的 Position/Front/Yaw/Pitch/Zoom/MovementSpeed 等字段全部公开，示例可绕过 pitch/FOV 约束直接改状态；`ProcessKeyboard/ProcessMouseMovement/ProcessMouseScroll` 与数据模型耦合，`MouseSensitivity` 等输入参数也留在 Camera 内。根因：阶段 2 只把相机驱动从 GLFWwindow 迁到控制器，保留了 LearnOpenGL 的公开字段形状。修复：字段私有化，新增只读访问器、`Config` 构造参数与受约束 setter（pitch ±89、FOV 1..45、速度非负、worldUp 归一化/退化回退），`setYawPitchDegrees/rotateBy/moveLocal/setFovDegrees` 统一维护 Front/Right/Up 与状态不变量；删除 `CameraMovement` 与 `Process*`，输入解释（鼠标灵敏度、滚轮步长）下沉到 `FirstPersonCameraController::Settings`，`InteractionSystem` 构造透传 Settings；实现移入新增 `Camera.cpp`；保留原 4 参数构造函数，25 个示例与 `RenderCommon` 的字段/`GetViewMatrix` 调用机械迁移到 `position()/front()/fovDegrees()/viewMatrix()/setMovementSpeed()/setFovDegrees()`；DESIGN 4.8 / 10 / 29.1 与目录树同步更新。验证：Debug 全量构建 0 error；临时 CPU 自测覆盖初始基向量、pitch/FOV/速度约束、W/D 位移、鼠标灵敏度与 Y 轴符号、UI 模式跳过视角/滚轮、滚轮 FOV、pitch 上限，全部通过；oit `--dump` hash=`0x53a818c42425e3a3` 与既有基线一致；pipeline_statistics `--frames 5 --stats --dump` IA/VS/clipping/FS=`847746/531864/282582/129021` 与基线一致；gbuffer/heightmap_terrain/multi-lighting/csm/text_rendering `--dump`、simplest 6 s 冒烟、breakout `--self-test` 全部返回预期；0 VUID / 0 Validation Error/Warning；`src/` 零改动。无新增脚本或资源 |
+| 示例 | `examples/terraintessellation/{test11.cpp,CMakeLists.txt,shader/terrain.*,shader/skysphere.*,shader/*.hpp}` + `assets/textures/{terrain_heightmap_r16.ktx,terrain_texturearray_rgba.ktx,skysphere_rgba.ktx,terraintessellation_source_attribution.txt}` + `DESIGN.md` | **terraintessellation 完整迁移（2026-12-12）**：现象/目标：首批 test11 是程序化高度场简化版，缺参考的 KTX 高度图位移、6 层纹理数组、天空球、视锥剔除、pipeline statistics 与 UI；直接运行简化版（实体/线框）未复现 VUID/Validation Error。根因：首批为规避 KTX/纹理数组依赖做了降级。修复：按参考重写 4 个地形着色器并新增 skyvert/skyfrag；64×64 控制点 / 3969 patch / 15876 索引；TCS 屏幕空间细分 + 6 平面剔除；6 层纹理数组 + 天空球；QueryPool/UIOverlay；相机按 pipeline_statistics 的等价关系换算；交换链改 B8G8R8A8_UNORM；新增 `--no-tessellation/--no-ui/--dump/--dump-after/--frames/--stats`。验证：默认 VS=9042/TE=104666 与参考实机一致，PPM 与官方截图 meanAbsDiff=1.72/255；wireframe/无细分 PPM 正常；四路径 0 VUID / 0 Validation Error/Warning；`src/`、`extensions/` 零改动；会话中 VS 更新至 18.13 暂用 Ninja/cl 构建。新增资源如上 |
