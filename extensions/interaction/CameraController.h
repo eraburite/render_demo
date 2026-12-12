@@ -2,6 +2,7 @@
 
 #include <memory>
 
+#include "ActionMap.h"
 #include "Camera.h"
 #include "InputSnapshot.h"
 
@@ -32,12 +33,17 @@ public:
     };
 
     FirstPersonCameraController(std::shared_ptr<Camera> camera, Bindings bindings);
+    // 直接注入语义动作表；用于改键、复合键或后续手柄输入。
+    FirstPersonCameraController(std::shared_ptr<Camera> camera, ActionMap actions);
 
     void update(float deltaTime, const InputSnapshot &input) override;
     Camera &camera() override { return *m_camera; }
     const Camera &camera() const override { return *m_camera; }
 
+    ActionMap &actionMap() { return m_actions; }
+    const ActionMap &actionMap() const { return m_actions; }
+
 private:
     std::shared_ptr<Camera> m_camera;
-    Bindings m_bindings;
+    ActionMap m_actions;
 };

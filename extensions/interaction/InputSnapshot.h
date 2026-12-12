@@ -42,6 +42,8 @@ public:
     // 用于 EQUAL || KP_ADD 这类场景；不能拆成两个 keyPressed 的 OR，
     // 否则“按住一个再按另一个”会重复触发。
     bool anyPressed(std::initializer_list<int> keys) const;
+    // 供 ActionMap 等动态键集合使用；语义与 initializer_list 版本一致。
+    bool anyPressed(const int *keys, size_t count) const;
 
     bool buttonDown(int button) const;
     bool buttonPressed(int button) const;

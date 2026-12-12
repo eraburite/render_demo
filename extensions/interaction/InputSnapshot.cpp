@@ -17,9 +17,15 @@ bool InputSnapshot::keyReleased(int key) const
 
 bool InputSnapshot::anyPressed(std::initializer_list<int> keys) const
 {
+    return anyPressed(keys.begin(), keys.size());
+}
+
+bool InputSnapshot::anyPressed(const int *keys, size_t count) const
+{
     bool anyDown = false;
     bool anyWasDown = false;
-    for (const int key : keys) {
+    for (size_t i = 0; i < count; ++i) {
+        const int key = keys[i];
         if (!isValidKey(key)) {
             continue;
         }
