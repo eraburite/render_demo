@@ -1,4 +1,4 @@
-// particle: one compute pass updates 8192 particles in an SSBO, the graphics
+﻿// particle: one compute pass updates 8192 particles in an SSBO, the graphics
 // pass expands them into camera-facing quads reading the very same asset.
 //
 // The compute side demonstrates three ComputePipeline features:
@@ -285,12 +285,16 @@ void test(int argc, char **argv)
         drawOp->OnUpdateRawData(ResourceTypes::ePushConst, frame, viewProjection);
 
         sequence->beginComputeRecording();
+        // 本帧参数 UBO 的上传必须录在 compute 提交里：compute 先于 graphics
+        // 提交，放在 graphics 命令缓冲会让 dispatch 读到上一帧的参数，并与
+        // 随后的 vkCmdCopyBuffer 形成 WRITE_AFTER_READ 竞态（syncval 报目标
+        // 阶段缺少 COPY）。
+        sequence->recordDispatch(frameSync);
         sequence->recordDispatch(dispatchOp);
         sequence->recordComputeBarrier();
         sequence->endComputeRecording(true);
 
         sequence->beginRecording();
-        sequence->record(frameSync);
         sequence->recordPass(swapPass, [&]() { sequence->record(drawOp); });
         sequence->endRecording();
         sequence->submitFrame();
