@@ -178,7 +178,7 @@ void RunOnce(vk::Device device, vk::Queue queue, uint32_t queueFamilyIndex,
 }
 
 void RecordCopyToSwapchain(vk::CommandBuffer cmd, vk::Image storageImage, vk::Image swapchainImage,
-                           vk::Extent2D extent)
+                           vk::Extent2D extent, vk::PipelineStageFlags producerStage)
 {
     const vk::ImageSubresourceRange range{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
 
@@ -193,8 +193,7 @@ void RecordCopyToSwapchain(vk::CommandBuffer cmd, vk::Image storageImage, vk::Im
     toTransferSource.subresourceRange = range;
     toTransferSource.srcAccessMask = vk::AccessFlagBits::eShaderWrite;
     toTransferSource.dstAccessMask = vk::AccessFlagBits::eTransferRead;
-    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eRayTracingShaderKHR, vk::PipelineStageFlagBits::eTransfer, {},
-                        {}, {}, toTransferSource);
+    cmd.pipelineBarrier(producerStage, vk::PipelineStageFlagBits::eTransfer, {}, {}, {}, toTransferSource);
 
     // The acquired swapchain image has undefined contents (we overwrite all of
     // it), so UNDEFINED is the correct old layout and needs no prior wait.
@@ -241,13 +240,22 @@ void RecordCopyToSwapchain(vk::CommandBuffer cmd, vk::Image storageImage, vk::Im
     backToGeneral.subresourceRange = range;
     backToGeneral.srcAccessMask = vk::AccessFlagBits::eTransferRead;
     backToGeneral.dstAccessMask = vk::AccessFlagBits::eShaderWrite;
-    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eRayTracingShaderKHR, {},
-                        {}, {}, backToGeneral);
+    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, producerStage, {}, {}, {}, backToGeneral);
 }
 
-void StorageImage::Create(vk::Device device, const vk::PhysicalDeviceMemoryProperties &memProps, vk::Format format,
+void StorageImage::Create(vk::Device device, vk::PhysicalDevice physicalDevice,
+                          const vk::PhysicalDeviceMemoryProperties &memProps, vk::Format format,
                           vk::Extent2D extent)
 {
+    const vk::FormatProperties formatProperties = physicalDevice.getFormatProperties(format);
+    const vk::FormatFeatureFlags required =
+        vk::FormatFeatureFlagBits::eStorageImage | vk::FormatFeatureFlagBits::eTransferSrc;
+    if ((formatProperties.optimalTilingFeatures & required) != required) {
+        throw std::runtime_error("rt: storage image format " + vk::to_string(format)
+                                 + " lacks STORAGE_IMAGE/TRANSFER_SRC; request an R8G8B8A8_UNORM swapchain "
+                                   "(see DESIGN.md 27.6)");
+    }
+
     m_format = format;
     m_extent = extent;
 
@@ -280,9 +288,10 @@ void StorageImage::Create(vk::Device device, const vk::PhysicalDeviceMemoryPrope
     m_view = device.createImageView(viewInfo);
 }
 
-void StorageImage::TransitionToGeneral(vk::Device device, vk::Queue queue, uint32_t queueFamilyIndex)
+void StorageImage::TransitionToGeneral(vk::Device device, vk::Queue queue, uint32_t queueFamilyIndex,
+                                       vk::PipelineStageFlags producerStage)
 {
-    RunOnce(device, queue, queueFamilyIndex, [this](vk::CommandBuffer cmd) {
+    RunOnce(device, queue, queueFamilyIndex, [this, producerStage](vk::CommandBuffer cmd) {
         vk::ImageMemoryBarrier barrier{};
         barrier.oldLayout = vk::ImageLayout::eUndefined;
         barrier.newLayout = vk::ImageLayout::eGeneral;
@@ -292,8 +301,7 @@ void StorageImage::TransitionToGeneral(vk::Device device, vk::Queue queue, uint3
         barrier.subresourceRange = vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
         barrier.srcAccessMask = {};
         barrier.dstAccessMask = vk::AccessFlagBits::eShaderWrite;
-        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe, vk::PipelineStageFlagBits::eRayTracingShaderKHR,
-                            {}, {}, {}, barrier);
+        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe, producerStage, {}, {}, {}, barrier);
     });
 }
 

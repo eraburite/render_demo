@@ -27,7 +27,7 @@ struct ShaderGroupDesc {
 
 // Pure-CPU description of the four SBT regions.  Kept free of Vulkan objects so
 // --self-test can validate the arithmetic (alignment, stride, total size) on a
-// machine with no ray tracing support at all (see DESIGN.md 31.4).
+// machine with no ray tracing support at all (see DESIGN.md 27.4).
 //
 // Group order is fixed: raygen, then miss, then hit, then callable -- the same
 // order the pipeline builds its group array in, which is what makes the SBT

@@ -3368,7 +3368,7 @@ Vulkan 的 NDC +y 指向 framebuffer 下方，与 GL 相反。所以要把参考
 | **C 本轮新增** | 本章新迁（test38–test40） |
 | **D 未迁移** | 无对应实现，按原因归到 25.6 的缺口表 |
 
-统计：**A 16 / B 28 / C 3 / D 35 = 82**。下表按目录字母序逐项列出（编号即 `ls -d examples/*/` 的顺序）：
+统计：**A 22 / B 29 / C 3 / D 28 = 82**（光线追踪 6 项直接迁移记为 A、`computeraytracing` 由 SDF 降级路径间接覆盖记为 B，见第 27 章）。下表按目录字母序逐项列出（编号即 `ls -d examples/*/` 的顺序）：
 
 | # | 示例 | 状态 | 对应 / 原因 |
 | --- | --- | --- | --- |
@@ -3378,7 +3378,7 @@ Vulkan 的 NDC +y 指向 framebuffer 下方，与 GL 相反。所以要把参考
 | 4 | computeheadless | D | 无窗口 compute，框架以 `IUnifiedWindow` 为前提 |
 | 5 | computenbody | D | compute N-body，未迁移 |
 | 6 | computeparticles | D | compute 粒子，未迁移 |
-| 7 | computeraytracing | D | 纯 compute 光线追踪，未迁移 |
+| 7 | computeraytracing | B | test48 compute_raytracing 以 SDF 步进覆盖"零 RT 扩展的 compute 光线追踪"，不复刻参考的 RT 版本（见 27.3） |
 | 8 | computeshader | B | test33 compute_shader（LearnOpenGL guest 2022，存储图像） |
 | 9 | conditionalrender | D | `VK_EXT_conditional_rendering` |
 | 10 | conservativeraster | D | `VK_EXT_conservative_rasterization` |
@@ -3423,12 +3423,12 @@ Vulkan 的 NDC +y 指向 framebuffer 下方，与 GL 相反。所以要把参考
 | 49 | pushconstants | B | 框架 `setPushConstant`（test1 等普遍使用） |
 | 50 | pushdescriptors | D | `VK_KHR_push_descriptor` |
 | 51 | radialblur | B | test28 / test34 bloom 类后处理 |
-| 52 | rayquery | D | `VK_KHR_ray_query` |
-| 53 | raytracingbasic | D | `VK_KHR_ray_tracing_pipeline` + AS/SBT |
-| 54 | raytracingcallable | D | 同上（callable shader） |
-| 55 | raytracingreflections | D | 同上 |
-| 56 | raytracingsbtdata | D | 同上（shader binding table） |
-| 57 | raytracingshadows | D | 同上 |
+| 52 | rayquery | A | test47（27.3 / 27.7）：fragment 阶段 rayQueryEXT 阴影查询 |
+| 53 | raytracingbasic | A | test42（27.3）：RT 管线最小闭环 |
+| 54 | raytracingcallable | A | test44（27.3）：executeCallableEXT |
+| 55 | raytracingreflections | A | test46（27.3）：递归反射 |
+| 56 | raytracingsbtdata | A | test45（27.3）：shaderRecordEXT |
+| 57 | raytracingshadows | A | test43（27.3）：次级阴影射线 |
 | 58 | renderheadless | D | 无窗口离线渲染输出 |
 | 59 | screenshot | B | 框架 `--dump` / `ImageReadback`（13.4 / 16.2） |
 | 60 | shadowmapping | B | test30 shadow_mapping（LearnOpenGL 3.1.x） |
@@ -3471,7 +3471,7 @@ Vulkan 的 NDC +y 指向 framebuffer 下方，与 GL 相反。所以要把参考
 | `VulkanglTFModel.h/.cpp`（68 KB） | glTF 模型/材质/节点 | `IModelLoader` 注册表 + `GltfModelLoader` + `ModelAsset`（14） |
 | `VulkanHeightmap.hpp` | 高度图加载 | test25 示例侧程序化高度场 |
 | `VulkanUIOverlay.h/.cpp` | ImGui overlay | **无**（D 类 `imgui`） |
-| `VulkanRaytracingSample.h/.cpp` | RT 基类（AS/SBT） | **无**（D 类 7 个 ray tracing 示例） |
+| `VulkanRaytracingSample.h/.cpp` | RT 基类（AS/SBT） | `extensions/raytracing/`：Capabilities / Dispatch / AS builder / SBT 布局 / RT pipeline（27） |
 | `VulkanAndroid.h/.cpp` | Android 平台桥接 | **无**（框架仅桌面 GLFW） |
 | `camera.hpp` / `frustum.hpp` / `keycodes.hpp` | 相机/视锥/键码 | `Camera.h` / `Frustum.h` / `GLFWwindow` |
 | `threadpool.hpp` / `benchmark.hpp` | 线程池 / 基准计时 | test12 的 `SecondaryRecorder`（10.4）/ `SequenceBase` 的 timestamp 池 |
@@ -3574,7 +3574,7 @@ submitFrame → fetchBlocking → presentFrame
 
 | 缺口 | 阻塞的 D 类示例 | 说明 |
 | --- | --- | --- |
-| 光线追踪子系统（AS / SBT / RT pipeline） | computeraytracing、rayquery、raytracingbasic/callable/reflections/sbtdata/shadows（28） | `base/VulkanRaytracingSample.*` 整套没有对应物；框架连 `DeviceRequirement` 里的 RT 特性都还没接 |
+| 光线追踪子系统（AS / SBT / RT pipeline） | — | ✅ 已由第 27 章补齐：`extensions/raytracing/` + 7 个示例（test42–test48），2026-12-12 起在 Debug + Validation 下 VUID 归零 |
 | 设备扩展与动态管线状态 | conditionalrender、conservativeraster、descriptorindexing、dynamicrendering、dynamicstate、graphicspipelinelibrary、inlineuniformblocks、meshshader、multiview、pushdescriptors、variablerateshading、texturesparseresidency（7） | 多数要 `pNext` 链与扩展入口；`dynamicrendering` 更是要求绕过 `VkRenderPass`，与 `IRenderPass` 抽象冲突 |
 | 间接绘制 / 多视口 / 独立 sampler / 运行时 mip | indirectdraw、viewportarray、texturemipmapgen（+ specializationconstants/viewportarray 的多视口）、vertexattributes（4） | 15.7 剩下的硬前置；`vertexattributes` 的多 binding 前置已由 25.3 补齐 |
 | compute 家族与组合场景 | computecloth、computecullandlod、computenbody、computeparticles、deferredshadows、vulkanscene（9） | 框架已有 `ComputePipeline` / `CmdOpComputeDispatch`，缺的是多缓冲乒乓与间接派发 |
@@ -3765,12 +3765,12 @@ VkPhysicalDeviceFeatures2
 | `raytracing_callable` | `raytracing_callable/`（546 + 6） | `executeCallableEXT`、3 个 callable group、`gl_InstanceCustomIndexEXT` 转发 | callable 区域起点 = group 3、表覆盖到区域末尾且 base 对齐；三块面板主色互不相同 |
 | `raytracing_sbtdata` | `raytracing_sbtdata/`（574 + 3） | `instanceShaderBindingTableRecordOffset` 逐实例选记录、`layout(shaderRecordEXT)` 块、**recordData 撑宽 stride** | 6 实例各读自己的记录（距离 0/1，次优 ≥154）；`recordStride == 64` |
 | `raytracing_reflections` | `raytracing_reflections/`（653 + 3） | raygen 里迭代反射、payload 四元组（色/距离/法线/反射率）、Cornell box、递归深度用特化常量 | 地面左右红绿不对称 `37.07` + **A/B**（反射率全置 0）`mean=12.9069 changedFraction=0.3009` |
-| `ray_query` | `ray_query/`（607 + 1 comp） | compute 阶段 `rayQueryEXT` 主查询 + 阴影查询 | A/B 关阴影开关：`meanShadowDepth=55.67 darkerShare=1` |
+| `ray_query` | `ray_query/`（约 600 行 + vert/frag shader） | **fragment 阶段** `rayQueryEXT` 阴影查询，与 `GraphicsPipeline` 光栅化混用；AS 走公共描述符表 | A/B 关阴影开关：`meanAll=1.65035 changedFraction=0.02829 meanShadowDepth=58.33 darkerShare=1` |
 | `compute_raytracing` | `compute_raytracing/`（446 + 1 comp） | **零光追扩展**：解析 SDF 光线步进（CPU 侧镜像同一 SDF 做自检） | A/B 关阴影：`meanShadowDepth=71.99 darkerShare=1` |
 
 `compute_raytracing` 对应 `ray_tracing_compute`（原示例用 RT 做 compute 着色），这里改为 SDF 步进，作为"没有光追硬件时的降级策略"的落地样板；`ray_tracing_compute` 里 compute + RT 的组合能力由 `ray_query` + `compute_raytracing` 两个示例分别覆盖。
 
-所有 7 个示例同参数两次 `--dump` 的 PPM MD5 完全一致（`2647c556…` / `4a242786…` / `86a28267…` / `6d765d62…` / `3c67cbdb…` / `137657be…` / `12bcb8fc…`），说明没有任何"每次运行取随机种子"的隐性差异。
+所有 7 个示例同参数两次 `--dump` 的 PPM MD5 完全一致（`fce2b430…` / `b4aa2a20…` / `45f6b71e…` / `fd1b04e5…` / `35bfff39…` / `f02fbc4f…` / `15a052ac…`，2026-12-12 起；上一轮数值是 `2647c556…` / `4a242786…` / `86a28267…` / `6d765d62…` / `3c67cbdb…` / `137657be…` / `12bcb8fc…`），说明没有任何"每次运行取随机种子"的隐性差异。MD5 变化只来自 27.6 的交换链格式修正：`--dump` 现在逐字节写出 storage image 的 UNORM 值，不再经过 B8G8R8A8_SRGB 的 dump 编码；`--verify` 的数字不受影响。
 
 ### 27.4 SBT 布局算术（纯 CPU，可脱离硬件自检）
 
@@ -3826,11 +3826,27 @@ swapchain img : UNDEFINED → TRANSFER_DST → (copy) → PRESENT_SRC
 
 调用方只需给出 storage image、swapchain image 与 extent，管线屏障与 image memory barrier 都在拓展层里。`recordRaw()` 会把 `submitFrame()` 的 image-available 等待阶段从 `COLOR_ATTACHMENT_OUTPUT` 放宽到 `eAllCommands`——写入发生在光追/传输阶段，不再落在颜色附件输出阶段，这一步是必须的。
 
-### 27.7 `ray_query` 的刻意偏差
+**2026-12-12 修正（Debug + Validation 暴露的三处真实缺陷）**：
 
-参考实现里 `ray_query` 是在 **fragment** 阶段做查询（光栅化 + 每像素射线查询）。本框架示例侧的 `DescriptorLayoutAtlas` 没有 acceleration structure 组件，把 AS 塞进 G-Buffer 管线需要改公共描述符表；为避免污染其余 41 个示例的公共路径，`ray_query` 改为 **compute 阶段**做同样的事：主射线求交 + 阴影射线查询，写入 storage image 后同样走 27.6 的拷贝。
+1. **存储图格式必须与 shader 精确匹配**。shader 的 `layout(rgba8)` 要求 image view 是 `R8G8B8A8_UNORM`，而默认交换链 `B8G8R8A8_SRGB` 既不支持 `STORAGE_IMAGE`（建图即报 `VK_ERROR_FORMAT_NOT_SUPPORTED`），又与 `rgba8` 不匹配（VUID-02275 / storage-format 校验）。现在 6 个走存储图的示例统一 `requirement.swapchainFormat = eR8G8B8A8Unorm`；`StorageImage::Create` 先查 `getFormatProperties`，缺 `STORAGE_IMAGE|TRANSFER_SRC` 时抛可读异常，而不是渲染出未定义值。`ray_query` 改走 render pass 后不再需要存储图。
+2. **交换链图像要能当拷贝目标**。`SwapChain` 的 usage 原先只有 `COLOR_ATTACHMENT|TRANSFER_SRC`，`vkCmdCopyImage` 写入交换链时报 VUID-aspect-06663；现已补 `TRANSFER_DST`。
+3. **生产者阶段不能写死**。`RecordCopyToSwapchain` / `StorageImage::TransitionToGeneral` 原先把源阶段写成 `RAY_TRACING_SHADER`，零光追扩展的 `compute_raytracing` 因此触发 VUID-07949。两个入口新增 `producerStage` 参数（默认光追阶段，compute 示例传 `eComputeShader`）。
 
-能力覆盖没有损失（`rayQueryEXT` 的三个入口 `rayQueryInitializeEXT` / `rayQueryProceedEXT` / `rayQueryGetIntersection*EXT` 全都用到），代价是示例不再展示"光栅化与光追混用"。这条偏差写在这里，避免后来者以为 fragment 阶段不可用。
+同一轮还补齐了 `raytracing_sbtdata` / `raytracing_reflections` 的收尾：两者此前只销毁管线/SBT，未销毁描述符池、布局、存储图、AS 与设备缓冲（Release 关闭验证时不可见）；`reflections` 还缺 `device.waitIdle()`，会在最后一帧仍在途时 `vkDestroyPipeline`（VUID-00765）。
+
+### 27.7 加速结构进入公共描述符层：`ray_query` 回归 fragment 阶段
+
+第一轮迁移时 `ray_query` 是 **compute 阶段**的偏差实现：示例侧的 `DescriptorLayoutAtlas` 没有 acceleration structure 组件，而手写一套 describe 会绕开 `GraphicsPipeline` 的描述符管理。2026-12-12 补齐了两块能力后，示例已恢复参考实现的 **fragment 阶段混合路径**：
+
+| 新增 | 位置 | 作用 |
+| --- | --- | --- |
+| `RayTracingComponent::eTopLevelAS` | `examples/common/DescriptorLayoutConfig.h` | `eAccelerationStructureKHR` 组件（fragment 阶段），与 UBO/SSBO/纹理走同一张组件表 |
+| `RayTracingComponent::eInstanceRecords` | 同上 | 逐实例 `mat4 model + vec4 albedo`（std430 80 B），vertex/fragment 都可读 |
+| `rt::AccelerationStructureView` | `extensions/raytracing/AccelerationStructureView.*` | 实现 `IDeviceResource`，把 TLAS 包成描述符资源；`pNext` 指向成员而非局部变量（`vkUpdateDescriptorSets` 在收集完所有 write 之后才调用） |
+
+`ray_query` 现在由 `GraphicsPipeline` 光栅化地板与两个方块，fragment shader 用同一个 TLAS 逐像素发阴影射线；相机 UBO 走 `EnvironmentComponent::eCameraMatrix`，开关走 push constant。CPU 自检额外断言 raster model 矩阵与 TLAS 实例变换逐元素一致，避免"看起来有阴影但位置错了"。
+
+这带来了可复用的框架能力：任何 graphics/compute 管线都可以把 TLAS 当普通描述符绑定（`GraphicsPipeline` 与 `ComputePipeline` 共用 `constructWriteDescriptorSet` 路径），不再需要为光追单独手写描述符池。代价是 `ray_query` 不再演示"主射线 query 的 committed intersection 属性读取"；该能力由 6 个 RT 管线示例覆盖。
 
 ### 27.8 构建与验证
 
@@ -3843,6 +3859,7 @@ swapchain img : UNDEFINED → TRANSFER_DST → (copy) → PRESENT_SRC
 | 7 个光追示例 | 全部 `rc=0`；`--self-test` 全过；`--verify` 数字见 27.3；PPM MD5 两次运行一致 |
 | 图像复核 | 16 张 PPM 逐张目视（转 PNG）：条纹 / 棋盘 / 色带三块面板、六色网格、Cornell box、两组阴影方向均正确 |
 | 全量冒烟 | 48 / 48 启动无异常：12 个自带 `--frames` 退出的示例 `rc=0`，其余 36 个持续渲染示例由 5 s 超时主动终止（`kill`），**0 条 `Validation Error` / VUID / 异常输出** |
+| **2026-12-12 Debug + Validation 回归** | 全量 Debug 构建 429 步 0 error；7 个光追示例 `--verify --frames 3` 全部 `rc=0`、**0 条 VUID / Validation Error**；两次 `--dump` 的 PPM MD5 逐字节一致（数值见 27.3）；`sbtdata` / `reflections` 的收尾资源全部显式销毁，`compute_raytracing` 的屏障不再引用光追阶段 |
 
 **收尾时发现并修掉的一个真实缺陷**：`raytracing_sbtdata --frames 1` 会以 `0xC0000409`（STATUS_STACK_BUFFER_OVERRUN，实为 `std::terminate`）静默崩溃，无任何输出。逐层加临时探针定位后结论是：
 
@@ -3850,7 +3867,9 @@ swapchain img : UNDEFINED → TRANSFER_DST → (copy) → PRESENT_SRC
 2. 驱动把后果延后到下一次同步，`vkDeviceWaitIdle` 返回 `VK_ERROR_DEVICE_LOST(-4)`；
 3. `LoopSequence::~LoopSequence()` 里用的是 vulkan-hpp 的 `waitIdle()`，它把失败转成 `vk::SystemError`；异常逃出析构函数 → `std::terminate` → 平台码 `0xC0000409`。
 
-两处修法：示例在销毁光追管线/SBT 前显式 `device.waitIdle()`（`raytracing_basic` / `shadows` / `callable` / `reflections` 本来就有，`sbtdata` / `ray_query` / `compute_raytracing` 补齐）；`~LoopSequence()` 改用 C 入口 `vkDeviceWaitIdle`，失败只打一行 `[teardown]` 而不抛出——**析构函数不应成为崩溃源**。修复后 `--frames 1` 退出码 `0`、无告警，七个示例的 PPM MD5 与修复前完全一致（说明修复只影响收尾，不影响渲染结果）。
+两处修法：示例在销毁光追管线/SBT 前显式 `device.waitIdle()`（`raytracing_basic` / `shadows` / `callable` 本来就有；`sbtdata` / `ray_query` / `compute_raytracing` 补齐；`reflections` 只在 verify 分支里有，收尾缺失，2026-12-12 补上）；`~LoopSequence()` 改用 C 入口 `vkDeviceWaitIdle`，失败只打一行 `[teardown]` 而不抛出——**析构函数不应成为崩溃源**。修复后 `--frames 1` 退出码 `0`、无告警，七个示例的 PPM MD5 与修复前完全一致（说明修复只影响收尾，不影响渲染结果）。
+
+**2026-12-12 Debug 回归**：把上面那轮"Release 关了验证所以看不到"的部分补验了一遍，结果见 27.6 的三处修正与 27.7 的描述符能力。除此之外还修掉两处收尾缺陷：`sbtdata` 只销毁管线/SBT，描述符池、布局、存储图、AS、设备缓冲全部泄漏；`reflections` 缺 `waitIdle()` 就 `vkDestroyPipeline`（VUID-00765）。补齐后 7 个示例的 `--verify --frames 3` 在 Debug 配置下 VUID 归零。
 
 > Release 构建里 `VK_LAYER_KHRONOS_validation` 按 `NDEBUG` 关闭（`enableValidationLayers`），所以上表的"0 Validation Error"来自各示例运行日志的文本扫描而非图层输出；要拿到 VUID 级证据需另建 Debug 配置。
 
@@ -4540,6 +4559,8 @@ grep -rn "data/\(models\|textures\|fonts\|levels\|heightmaps\)" --exclude-dir={b
 | 阴影 dump 格式 | `csm --dump` 要求 `D32Sfloat`；其它深度格式可正常渲染，但回读路径按 32-bit float 解码，程序会直接报错而不是输出错误图像（见 20.4） |
 | 阴影稳定性 | 光空间 AABB 未做 texel snapping，相机连续移动时级联边界会轻微游走；当前示例以固定机位的可复现 dump 为目标（见 20.7） |
 | 阴影滤波 | 3×3 手写 PCF + 白色 clamp-to-border，未用 `sampler2DArrayShadow` 硬件比较或更大半径；bias 按参考实现的世界尺度公式，未做 normal-offset / receiver-plane bias（见 20.3） |
+| 光追交换链格式 | 6 个走 storage image 的光追示例请求 `R8G8B8A8_UNORM`：shader 的 `layout(rgba8)` 要求存储图 view 精确匹配，且该格式必须具备 `STORAGE_IMAGE`。表面不提供该格式时 `StorageImage::Create` 抛异常；`ray_query` 走 render pass，不受此限（见 27.6） |
+| 光追描述符资源 | `rt::AccelerationStructureView` 是只读快照：TLAS 重建后需 `setHandle()` + `GraphicsPipeline::RefreshDescriptors()`（设备 idle），没有自动双缓冲；`ray_query` 的实例记录也是静态上传，未做逐帧 TLAS 更新（见 27.7） |
 
 ### 32.3 已完成与历史记录
 
@@ -4550,8 +4571,9 @@ grep -rn "data/\(models\|textures\|fonts\|levels\|heightmaps\)" --exclude-dir={b
 | 历史实现 | `MyRenderPass`/`GBufferRenderPass`/`OffscreenRenderPass`/`PostProcessRenderPass` 已由 `BasicRenderPass + IAttachmentDetail` 取代，旧源码已删除（可从 git `Initial commit` 追溯） |
 | 间接 dispatch | ✅ 已实现（`IndirectDispatch{buffer, offset}` → `vkCmdDispatchIndirect`）；尚无示例使用，GPU 决定工作量的场景需自行保证 `VkDispatchIndirectCommand` 的可见性（写它的 pass 之后要有屏障） |
 | 代码卫生清理 | 已删除 `src/legacy/`（37 个历史文件）、engine 侧 `GLFWwindow.cpp`/`GLFWwindowUtils.h`（`window_utils` 从未被调用）、根目录旧 shader 副本（`shader/{lighting,mrt,deferred}.*`）；示例遗留的 `triangle`/`texture_triangle`/`mirror` shader 本就不存在。全部可从 git `Initial commit` 追溯 |
-| Vulkan-Samples 覆盖 | `D:/Vulkan-samples/examples` 共 82 个示例，本仓库直接迁移 16 个、间接覆盖 28 个、本轮新增 3 个，仍有 35 个未迁移（多为 ray tracing / 设备扩展 / headless），逐项原因见 25.1 |
+| Vulkan-Samples 覆盖 | `D:/Vulkan-samples/examples` 共 82 个示例，直接迁移 22 个、间接覆盖 29 个、新增 3 个，仍有 28 个未迁移（多为设备扩展 / headless）；光线追踪 7 项已在第 27 章迁移，逐项原因见 25.1 |
 | Validation 状态 | VUID 与 `WRITE_AFTER_WRITE`/`READ_AFTER_WRITE` hazard 全部为 0；offscreen/GBuffer 每帧独立附件组，`eSwapChain` 依赖已覆盖 depth 写入，见 4.14；48 个示例的回归扫描见 22.6 / 23.7 / 24.8 / 25.5 / 16.6 / 27.8 |
+| 加速结构描述符 | ✅ 已实现（2026-12-12）：`RayTracingComponent` 组件表 + `rt::AccelerationStructureView`（`IDeviceResource`），`GraphicsPipeline` / `ComputePipeline` 均可直接绑定 TLAS；`ray_query` 已回到 fragment 阶段，见 27.7 |
 | 交换链图像回读 | ✅ 已实现（见 12.2 / 13）：swapchain 申请了 `eTransferSrc`，`LoopSequence::getImageIndex()` 定位当前帧，`--dump` 可抓合成后的交换链帧；S8 平面回读见 13.4 |
 
 ## 附录 A：重构改动点全表
@@ -4695,3 +4717,4 @@ grep -rn "data/\(models\|textures\|fonts\|levels\|heightmaps\)" --exclude-dir={b
 | 重构 | `extensions/ui/FontAtlas.h/.cpp` + `CMakeLists.txt` + `extensions/CMakeLists.txt` + `examples/CMakeLists.txt` | **交互/IO 抽象阶段 4c（2026-12-12）**：现象/目标：`FontAtlas` 仍在 `examples/common/`，FreeType 链接挂在 `example_common`，与“三方依赖隔离在 extensions”红线不一致；缺失 FreeType 时 `breakout` 仍会构建但在运行期抛异常。根因：历史准入判据把链接期强依赖挡在拓展层之外，且 skip 条件只覆盖 `text_rendering`。修复：`FontAtlas.h/.cpp` 以 `git mv` 迁入 `extensions/ui/`，由 `frameworkExtensions` 的 `ui/*.cpp` GLOB 编译；FreeType include/宏改为 `frameworkExtensions` PRIVATE、链接 PUBLIC；`example_common` 转为 INTERFACE 仅转发 `globalConfig` + `frameworkExtensions`；`examples/CMakeLists.txt` 的 skip 条件扩展为 `text_rendering` + `breakout`；CMake 注释与 DESIGN 26.1/26.2/26.4/26.6/26.7/29.1 同步更新。验证：Debug/Release 全量构建 0 error；text_rendering 2 张 PPM、breakout 2 张 PPM 与阶段 0 基线逐字节一致；`breakout --self-test` 23 项全过；0 VUID / 0 Validation Error；`src/` 零改动。无新增脚本或资源 |
 | 重构 | `extensions/interaction/{Camera.h,Camera.cpp,CameraController.h,CameraController.cpp,InteractionSystem.h/.cpp}` + `extensions/CMakeLists.txt` + `examples/common/RenderCommon.h` + 25 个示例 `test*.cpp` | **Camera 封装与内聚优化（2026-12-12）**：现象/目标：`Camera` 的 Position/Front/Yaw/Pitch/Zoom/MovementSpeed 等字段全部公开，示例可绕过 pitch/FOV 约束直接改状态；`ProcessKeyboard/ProcessMouseMovement/ProcessMouseScroll` 与数据模型耦合，`MouseSensitivity` 等输入参数也留在 Camera 内。根因：阶段 2 只把相机驱动从 GLFWwindow 迁到控制器，保留了 LearnOpenGL 的公开字段形状。修复：字段私有化，新增只读访问器、`Config` 构造参数与受约束 setter（pitch ±89、FOV 1..45、速度非负、worldUp 归一化/退化回退），`setYawPitchDegrees/rotateBy/moveLocal/setFovDegrees` 统一维护 Front/Right/Up 与状态不变量；删除 `CameraMovement` 与 `Process*`，输入解释（鼠标灵敏度、滚轮步长）下沉到 `FirstPersonCameraController::Settings`，`InteractionSystem` 构造透传 Settings；实现移入新增 `Camera.cpp`；保留原 4 参数构造函数，25 个示例与 `RenderCommon` 的字段/`GetViewMatrix` 调用机械迁移到 `position()/front()/fovDegrees()/viewMatrix()/setMovementSpeed()/setFovDegrees()`；DESIGN 4.8 / 10 / 29.1 与目录树同步更新。验证：Debug 全量构建 0 error；临时 CPU 自测覆盖初始基向量、pitch/FOV/速度约束、W/D 位移、鼠标灵敏度与 Y 轴符号、UI 模式跳过视角/滚轮、滚轮 FOV、pitch 上限，全部通过；oit `--dump` hash=`0x53a818c42425e3a3` 与既有基线一致；pipeline_statistics `--frames 5 --stats --dump` IA/VS/clipping/FS=`847746/531864/282582/129021` 与基线一致；gbuffer/heightmap_terrain/multi-lighting/csm/text_rendering `--dump`、simplest 6 s 冒烟、breakout `--self-test` 全部返回预期；0 VUID / 0 Validation Error/Warning；`src/` 零改动。无新增脚本或资源 |
 | 示例 | `examples/terraintessellation/{test11.cpp,CMakeLists.txt,shader/terrain.*,shader/skysphere.*,shader/*.hpp}` + `assets/textures/{terrain_heightmap_r16.ktx,terrain_texturearray_rgba.ktx,skysphere_rgba.ktx,terraintessellation_source_attribution.txt}` + `DESIGN.md` | **terraintessellation 完整迁移（2026-12-12）**：现象/目标：首批 test11 是程序化高度场简化版，缺参考的 KTX 高度图位移、6 层纹理数组、天空球、视锥剔除、pipeline statistics 与 UI；直接运行简化版（实体/线框）未复现 VUID/Validation Error。根因：首批为规避 KTX/纹理数组依赖做了降级。修复：按参考重写 4 个地形着色器并新增 skyvert/skyfrag；64×64 控制点 / 3969 patch / 15876 索引；TCS 屏幕空间细分 + 6 平面剔除；6 层纹理数组 + 天空球；QueryPool/UIOverlay；相机按 pipeline_statistics 的等价关系换算；交换链改 B8G8R8A8_UNORM；新增 `--no-tessellation/--no-ui/--dump/--dump-after/--frames/--stats`。验证：默认 VS=9042/TE=104666 与参考实机一致，PPM 与官方截图 meanAbsDiff=1.72/255；wireframe/无细分 PPM 正常；四路径 0 VUID / 0 Validation Error/Warning；`src/`、`extensions/` 零改动；会话中 VS 更新至 18.13 暂用 Ninja/cl 构建。新增资源如上 |
+| 重构 | `extensions/raytracing/{AccelerationStructureView.h,AccelerationStructureView.cpp,RayTracingCommon.h,RayTracingCommon.cpp}` + `examples/common/DescriptorLayoutConfig.h` + `src/SwapChain.cpp` + `examples/ray_query/{test47.cpp,CMakeLists.txt,shader/scene.vert,shader/scene.frag}` + `examples/{raytracing_basic/test42.cpp,raytracing_shadows/test43.cpp,raytracing_callable/test44.cpp,raytracing_sbtdata/test45.cpp,raytracing_reflections/test46.cpp,compute_raytracing/test48.cpp}` + `DESIGN.md` | **raytracing 家族整理与加速结构描述符能力（2026-12-12）**：现象/目标：① `ray_query` 因公共描述符层没有 acceleration-structure 组件，只能在 compute 阶段做 query（27.7 的刻意偏差）；② Debug + Validation 下 6 个 RT 示例报 `B8G8R8A8_SRGB` 不支持 storage image / 与 `layout(rgba8)` 不匹配、交换链图像缺 `TRANSFER_DST`、`RecordCopyToSwapchain` 在零光追设备上引用 RT stage（VUID-07949）；③ `sbtdata` 收尾只销毁管线/SBT，描述符池/布局/存储图/AS/缓冲全泄漏，`reflections` 未 `waitIdle` 就销毁在途管线（VUID-00765）。根因：描述符层没有 AS 资源类型；`StorageImage` 直接复用 sRGB 交换链格式；`SwapChain` usage 缺拷贝目标；屏障生产者阶段写死；两个示例收尾不完整。修复：新增 `rt::AccelerationStructureView`（`IDeviceResource`，`pNext` 生命周期由成员保证）与 `RayTracingComponent{eTopLevelAS,eInstanceRecords}` 组件表，`ray_query` 改为 `GraphicsPipeline` 光栅化 + fragment 阴影 query；RT 示例统一请求 `eR8G8B8A8Unorm` 交换链，`StorageImage::Create` 预检 `STORAGE_IMAGE|TRANSFER_SRC`；交换链 usage 补 `eTransferDst`；两个拷贝入口新增 `producerStage`（compute 示例传 `eComputeShader`）；补齐两个示例的完整 teardown。验证：Debug 全量 429 步 0 error；7 个 RT 示例 `--verify --frames 3` 全部 `rc=0` 且 0 VUID/Validation Error，`--verify` 数值与旧记录一致（如 basic hit ratio 0.46225、reflections asymmetry 37.0697）；两次 `--dump` PPM MD5 一致（新 MD5 与变化原因见 27.3 / 27.6）。 |

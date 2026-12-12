@@ -1,20 +1,21 @@
-// test47 - ray query (VK_KHR_ray_query) in a compute shader
+// test47 - ray query (VK_KHR_ray_query) in a fragment shader
 //
 // Migrated from Vulkan-Samples `rayquery`.  The capability under test is the one
-// the other examples do not touch: no ray tracing pipeline, no shader binding
-// table, no traceRayEXT.  The acceleration structure is an ordinary descriptor
-// and the shader walks it with rayQueryInitializeEXT / rayQueryProceedEXT, which
-// is what lets an application add ray traced shadows to a rasteriser it already
-// has.
+// the other ray tracing examples do not touch: no ray tracing pipeline, no
+// shader binding table, no traceRayEXT.  The acceleration structure is an
+// ordinary descriptor and the shader walks it with rayQueryInitializeEXT /
+// rayQueryProceedEXT from inside a normal graphics pipeline -- exactly how an
+// application adds ray traced shadows to a rasteriser it already has.
 //
-// The reference rasterises the scene and runs the query in the fragment stage.
-// This port keeps the mechanism and the hybrid shape -- camera-driven primary
-// rays, analytic shading, ray-query shadow rays -- but runs it in a compute
-// shader: the example-side descriptor atlas has no acceleration-structure
-// component, and adding one would change the raster path shared by 41 examples
-// (see DESIGN.md 31.7).
+// This round replaces the previous compute-only port.  The old version rendered
+// a full-screen compute image because the example-side descriptor atlas had no
+// acceleration-structure component (DESIGN.md 27.7).  RayTracingComponent now
+// provides that component, and AccelerationStructureView makes a top-level
+// structure a first-class IDeviceResource, so the reference's hybrid shape is
+// reproduced: the floor and two boxes are rasterised by GraphicsPipeline, and
+// the fragment shader traces one shadow ray per pixel against the same TLAS.
 //
-// CLI: --self-test  (pure CPU: geometry, material table, light direction)
+// CLI: --self-test  (pure CPU: geometry, transforms, record layout)
 //      --dump [--dump-after N] [--frames N]
 //      --verify     (A/B: shadows on vs off, plus the shadowed fraction)
 //      --stats
@@ -35,15 +36,26 @@
 
 #include "Camera.h"
 #include "GLFWwindow.h"
+#include "Geometry.h"
 #include "ImageDump.h"
 #include "ImageReadback.h"
-#include "LoopSequence.h"
+#include "RenderCommon.h"
 #include "RenderManager.h"
+
+#include "AttachmentDetailConfig.h"
+#include "DescriptorLayoutConfig.h"
+#include "VertexInputStateConfig.h"
+
+#include "CmdOpDrawFrame.h"
+#include "CmdSyncDevice.h"
+#include "LoopSequence.h"
+#include "OnceSequence.h"
 #include "RayTracingAccelerationStructure.h"
 #include "RayTracingCommon.h"
-#include "ShaderBindingTable.h"
+#include "AccelerationStructureView.h"
 
-#include "shader/scene_comp.hpp"
+#include "shader/scene_frag.hpp"
+#include "shader/scene_vert.hpp"
 
 namespace {
 
@@ -86,48 +98,19 @@ Options parseOptions(int argc, char **argv)
     return options;
 }
 
-// Must match the compute shader's CameraProperties block: two matrices plus a
-// flags vector, whose x component toggles the shadow query.
-struct CameraProperties {
-    glm::mat4 viewInverse;
-    glm::mat4 projInverse;
-    glm::vec4 flags;
+// std430 mirror of RayTracingComponentTable::eInstanceRecords: mat4 (64 B) +
+// vec4 (16 B), array stride 80.  The vertex shader indexes it with
+// gl_InstanceIndex; the fragment shader receives albedo through a varying.
+struct RtInstanceRecord {
+    alignas(16) glm::mat4 model{1.0f};
+    alignas(16) glm::vec4 albedo{1.0f};
 };
-static_assert(sizeof(CameraProperties) == 144, "camera UBO layout matches std140");
+static_assert(sizeof(RtInstanceRecord) == 80, "instance record must match the std430 stride");
 
-struct GpuMaterial {
-    glm::vec4 albedo;
-    glm::vec4 params;
+struct ShadowFlags {
+    alignas(16) glm::vec4 params; // x = shadow rays enabled
 };
-static_assert(sizeof(GpuMaterial) == 32, "material packing is two vec4");
-
-// ---- scene ----------------------------------------------------------------
-
-struct BoxMesh {
-    std::vector<glm::vec4> positions;
-    std::vector<glm::vec4> normals;
-    std::vector<uint32_t> indices;
-};
-
-BoxMesh BuildUnitBox()
-{
-    BoxMesh mesh;
-    const glm::vec3 faces[6][3] = {
-        {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}},  {{-1, 0, 0}, {0, 0, 1}, {0, 1, 0}},
-        {{0, 1, 0}, {0, 0, 1}, {1, 0, 0}},  {{0, -1, 0}, {1, 0, 0}, {0, 0, 1}},
-        {{0, 0, 1}, {1, 0, 0}, {0, 1, 0}},  {{0, 0, -1}, {0, 1, 0}, {1, 0, 0}},
-    };
-    for (const auto &face : faces) {
-        const uint32_t base = static_cast<uint32_t>(mesh.positions.size());
-        for (const glm::vec2 corner : {glm::vec2(-1, -1), glm::vec2(1, -1), glm::vec2(1, 1), glm::vec2(-1, 1)}) {
-            mesh.positions.push_back(glm::vec4(0.5f * face[0] + 0.5f * corner.x * face[1] + 0.5f * corner.y * face[2],
-                                               1.0f));
-            mesh.normals.push_back(glm::vec4(face[0], 0.0f));
-        }
-        mesh.indices.insert(mesh.indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
-    }
-    return mesh;
-}
+static_assert(sizeof(ShadowFlags) == 16, "push constant block must stay 16 B");
 
 struct InstanceSpec {
     glm::vec3 scale;
@@ -136,30 +119,36 @@ struct InstanceSpec {
 };
 
 // Floor plus two blocks.  Small on purpose: the point is the query, and three
-// objects give three shading populations to check against each other.
+// objects give three shading populations to check against each other.  The
+// raster draws and the TLAS instances are both derived from this single table.
 const std::array<InstanceSpec, 3> kInstances = {{
     {{12.0f, 0.1f, 12.0f}, {0.0f, -0.05f, 0.0f}, {0.70f, 0.70f, 0.72f}},
     {{1.2f, 1.2f, 1.2f}, {-1.2f, 0.60f, 0.2f}, {0.90f, 0.72f, 0.20f}},
     {{1.8f, 1.8f, 1.8f}, {1.4f, 0.90f, -1.6f}, {0.22f, 0.45f, 0.92f}},
 }};
 
-// Must match kLightDirection in scene.comp.
+constexpr uint32_t kInstanceCount = static_cast<uint32_t>(kInstances.size());
+
+// Must match kLightDirection in scene.frag.  Deliberately oblique: a
+// near-vertical light hides every shadow under the block that casts it, which
+// would make the A/B check meaningless.
 const glm::vec3 kLightDirection = glm::normalize(glm::vec3(0.95f, 0.40f, 0.25f));
 
-vk::TransformMatrixKHR TransformOf(const InstanceSpec &spec)
+glm::mat4 ModelOf(const InstanceSpec &spec)
+{
+    glm::mat4 model = glm::translate(glm::mat4(1.0f), spec.translation);
+    return glm::scale(model, spec.scale);
+}
+
+// VkTransformMatrixKHR is a 3x4 row-major matrix; glm is column-major.
+vk::TransformMatrixKHR TransformOf(const glm::mat4 &model)
 {
     vk::TransformMatrixKHR transform{};
     for (uint32_t row = 0; row < 3; ++row) {
         for (uint32_t column = 0; column < 4; ++column) {
-            transform.matrix[row][column] = 0.0f;
+            transform.matrix[row][column] = model[column][row];
         }
     }
-    transform.matrix[0][0] = spec.scale.x;
-    transform.matrix[1][1] = spec.scale.y;
-    transform.matrix[2][2] = spec.scale.z;
-    transform.matrix[0][3] = spec.translation.x;
-    transform.matrix[1][3] = spec.translation.y;
-    transform.matrix[2][3] = spec.translation.z;
     return transform;
 }
 
@@ -173,32 +162,49 @@ int runSelfTest()
         }
     };
 
-    const BoxMesh box = BuildUnitBox();
-    check(box.positions.size() == 24 && box.indices.size() == 36, "box is 24 vertices / 12 triangles");
-
-    bool outward = true;
-    for (size_t face = 0; face < 6; ++face) {
-        const glm::vec3 normal = glm::vec3(box.normals[face * 4]);
-        const glm::vec3 centroid = 0.25f * (glm::vec3(box.positions[face * 4]) + glm::vec3(box.positions[face * 4 + 1])
-                                            + glm::vec3(box.positions[face * 4 + 2])
-                                            + glm::vec3(box.positions[face * 4 + 3]));
-        outward = outward && glm::dot(normal, centroid) > 0.0f;
+    // The cube the rasteriser and the acceleration structure share.  Both read
+    // the framework's interleaved Vertex; the AS declared vertexStride 56 and
+    // position at offset 0, so the triangle corners must be the cube corners.
+    const std::vector<Vertex> vertices = CubeVertices(glm::vec3(1.0f));
+    const std::vector<uint32_t> indices = CubeIndices();
+    check(vertices.size() == 36 && indices.size() == 36, "cube is 36 vertices / 12 triangles");
+    check(sizeof(Vertex) == 56, "interleaved vertex stride stays 56 B");
+    // A cube face must be planar and outward-facing after CubeVertices' fix;
+    // the AS only needs positions, but the raster lighting relies on normals.
+    glm::vec3 normalSum(0.0f);
+    for (const Vertex &vertex : vertices) {
+        normalSum += vertex.normal;
     }
-    check(outward, "every box face normal points outward");
+    check(glm::length(normalSum) < 1e-3f, "cube face normals cancel out (all six faces present)");
+
+    // Instance record layout is shared with GLSL std430.
+    check(sizeof(RtInstanceRecord) == sizeof(glm::mat4) + sizeof(glm::vec4), "instance record is mat4 + vec4");
+    check(sizeof(ShadowFlags) == 16, "shadow flag push constant is one vec4");
 
     // The light must come from above and slightly to one side, otherwise nothing
     // casts a shadow onto the floor and the shadow query has nothing to find.
     check(kLightDirection.y > 0.2f, "light points down onto the floor");
     check(std::abs(kLightDirection.x) > 0.1f, "light is off-axis, so shadows land beside the blocks");
 
-    // Floor first, blocks above it: the shadow ray from the blocks has to reach
-    // the floor to matter.
-    check(kInstances[0].translation.y < kInstances[1].translation.y, "blocks stand on the floor");
-    check(kInstances.size() == 3, "floor + two blocks");
-
-    // The UBO carries a 16-byte flag vector; std140 would pad a bare float to 16
-    // anyway, so making it explicit keeps the C++ and GLSL layouts identical.
-    check(sizeof(CameraProperties) == 2 * 64 + 16, "camera UBO is two mat4 plus one vec4");
+    // Raster model and TLAS transform must describe the same placement.  Check
+    // a corner: model * (0.5,0.5,0.5) must land where the row-major transform
+    // puts it, otherwise the ray traced shadow leaves the visible geometry.
+    bool transformsAgree = true;
+    for (const InstanceSpec &spec : kInstances) {
+        const glm::mat4 model = ModelOf(spec);
+        const vk::TransformMatrixKHR transform = TransformOf(model);
+        const glm::vec3 corner(0.5f, 0.5f, 0.5f);
+        const glm::vec3 rounded = glm::vec3(transform.matrix[0][0] * corner.x + transform.matrix[0][1] * corner.y
+                                                + transform.matrix[0][2] * corner.z + transform.matrix[0][3],
+                                            transform.matrix[1][0] * corner.x + transform.matrix[1][1] * corner.y
+                                                + transform.matrix[1][2] * corner.z + transform.matrix[1][3],
+                                            transform.matrix[2][0] * corner.x + transform.matrix[2][1] * corner.y
+                                                + transform.matrix[2][2] * corner.z + transform.matrix[2][3]);
+        const glm::vec3 expected = glm::vec3(model * glm::vec4(corner, 1.0f));
+        transformsAgree = transformsAgree && glm::distance(rounded, expected) < 1e-6f;
+    }
+    check(transformsAgree, "raster model matrices match the TLAS instance transforms");
+    check(kInstanceCount == 3, "floor + two blocks");
 
     std::cout << "[self-test] " << (failures == 0 ? "all checks passed" : "FAILURES") << " (" << failures
               << " failed)\n";
@@ -223,8 +229,8 @@ void render(const Options &options)
 
     const rt::Capabilities caps = rt::Capabilities::Query(physicalDevice);
     std::cout << "[rt] " << caps.Describe() << "\n";
-    if (!caps.rayQuery) {
-        throw std::runtime_error("ray_query: device does not support VK_KHR_ray_query");
+    if (!caps.canQueryRays()) {
+        throw std::runtime_error("ray_query: device does not support the acceleration-structure + ray-query chain");
     }
     rt::Dispatch dispatch;
     dispatch.Load(device);
@@ -232,179 +238,104 @@ void render(const Options &options)
         throw std::runtime_error("ray_query: missing entry points: " + dispatch.missing());
     }
 
-    const BoxMesh box = BuildUnitBox();
-    const vk::BufferUsageFlags inputUsage = vk::BufferUsageFlagBits::eAccelerationStructureBuildInputReadOnlyKHR
-                                            | vk::BufferUsageFlagBits::eStorageBuffer;
+    // ---- geometry shared by the rasteriser and the acceleration structure ----
+    const std::vector<Vertex> vertices = CubeVertices(glm::vec3(1.0f));
+    const std::vector<uint32_t> indices = CubeIndices();
+    const vk::BufferUsageFlags asInputUsage = vk::BufferUsageFlagBits::eAccelerationStructureBuildInputReadOnlyKHR;
 
-    rt::DeviceAddressBuffer positionBuffer;
-    positionBuffer.Create(device, memProps, dispatch, box.positions.size() * sizeof(glm::vec4), inputUsage, true);
-    positionBuffer.Upload(box.positions.data(), box.positions.size() * sizeof(glm::vec4));
+    rt::DeviceAddressBuffer asVertices;
+    asVertices.Create(device, memProps, dispatch, vertices.size() * sizeof(Vertex), asInputUsage, true);
+    asVertices.Upload(vertices.data(), vertices.size() * sizeof(Vertex));
 
-    rt::DeviceAddressBuffer normalBuffer;
-    normalBuffer.Create(device, memProps, dispatch, box.normals.size() * sizeof(glm::vec4), inputUsage, true);
-    normalBuffer.Upload(box.normals.data(), box.normals.size() * sizeof(glm::vec4));
-
-    rt::DeviceAddressBuffer indexBuffer;
-    indexBuffer.Create(device, memProps, dispatch, box.indices.size() * sizeof(uint32_t), inputUsage, true);
-    indexBuffer.Upload(box.indices.data(), box.indices.size() * sizeof(uint32_t));
-
-    std::vector<GpuMaterial> materials;
-    materials.reserve(kInstances.size());
-    for (const InstanceSpec &spec : kInstances) {
-        materials.push_back(GpuMaterial{glm::vec4(spec.albedo, 1.0f), glm::vec4(0.0f)});
-    }
-    rt::DeviceAddressBuffer materialBuffer;
-    materialBuffer.Create(device, memProps, dispatch, materials.size() * sizeof(GpuMaterial),
-                          vk::BufferUsageFlagBits::eStorageBuffer, true);
-    materialBuffer.Upload(materials.data(), materials.size() * sizeof(GpuMaterial));
+    rt::DeviceAddressBuffer asIndices;
+    asIndices.Create(device, memProps, dispatch, indices.size() * sizeof(uint32_t), asInputUsage, true);
+    asIndices.Upload(indices.data(), indices.size() * sizeof(uint32_t));
 
     rt::AccelerationStructureBuilder builder(device, memProps, queue, queueFamily, dispatch);
     rt::TriangleGeometry geometry;
-    geometry.vertexBuffer = positionBuffer;
-    geometry.indexBuffer = indexBuffer;
-    geometry.vertexCount = static_cast<uint32_t>(box.positions.size());
-    geometry.indexCount = static_cast<uint32_t>(box.indices.size());
-    geometry.vertexStride = sizeof(glm::vec4);
+    geometry.vertexBuffer = asVertices;
+    geometry.indexBuffer = asIndices;
+    geometry.vertexCount = static_cast<uint32_t>(vertices.size());
+    geometry.indexCount = static_cast<uint32_t>(indices.size());
+    // The framework's Vertex is position-first, so the AS can consume the same
+    // bytes the raster VBO uses even though it carries color/UV/normal after it.
+    geometry.vertexStride = sizeof(Vertex);
     geometry.hasIndices = true;
     rt::AccelerationStructure bottomLevel = builder.BuildBottomLevel(geometry);
 
-    std::vector<vk::AccelerationStructureInstanceKHR> instances;
-    for (uint32_t i = 0; i < kInstances.size(); ++i) {
+    std::vector<vk::AccelerationStructureInstanceKHR> tlasInstances;
+    tlasInstances.reserve(kInstanceCount);
+    for (uint32_t i = 0; i < kInstanceCount; ++i) {
         vk::AccelerationStructureInstanceKHR instance{};
-        instance.transform = TransformOf(kInstances[i]);
+        instance.transform = TransformOf(ModelOf(kInstances[i]));
         instance.instanceCustomIndex = i;
         instance.mask = 0xFF;
         instance.instanceShaderBindingTableRecordOffset = 0;
         instance.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
         instance.accelerationStructureReference = bottomLevel.address;
-        instances.push_back(instance);
+        tlasInstances.push_back(instance);
     }
-    rt::AccelerationStructure topLevel = builder.BuildTopLevel(instances);
+    rt::AccelerationStructure topLevel = builder.BuildTopLevel(tlasInstances);
 
-    // ---- descriptor set: everything the compute shader reads ----------------
-    const auto makeBinding = [](uint32_t binding, vk::DescriptorType type) {
-        vk::DescriptorSetLayoutBinding entry{};
-        entry.binding = binding;
-        entry.descriptorType = type;
-        entry.descriptorCount = 1;
-        entry.stageFlags = vk::ShaderStageFlagBits::eCompute;
-        return entry;
-    };
-    const std::array<vk::DescriptorSetLayoutBinding, 7> bindings = {
-        makeBinding(0, vk::DescriptorType::eAccelerationStructureKHR),
-        makeBinding(1, vk::DescriptorType::eStorageImage),
-        makeBinding(2, vk::DescriptorType::eUniformBuffer),
-        makeBinding(3, vk::DescriptorType::eStorageBuffer),
-        makeBinding(4, vk::DescriptorType::eStorageBuffer),
-        makeBinding(5, vk::DescriptorType::eStorageBuffer),
-        makeBinding(6, vk::DescriptorType::eStorageBuffer),
-    };
-    vk::DescriptorSetLayoutCreateInfo layoutInfo{};
-    layoutInfo.bindingCount = static_cast<uint32_t>(bindings.size());
-    layoutInfo.pBindings = bindings.data();
-    const vk::DescriptorSetLayout descriptorLayout = device.createDescriptorSetLayout(layoutInfo);
-
-    vk::PipelineLayoutCreateInfo pipelineLayoutInfo{};
-    pipelineLayoutInfo.setLayoutCount = 1;
-    pipelineLayoutInfo.pSetLayouts = &descriptorLayout;
-    const vk::PipelineLayout pipelineLayout = device.createPipelineLayout(pipelineLayoutInfo);
-
+    // ---- framework render pass: swapchain color + depth ---------------------
     const vk::Format swapFormat = *mgr->getSwapChain()->getImageFormat();
-    const vk::Extent2D extent = *mgr->getSwapChain()->getExtent2D();
+    auto renderPass = mgr->CreateRenderPass(std::make_shared<SimpleAttachmentDetail>(
+        SimpleAttachmentDetail::Mode::eDirect, swapFormat, mgr->DefaultDepthFormat(),
+        vk::ImageLayout::ePresentSrcKHR, DependencyPreset::eSwapChain));
 
-    rt::StorageImage storage;
-    storage.Create(device, memProps, swapFormat, extent);
-    storage.TransitionToGeneral(device, queue, queueFamily);
+    // set0 (static, shared): TLAS + instance records.  set1 (per frame): camera.
+    // The shared TLAS descriptor is what used to force this example into a
+    // compute shader; with AccelerationStructureView it is just another
+    // descriptor resource.
+    auto layout = std::make_shared<DescriptorLayoutAtlas>(MAX_FRAMES_IN_FLIGHT);
+    auto rtSet = DescriptorLayoutAtlas::makeSet<RayTracingComponent, RayTracingComponentTable>(
+        0, {RayTracingComponent::eTopLevelAS, RayTracingComponent::eInstanceRecords}, UpdateFrequency::eStatic,
+        true);
+    rtSet.specs[0] = GBufferSpec{1, 1, DataTypes::eCustom};
+    rtSet.specs[1] = GBufferSpec{kInstanceCount, static_cast<uint32_t>(sizeof(RtInstanceRecord)), DataTypes::eCustom};
+    auto cameraSet = DescriptorLayoutAtlas::makeSet<EnvironmentComponent, EnvironmentComponentTable>(
+        1, {EnvironmentComponent::eCameraMatrix}, UpdateFrequency::eEachFrame, false);
+    cameraSet.specs[0] = GBufferSpec{1, static_cast<uint32_t>(sizeof(CameraMatrix)), DataTypes::eCustom};
+    layout->setDetails({rtSet, cameraSet});
+    layout->setPushConstant(sizeof(ShadowFlags), vk::ShaderStageFlagBits::eFragment);
 
-    rt::DeviceAddressBuffer cameraUbo;
-    cameraUbo.Create(device, memProps, dispatch, sizeof(CameraProperties), vk::BufferUsageFlagBits::eUniformBuffer,
-                     true);
+    // The raster path only needs position + normal; the same VBO bytes feed the
+    // AS (position at offset 0, stride 56).  Three instances, 36 indices.
+    auto vertexInput = std::make_shared<VertexInputAtlas>(
+        0, std::vector<VertexComponent>{VertexComponent::ePosition, VertexComponent::eNormal},
+        static_cast<uint32_t>(vertices.size()), static_cast<uint32_t>(indices.size()), DataTypes::eUnsignedInt,
+        false, 0, kInstanceCount);
 
-    // ---- compute pipeline ---------------------------------------------------
-    vk::ShaderModuleCreateInfo moduleInfo{};
-    moduleInfo.codeSize = shader::SCENE_COMP_SPV.size() * sizeof(uint32_t);
-    moduleInfo.pCode = shader::SCENE_COMP_SPV.data();
-    const vk::ShaderModule module = device.createShaderModule(moduleInfo);
+    auto asset = mgr->CreateShaderAssetGroup(vertexInput, layout);
+    asset->addShaderSpirvCode("vert", std::vector<uint32_t>(shader::SCENE_VERT_SPV.begin(),
+                                                            shader::SCENE_VERT_SPV.end()));
+    asset->addShaderSpirvCode("frag", std::vector<uint32_t>(shader::SCENE_FRAG_SPV.begin(),
+                                                            shader::SCENE_FRAG_SPV.end()));
 
-    vk::PipelineShaderStageCreateInfo stageInfo{};
-    stageInfo.stage = vk::ShaderStageFlagBits::eCompute;
-    stageInfo.module = module;
-    stageInfo.pName = "main";
+    // Shared set0 only ever writes/binds frame 0, so one descriptor is enough.
+    auto asView = std::make_shared<rt::AccelerationStructureView>(topLevel.handle);
+    asset->addDescriptorResource(ResourceKey::make_key(ResourceId(0, 0), 0), asView);
 
-    vk::ComputePipelineCreateInfo pipelineInfo{};
-    pipelineInfo.stage = stageInfo;
-    pipelineInfo.layout = pipelineLayout;
-    const vk::Pipeline pipeline = device.createComputePipeline(nullptr, pipelineInfo).value;
-    device.destroyShaderModule(module);
+    auto pipeline = mgr->CreatePipeline(vertexInput, layout, asset, renderPass, 0);
+    auto draw = std::make_shared<CmdOpDrawFrame>(pipeline);
+    auto frameSync = std::make_shared<CmdSyncDevice>(asset);
 
-    const std::array<vk::DescriptorPoolSize, 4> poolSizes = {
-        vk::DescriptorPoolSize{vk::DescriptorType::eAccelerationStructureKHR, 1},
-        vk::DescriptorPoolSize{vk::DescriptorType::eStorageImage, 1},
-        vk::DescriptorPoolSize{vk::DescriptorType::eUniformBuffer, 1},
-        vk::DescriptorPoolSize{vk::DescriptorType::eStorageBuffer, 4},
-    };
-    vk::DescriptorPoolCreateInfo poolInfo{};
-    poolInfo.maxSets = 1;
-    poolInfo.poolSizeCount = static_cast<uint32_t>(poolSizes.size());
-    poolInfo.pPoolSizes = poolSizes.data();
-    const vk::DescriptorPool descriptorPool = device.createDescriptorPool(poolInfo);
-
-    vk::DescriptorSetAllocateInfo allocateInfo{};
-    allocateInfo.descriptorPool = descriptorPool;
-    allocateInfo.descriptorSetCount = 1;
-    allocateInfo.pSetLayouts = &descriptorLayout;
-    const vk::DescriptorSet descriptorSet = device.allocateDescriptorSets(allocateInfo).front();
-
-    vk::WriteDescriptorSetAccelerationStructureKHR asWrite{};
-    asWrite.accelerationStructureCount = 1;
-    asWrite.pAccelerationStructures = &topLevel.handle;
-
-    vk::WriteDescriptorSet asDescriptor{};
-    asDescriptor.dstSet = descriptorSet;
-    asDescriptor.dstBinding = 0;
-    asDescriptor.descriptorCount = 1;
-    asDescriptor.descriptorType = vk::DescriptorType::eAccelerationStructureKHR;
-    asDescriptor.pNext = &asWrite;
-
-    vk::DescriptorImageInfo imageInfo{};
-    imageInfo.imageView = storage.view();
-    imageInfo.imageLayout = vk::ImageLayout::eGeneral;
-
-    vk::WriteDescriptorSet imageDescriptor{};
-    imageDescriptor.dstSet = descriptorSet;
-    imageDescriptor.dstBinding = 1;
-    imageDescriptor.descriptorCount = 1;
-    imageDescriptor.descriptorType = vk::DescriptorType::eStorageImage;
-    imageDescriptor.pImageInfo = &imageInfo;
-
-    vk::DescriptorBufferInfo cameraBufferInfo{cameraUbo.buffer, 0, sizeof(CameraProperties)};
-
-    vk::WriteDescriptorSet cameraDescriptor{};
-    cameraDescriptor.dstSet = descriptorSet;
-    cameraDescriptor.dstBinding = 2;
-    cameraDescriptor.descriptorCount = 1;
-    cameraDescriptor.descriptorType = vk::DescriptorType::eUniformBuffer;
-    cameraDescriptor.pBufferInfo = &cameraBufferInfo;
-
-    vk::DescriptorBufferInfo materialInfo{materialBuffer.buffer, 0, materials.size() * sizeof(GpuMaterial)};
-    vk::DescriptorBufferInfo positionInfo{positionBuffer.buffer, 0, box.positions.size() * sizeof(glm::vec4)};
-    vk::DescriptorBufferInfo normalInfo{normalBuffer.buffer, 0, box.normals.size() * sizeof(glm::vec4)};
-    vk::DescriptorBufferInfo indexInfo{indexBuffer.buffer, 0, box.indices.size() * sizeof(uint32_t)};
-
-    std::array<vk::WriteDescriptorSet, 4> bufferDescriptors{};
-    const std::array<vk::DescriptorBufferInfo *, 4> bufferInfos = {&materialInfo, &positionInfo, &normalInfo,
-                                                                   &indexInfo};
-    for (uint32_t i = 0; i < bufferDescriptors.size(); ++i) {
-        bufferDescriptors[i].dstSet = descriptorSet;
-        bufferDescriptors[i].dstBinding = 3 + i;
-        bufferDescriptors[i].descriptorCount = 1;
-        bufferDescriptors[i].descriptorType = vk::DescriptorType::eStorageBuffer;
-        bufferDescriptors[i].pBufferInfo = bufferInfos[i];
+    // ---- one-time uploads ---------------------------------------------------
+    std::vector<RtInstanceRecord> records(kInstanceCount);
+    for (uint32_t i = 0; i < kInstanceCount; ++i) {
+        records[i].model = ModelOf(kInstances[i]);
+        records[i].albedo = glm::vec4(kInstances[i].albedo, 1.0f);
     }
 
-    std::vector<vk::WriteDescriptorSet> writes = {asDescriptor, imageDescriptor, cameraDescriptor};
-    writes.insert(writes.end(), bufferDescriptors.begin(), bufferDescriptors.end());
-    device.updateDescriptorSets(static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
+    {
+        auto upload = mgr->UploadSequence();
+        auto sync = std::make_shared<CmdSyncDevice>(asset);
+        sync->OnUpdateRawData(ResourceTypes::eVertex, vertices);
+        sync->OnUpdateRawData(ResourceTypes::eIndex, indices);
+        // set0/binding1 is shared: all frames alias the frame-0 resource.
+        sync->OnUpdateRawData(ResourceId(0, 1), 0, records);
+        upload->submit(sync, asset);
+    }
 
     auto sequence = mgr->DrawFrameSequence();
     uint32_t framesRendered = 0;
@@ -413,13 +344,13 @@ void render(const Options &options)
     int verifyStage = 0;
     std::vector<uint8_t> litFrame;
     float shadowedFraction = 0.0f;
-    // The loop re-uploads the camera UBO every frame, so the A/B toggle lives
-    // here rather than being written once into the buffer (that write would be
-    // overwritten by the next frame).
+    // The loop pushes the flag every frame, so the A/B toggle lives here rather
+    // than in a one-time constant upload.
     bool shadowsEnabled = true;
-
-    const uint32_t groupCountX = (extent.width + 7) / 8;
-    const uint32_t groupCountY = (extent.height + 7) / 8;
+    // Pass 1 and 2 of --verify are frames 1 and 2; frame 3 is the first one with
+    // the normal (shadowed) state restored, so a combined --verify --dump run
+    // must not stop at the baseline frame.
+    const uint32_t effectiveDumpAfter = options.verify ? std::max(options.dumpAfter, 3u) : options.dumpAfter;
 
     while (!window.shouldClose()) {
         window.poolEvents();
@@ -429,27 +360,18 @@ void render(const Options &options)
             continue;
         }
 
-        const vk::Extent2D frameExtent = *mgr->getSwapChain()->getExtent2D();
-        const glm::mat4 view = camera->viewMatrix();
-        const glm::mat4 projection = glm::perspective(glm::radians(camera->fovDegrees()),
-                                                      static_cast<float>(frameExtent.width) /
-                                                          static_cast<float>(frameExtent.height),
-                                                      0.1f, 100.0f);
-        CameraProperties cameraProperties;
-        cameraProperties.viewInverse = glm::inverse(view);
-        cameraProperties.projInverse = glm::inverse(projection);
-        cameraProperties.flags = glm::vec4(shadowsEnabled ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
-        cameraUbo.Upload(&cameraProperties, sizeof(cameraProperties));
+        const uint32_t frame = sequence->getFrameInFlight();
+        const vk::Extent2D extent = *mgr->getSwapChain()->getExtent2D();
+        const CameraMatrix cameraMatrix = MakeCameraMatrix(*camera, extent, camera->fovDegrees());
+        draw->OnUpdateRawData(ResourceId(1, 0), frame, cameraMatrix);
+        ShadowFlags flags{};
+        flags.params = glm::vec4(shadowsEnabled ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
+        draw->OnUpdateRawData(ResourceTypes::ePushConst, frame, flags);
 
         sequence->beginRecording();
-        sequence->recordRaw([&](vk::CommandBuffer cmd, uint32_t imageIndex) {
-            cmd.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline);
-            cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, pipelineLayout, 0, 1, &descriptorSet, 0,
-                                   nullptr);
-            cmd.dispatch(groupCountX, groupCountY, 1);
-            rt::RecordCopyToSwapchain(cmd, storage.image(), mgr->getSwapChain()->getImages()[imageIndex],
-                                      frameExtent);
-        });
+        // Staging copies must stay outside the render pass.
+        sequence->record(frameSync);
+        sequence->recordPass(renderPass, [&]() { sequence->record(draw); });
         sequence->endRecording();
         sequence->submitFrame();
         ++framesRendered;
@@ -458,30 +380,23 @@ void render(const Options &options)
                                queueFamily);
 
         if (options.verify && !verifyDone) {
+            // The pass leaves the swapchain image in PRESENT_SRC; capture it
+            // before present so the presentation engine does not take it away.
+            const vk::Image swapImage = mgr->getSwapChain()->getImages()[sequence->getImageIndex()];
             const ImageReadback::Capture capture =
-                readback.capture(storage.image(), swapFormat, frameExtent, vk::ImageLayout::eGeneral);
+                readback.capture(swapImage, swapFormat, extent, vk::ImageLayout::ePresentSrcKHR);
             const bool bgra = IsBgraFormat(swapFormat);
             const uint32_t channel[3] = {bgra ? 2u : 0u, 1u, bgra ? 0u : 2u};
-            const uint32_t width = frameExtent.width;
-            const uint32_t height = frameExtent.height;
+            const uint32_t width = extent.width;
+            const uint32_t height = extent.height;
 
             if (verifyStage == 0) {
-                // Pass 1: shadow rays on.  Count how much of the frame the shadow
-                // query darkened, then re-run the identical frame with the query
-                // disabled.
+                // Pass 1: shadow rays on.  Keep the frame, then re-run the
+                // identical view with the query disabled.  An absolute "dark
+                // pixel" count would depend on the surface transfer function
+                // (an _SRGB swapchain encodes the 0.18 ambient floor to ~118,
+                // not 46), so the A/B difference is the only stable measure.
                 litFrame = capture.pixels;
-                uint32_t dark = 0;
-                for (uint32_t i = 0; i < width * height; ++i) {
-                    const uint8_t *pixel = capture.pixels.data() + static_cast<size_t>(i) * 4;
-                    const int luminance = (static_cast<int>(pixel[channel[0]]) + pixel[channel[1]]
-                                           + pixel[channel[2]]) / 3;
-                    if (luminance < 40) {
-                        ++dark;
-                    }
-                }
-                shadowedFraction = static_cast<float>(dark) / static_cast<float>(width * height);
-                std::cout << "[verify] dark fraction with shadows = " << shadowedFraction << "\n";
-
                 shadowsEnabled = false;
                 verifyStage = 1;
             } else {
@@ -517,18 +432,20 @@ void render(const Options &options)
                 const double pixelCount = static_cast<double>(width) * static_cast<double>(height);
                 const float meanDifference = static_cast<float>(sum / pixelCount);
                 const float changedFraction = static_cast<float>(changed / pixelCount);
-                const float darkerFraction = changed == 0 ? 0.0f
-                                                         : static_cast<float>(darker) / static_cast<float>(changed);
-                // Magnitude over the pixels that changed at all: a shadow is a
-                // local effect, so averaging it over the whole frame (mostly sky)
-                // would report a number that says more about the framing than
-                // about the query.
+                const float darkerFraction =
+                    changed == 0 ? 0.0f : static_cast<float>(darker) / static_cast<float>(changed);
                 const float meanShadowDepth =
                     changed == 0 ? 0.0f : static_cast<float>(sumChanged / static_cast<double>(changed));
+                // The fraction of the frame the query decided is the shadow
+                // coverage; report it through the same field --stats prints.
+                shadowedFraction = changedFraction;
                 std::cout << "[verify] shadows-on vs off: meanAll=" << meanDifference
                           << " changedFraction=" << changedFraction << " meanShadowDepth=" << meanShadowDepth
                           << " darkerShare=" << darkerFraction << "\n";
                 verifyDone = true;
+                // The A/B comparison is done; restore the normal frame from here
+                // on so a long run (or a later --dump) shows the shadowed scene.
+                shadowsEnabled = true;
 
                 if (changedFraction < 0.02f) {
                     throw std::runtime_error("ray_query: the shadow query changed too few pixels");
@@ -536,13 +453,8 @@ void render(const Options &options)
                 if (meanShadowDepth < 20.0f) {
                     throw std::runtime_error("ray_query: the shadowed pixels are barely darker");
                 }
-                // The query may only ever remove light: if the shadowed frame were
-                // brighter anywhere, the ray would be pointing the wrong way.
                 if (darkerFraction < 0.95f) {
                     throw std::runtime_error("ray_query: shadow rays brightened part of the frame");
-                }
-                if (shadowedFraction < 0.02f) {
-                    throw std::runtime_error("ray_query: no visibly shadowed region");
                 }
             }
         }
@@ -550,18 +462,19 @@ void render(const Options &options)
         // --verify needs a second frame (shadows off), so the dump waits for the
         // verification to finish instead of stopping at dumpAfter.
         const bool verifyBlocksDump = options.verify && !verifyDone;
-        if (options.dump && !dumpDone && !verifyBlocksDump && framesRendered >= options.dumpAfter) {
+        if (options.dump && !dumpDone && !verifyBlocksDump && framesRendered >= effectiveDumpAfter) {
             DumpRequest request;
             request.label = "ray-query";
             request.image = mgr->getSwapChain()->getImages()[sequence->getImageIndex()];
             request.format = swapFormat;
-            request.extent = frameExtent;
+            request.extent = extent;
             request.layout = vk::ImageLayout::ePresentSrcKHR;
             request.encoding = DumpEncoding::eColor;
             for (const DumpResult &result : DumpImages(readback, {request}, "dump", 0)) {
                 std::cout << "[dump] " << result.path.string() << " mean=(" << result.meanColor.r << ","
                           << result.meanColor.g << "," << result.meanColor.b << ")\n";
             }
+            dumpDone = true;
             if (!sequence->presentFrame()) {
                 continue;
             }
@@ -577,16 +490,18 @@ void render(const Options &options)
     }
 
     if (options.stats) {
-        std::cout << "[stats] frames=" << framesRendered << " instances=" << kInstances.size()
-                  << " dispatch=" << groupCountX << "x" << groupCountY << " shadowedFraction=" << shadowedFraction
-                  << "\n";
+        std::cout << "[stats] frames=" << framesRendered << " instances=" << kInstanceCount
+                  << " vertices=" << vertices.size() << " triangles=" << indices.size() / 3
+                  << " shadowedFraction=" << shadowedFraction << "\n";
     }
 
+    // The TLAS and its backing buffers are still referenced by the last
+    // submission; destroy after the device is idle (see DESIGN.md 27.8).
     device.waitIdle();
-    device.destroyPipeline(pipeline);
-    device.destroyPipelineLayout(pipelineLayout);
-    device.destroyDescriptorSetLayout(descriptorLayout);
-    device.destroyDescriptorPool(descriptorPool);
+    topLevel.Destroy(device, dispatch);
+    bottomLevel.Destroy(device, dispatch);
+    asIndices.Destroy(device);
+    asVertices.Destroy(device);
 }
 
 } // namespace

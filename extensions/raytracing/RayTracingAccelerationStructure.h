@@ -11,7 +11,7 @@ namespace rt {
 // all need one.  Deliberately independent of the core allocator, which does not
 // set VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT; threading an allocate flag through
 // it for three call sites would be more risk than the twenty lines here
-// (see DESIGN.md 31.3).
+// (see DESIGN.md 27.1).
 struct DeviceAddressBuffer {
     vk::Buffer buffer{};
     vk::DeviceMemory memory{};

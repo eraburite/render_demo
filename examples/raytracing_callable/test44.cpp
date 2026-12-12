@@ -182,6 +182,9 @@ void render(const Options &options)
 
     DeviceRequirement requirement;
     requirement.rayTracingPipeline = true;
+    // The traced result is an rgba8 storage image; an RGBA8 UNORM swapchain
+    // makes the image format match exactly (see DESIGN.md 27.6).
+    requirement.swapchainFormat = vk::Format::eR8G8B8A8Unorm;
     auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT, requirement);
 
     const vk::Device device = *mgr->getLogicalDevice();
@@ -276,7 +279,7 @@ void render(const Options &options)
     const vk::Extent2D extent = *mgr->getSwapChain()->getExtent2D();
 
     rt::StorageImage storage;
-    storage.Create(device, memProps, swapFormat, extent);
+    storage.Create(device, physicalDevice, memProps, swapFormat, extent);
     storage.TransitionToGeneral(device, queue, queueFamily);
 
     rt::DeviceAddressBuffer cameraUbo;

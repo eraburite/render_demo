@@ -8,7 +8,7 @@
 // This is the only RT example where shading constants live in the shader binding
 // table rather than in a UBO or push constant, and it is the reason the extension
 // layer carries recordData on ShaderGroupDesc: the handle stride has to grow to
-// fit it, which changes the SBT layout arithmetic (see DESIGN.md 31.4).
+// fit it, which changes the SBT layout arithmetic (see DESIGN.md 27.4).
 //
 // CLI: --self-test  (pure CPU: record stride, distinct colours, instance->record map)
 //      --dump [--dump-after N] [--frames N]
@@ -222,6 +222,9 @@ void render(const Options &options)
 
     DeviceRequirement requirement;
     requirement.rayTracingPipeline = true;
+    // The traced result is an rgba8 storage image; an RGBA8 UNORM swapchain
+    // makes the image format match exactly (see DESIGN.md 27.6).
+    requirement.swapchainFormat = vk::Format::eR8G8B8A8Unorm;
     auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT, requirement);
 
     const vk::Device device = *mgr->getLogicalDevice();
@@ -315,7 +318,7 @@ void render(const Options &options)
     const vk::Extent2D extent = *mgr->getSwapChain()->getExtent2D();
 
     rt::StorageImage storage;
-    storage.Create(device, memProps, swapFormat, extent);
+    storage.Create(device, physicalDevice, memProps, swapFormat, extent);
     storage.TransitionToGeneral(device, queue, queueFamily);
 
     rt::DeviceAddressBuffer cameraUbo;
@@ -549,10 +552,19 @@ void render(const Options &options)
 
     // Destroying a pipeline / SBT buffer still referenced by the frame that was
     // just presented is undefined behaviour; on this driver it surfaces later as
-    // eErrorDeviceLost from the teardown waitIdle (see DESIGN.md 31.8).  The other
+    // eErrorDeviceLost from the teardown waitIdle (see DESIGN.md 27.8).  The other
     // RT examples wait for idle the same way before tearing down.
     device.waitIdle();
     pipeline.Destroy(device, dispatch);
+    device.destroyDescriptorPool(descriptorPool);
+    device.destroyPipelineLayout(pipelineLayout);
+    device.destroyDescriptorSetLayout(descriptorLayout);
+    storage.Destroy(device);
+    cameraUbo.Destroy(device);
+    topLevel.Destroy(device, dispatch);
+    bottomLevel.Destroy(device, dispatch);
+    indexBuffer.Destroy(device);
+    vertexBuffer.Destroy(device);
     sequence.reset();
 }
 

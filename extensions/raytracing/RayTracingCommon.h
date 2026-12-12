@@ -7,7 +7,7 @@
 #include <vector>
 #include <vulkan/vulkan.hpp>
 
-// Hardware ray tracing capability layer (see DESIGN.md 31).
+// Hardware ray tracing capability layer (see DESIGN.md 27).
 //
 // Nothing in src/ includes these headers: the core only negotiates *device*
 // capability through DeviceRequirement, and this extension layer owns the
@@ -28,7 +28,7 @@ inline uint64_t AlignUp64(uint64_t value, uint64_t alignment)
 
 // Shared by the common module and the acceleration-structure builder: both
 // allocate dedicated memory for device-address buffers, and neither goes
-// through the core allocator (see 31.3).
+// through the core allocator (see 27.1).
 inline uint32_t FindMemoryType(const vk::PhysicalDeviceMemoryProperties &props, uint32_t typeBits,
                                vk::MemoryPropertyFlags flags)
 {
@@ -72,7 +72,7 @@ public:
     // True only when every entry point loaded.  Callers that need just one half of
     // the API should ask for that half instead: a device created with rayQuery
     // alone does not export the pipeline entry points, and demanding them would
-    // reject a perfectly usable device (see 31.7).
+    // reject a perfectly usable device (see 27.9).
     bool valid() const;
     // Acceleration structure build + buffer device address: everything ray query
     // needs, and the prerequisite of the ray tracing pipeline.
@@ -107,9 +107,16 @@ void RunOnce(vk::Device device, vk::Queue queue, uint32_t queueFamilyIndex,
 // presentable swapchain image: GENERAL -> TRANSFER_SRC, swapchain UNDEFINED ->
 // TRANSFER_DST, copy, TRANSFER_DST -> PRESENT_SRC, then the storage image back
 // to GENERAL for the next frame.  Doing it here keeps every ray tracing example
-// from re-deriving the four barriers (see 31.6).
+// from re-deriving the four barriers (see 27.6).
+//
+// producerStage is the stage that wrote the storage image: the ray tracing
+// examples pass the default, while compute_raytracing (zero RT extensions, SDF
+// marching in a compute shader) passes eComputeShader.  Naming an RT stage on a
+// device without VK_KHR_ray_tracing_pipeline is a VUID (07949) even though the
+// bytes are fine.
 void RecordCopyToSwapchain(vk::CommandBuffer cmd, vk::Image storageImage, vk::Image swapchainImage,
-                           vk::Extent2D extent);
+                           vk::Extent2D extent,
+                           vk::PipelineStageFlags producerStage = vk::PipelineStageFlagBits::eRayTracingShaderKHR);
 
 // Byte a channel of the storage image ends up holding for a linear input.
 //
@@ -130,10 +137,19 @@ inline uint8_t StorageByte(float linear)
 // in GENERAL for its whole life so one descriptor serves both the write and the
 // transfer-source read; only the swapchain image is transitioned per frame.
 class StorageImage {public:
-    void Create(vk::Device device, const vk::PhysicalDeviceMemoryProperties &memProps, vk::Format format,
-                vk::Extent2D extent);
+    // The swapchain format is used verbatim: an rgba8 shader declaration
+    // requires an R8G8B8A8_UNORM view, and the default B8G8R8A8_SRGB swapchain
+    // format has no STORAGE_IMAGE feature at all.  Create() checks the format
+    // up front so the failure is a readable exception instead of undefined
+    // values plus validation spam (ray tracing examples request eR8G8B8A8Unorm).
+    void Create(vk::Device device, vk::PhysicalDevice physicalDevice,
+                const vk::PhysicalDeviceMemoryProperties &memProps, vk::Format format, vk::Extent2D extent);
     void Destroy(vk::Device device);
-    void TransitionToGeneral(vk::Device device, vk::Queue queue, uint32_t queueFamilyIndex);
+    // producerStage must name the stage that will write the image: the RT
+    // examples keep the ray tracing default, compute_raytracing passes
+    // eComputeShader (naming an RT stage without the RT extension is VUID 07949).
+    void TransitionToGeneral(vk::Device device, vk::Queue queue, uint32_t queueFamilyIndex,
+                             vk::PipelineStageFlags producerStage = vk::PipelineStageFlagBits::eRayTracingShaderKHR);
 
     vk::Image image() const { return m_image; }
     vk::ImageView view() const { return m_view; }

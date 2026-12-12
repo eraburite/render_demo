@@ -241,6 +241,9 @@ void render(const Options &options)
 
     DeviceRequirement requirement;
     requirement.rayTracingPipeline = true;
+    // The traced result is an rgba8 storage image; an RGBA8 UNORM swapchain
+    // makes the image format match exactly (see DESIGN.md 27.6).
+    requirement.swapchainFormat = vk::Format::eR8G8B8A8Unorm;
     auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT, requirement);
 
     const vk::Device device = *mgr->getLogicalDevice();
@@ -347,7 +350,7 @@ void render(const Options &options)
     const vk::Extent2D extent = *mgr->getSwapChain()->getExtent2D();
 
     rt::StorageImage storage;
-    storage.Create(device, memProps, swapFormat, extent);
+    storage.Create(device, physicalDevice, memProps, swapFormat, extent);
     storage.TransitionToGeneral(device, queue, queueFamily);
 
     rt::DeviceAddressBuffer cameraUbo;
@@ -632,7 +635,21 @@ void render(const Options &options)
                   << " floorAsymmetry=" << floorAsymmetry << "\n";
     }
 
+    // The last submitted frame still references the pipeline and its SBT; the
+    // teardown order mirrors raytracing_basic (see DESIGN.md 27.8).
+    device.waitIdle();
     pipeline.Destroy(device, dispatch);
+    device.destroyDescriptorPool(descriptorPool);
+    device.destroyPipelineLayout(pipelineLayout);
+    device.destroyDescriptorSetLayout(descriptorLayout);
+    storage.Destroy(device);
+    cameraUbo.Destroy(device);
+    materialBuffer.Destroy(device);
+    indexBuffer.Destroy(device);
+    normalBuffer.Destroy(device);
+    positionBuffer.Destroy(device);
+    topLevel.Destroy(device, dispatch);
+    bottomLevel.Destroy(device, dispatch);
 }
 
 } // namespace

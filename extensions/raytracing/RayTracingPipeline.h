@@ -13,7 +13,7 @@ struct ShaderStageDesc {
     std::vector<uint32_t> spirv;
     std::string entry = "main";
     // Specialization constants, used by raytracingreflections to pass the bounce
-    // count (constant_id = 0) without recompiling (see 31.5).
+    // count (constant_id = 0) without recompiling (see 27.5).
     std::vector<vk::SpecializationMapEntry> specEntries;
     std::vector<uint8_t> specData;
 };
@@ -34,7 +34,7 @@ struct PipelineDesc {
 // A KHR ray tracing pipeline together with its shader binding table.  Building
 // them together is deliberate: the SBT handle index is only meaningful relative
 // to the exact group order the pipeline was created with, so keeping the two in
-// one object removes an entire class of ordering bugs (see 31.4).
+// one object removes an entire class of ordering bugs (see 27.4).
 class RayTracingPipeline {
 public:
     void Create(vk::Device device, const vk::PhysicalDeviceMemoryProperties &memProps, const Dispatch &dispatch,

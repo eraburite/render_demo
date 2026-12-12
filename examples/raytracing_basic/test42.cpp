@@ -4,7 +4,7 @@
 // object chain end to end: bottom-level acceleration structure over a two-
 // triangle quad, a one-instance top-level structure, a raygen / miss / closest-
 // hit pipeline, its shader binding table, and the storage-image -> swapchain
-// copy that presents the result (see DESIGN.md 31).
+// copy that presents the result (see DESIGN.md 27).
 //
 // The scene is deliberately tiny so the dump is predictable: a quad covering the
 // centre of the frame, coloured by barycentric coordinates.  --verify measures
@@ -178,6 +178,11 @@ void render(const Options &options)
 
     DeviceRequirement requirement;
     requirement.rayTracingPipeline = true;
+    // The ray tracing output is an rgba8 storage image.  Request an RGBA8 UNORM
+    // swapchain so the storage image view and the shader format match exactly;
+    // the default B8G8R8A8_SRGB format has no storage-image feature and also
+    // disagrees with layout(rgba8) (see DESIGN.md 27.6).
+    requirement.swapchainFormat = vk::Format::eR8G8B8A8Unorm;
     auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT, requirement);
 
     const vk::Device device = *mgr->getLogicalDevice();
@@ -270,7 +275,7 @@ void render(const Options &options)
     const vk::Extent2D extent = *mgr->getSwapChain()->getExtent2D();
 
     rt::StorageImage storage;
-    storage.Create(device, memProps, swapFormat, extent);
+    storage.Create(device, physicalDevice, memProps, swapFormat, extent);
     storage.TransitionToGeneral(device, queue, queueFamily);
 
     rt::DeviceAddressBuffer cameraUbo;

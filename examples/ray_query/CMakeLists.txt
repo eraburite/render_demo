@@ -1,7 +1,9 @@
-# Ray query lives in an ordinary compute shader, so the stage-identifying
-# extension cannot imply the target environment; it is opted in explicitly.
-vulkan_compile_shader(INFILE shader/scene.comp OUTFILE shader/scene_comp.hpp NAMESPACE "shader"
+# The vertex stage is an ordinary raster shader; the fragment stage opts into
+# vulkan1.2 because GL_EXT_ray_query requires SPIR-V 1.4 (see DESIGN.md 27.5).
+vulkan_compile_shader(INFILE shader/scene.vert OUTFILE shader/scene_vert.hpp NAMESPACE "shader")
+vulkan_compile_shader(INFILE shader/scene.frag OUTFILE shader/scene_frag.hpp NAMESPACE "shader"
     TARGET_ENV "vulkan1.2")
 
 add_render_example(ray_query test47.cpp
-    shader/scene_comp.hpp)
+    shader/scene_vert.hpp
+    shader/scene_frag.hpp)

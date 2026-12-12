@@ -68,8 +68,11 @@ void SwapChain::createSwapChain(int windowWidth, int windowHeight, const QueueFa
     createInfo.imageArrayLayers = 1;
     // TRANSFER_SRC keeps the presented frame capturable (ImageDump / --dump in
     // the examples): a swapchain image is otherwise only usable as a colour
-    // attachment and cannot be copied to a host-readable buffer.
-    createInfo.imageUsage = vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eTransferSrc;
+    // attachment and cannot be copied to a host-readable buffer.  TRANSFER_DST
+    // is what the ray tracing examples copy their storage image into; without
+    // it vkCmdCopyImage reports VUID-vkCmdCopyImage-aspect-06663 (see 27.6).
+    createInfo.imageUsage = vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eTransferSrc
+                            | vk::ImageUsageFlagBits::eTransferDst;
 
     const uint32_t queueFamilies[] = {indices.graphicsFamily.value(), indices.presentFamily.value()};
     if (indices.graphicsFamily != indices.presentFamily) {

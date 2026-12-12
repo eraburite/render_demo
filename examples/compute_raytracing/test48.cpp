@@ -160,19 +160,25 @@ void render(const Options &options)
     camera->setFovDegrees(45.0f);
     GLFWwindow window(900, 640, camera);
 
-    // No DeviceRequirement flags at all: this example must run on a device that
-    // supports none of the ray tracing extensions.
-    auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
+    // No ray tracing capability flags at all: this example must run on a device
+    // that supports none of the ray tracing extensions.  The swapchain format is
+    // the only requirement, because the SDF result goes through the same rgba8
+    // storage image path (see DESIGN.md 27.6).
+    DeviceRequirement requirement;
+    requirement.swapchainFormat = vk::Format::eR8G8B8A8Unorm;
+    auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT, requirement);
 
     const vk::Device device = *mgr->getLogicalDevice();
+    const vk::PhysicalDevice physicalDevice = *mgr->getPhysicalDevice();
     const vk::PhysicalDeviceMemoryProperties memProps = mgr->memoryProperties();
     const vk::Extent2D extent = *mgr->getSwapChain()->getExtent2D();
     const vk::Format swapFormat = *mgr->getSwapChain()->getImageFormat();
     const uint32_t queueFamily = *mgr->getQueueFamilyIndices().graphicsFamily;
 
     rt::StorageImage storage;
-    storage.Create(device, memProps, swapFormat, extent);
-    storage.TransitionToGeneral(device, *mgr->getGraphicsQueue(), queueFamily);
+    storage.Create(device, physicalDevice, memProps, swapFormat, extent);
+    storage.TransitionToGeneral(device, *mgr->getGraphicsQueue(), queueFamily,
+                                vk::PipelineStageFlagBits::eComputeShader);
 
     // A plain mapped UBO: this example has no acceleration structure or device
     // address machinery behind it (see RecordCopyToSwapchain for the only shared
@@ -313,7 +319,7 @@ void render(const Options &options)
                                    nullptr);
             cmd.dispatch(groupCountX, groupCountY, 1);
             rt::RecordCopyToSwapchain(cmd, storage.image(), mgr->getSwapChain()->getImages()[imageIndex],
-                                      frameExtent);
+                                      frameExtent, vk::PipelineStageFlagBits::eComputeShader);
         });
         sequence->endRecording();
         sequence->submitFrame();
@@ -426,6 +432,7 @@ void render(const Options &options)
     device.destroyPipelineLayout(pipelineLayout);
     device.destroyDescriptorSetLayout(descriptorLayout);
     device.destroyDescriptorPool(descriptorPool);
+    storage.Destroy(device);
 }
 
 } // namespace

@@ -23,7 +23,7 @@ struct RayPayload
 layout(location = 0) rayPayloadEXT RayPayload payload;
 
 // Bounce budget, injected as a specialization constant so the same SPIR-V can
-// run at any depth without a recompile (see DESIGN.md 31.5).
+// run at any depth without a recompile (see DESIGN.md 27.5).
 layout(constant_id = 0) const int MAX_RECURSION = 1;
 
 void main()
@@ -31,7 +31,7 @@ void main()
     const vec2 pixelCenter = vec2(gl_LaunchIDEXT.xy) + vec2(0.5);
     const vec2 uv = pixelCenter / vec2(gl_LaunchSizeEXT.xy);
     // Projection from glm::perspective is +Y up, launch indices count rows
-    // top-down (see DESIGN.md 31.5).
+    // top-down (see DESIGN.md 27.5).
     const vec2 ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
 
     vec3 origin = (cam.viewInverse * vec4(0.0, 0.0, 0.0, 1.0)).xyz;

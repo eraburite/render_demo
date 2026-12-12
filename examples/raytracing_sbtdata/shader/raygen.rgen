@@ -18,7 +18,7 @@ void main()
     const vec2 pixelCenter = vec2(gl_LaunchIDEXT.xy) + vec2(0.5);
     const vec2 uv = pixelCenter / vec2(gl_LaunchSizeEXT.xy);
     // Projection comes from glm::perspective (+Y up), launch indices count rows
-    // top-down, so Y is flipped here (see DESIGN.md 31.5).
+    // top-down, so Y is flipped here (see DESIGN.md 27.5).
     const vec2 ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
 
     const vec4 origin = cam.viewInverse * vec4(0.0, 0.0, 0.0, 1.0);

@@ -186,6 +186,24 @@ inline constexpr auto SubpassTransparentComponentTable = std::make_tuple(
     SubpassTransparentConfig{SubpassTransparentComponent::eGlass, vk::DescriptorType::eCombinedImageSampler, 1,
                              vk::ShaderStageFlagBits::eFragment});
 
+// ---- hardware ray tracing ---------------------------------------------------
+// A top-level acceleration structure is an ordinary descriptor.  Putting it in
+// the same atlas as everything else is what lets a *raster* pipeline run
+// rayQueryEXT in its fragment stage: ray_query reads the TLAS here instead of
+// hand-building a descriptor set outside the framework (see DESIGN.md 27.7).
+//
+// eInstanceRecords is the per-instance std430 array that vertex/fragment stages
+// index with gl_InstanceIndex.  The descriptor itself is format-agnostic; the
+// ray_query example defines the matching CPU layout (mat4 model + vec4 albedo,
+// 80 B per record).
+enum class RayTracingComponent { eTopLevelAS, eInstanceRecords };
+using RayTracingConfig = DescriptorComponentSpec<RayTracingComponent>;
+inline constexpr auto RayTracingComponentTable = std::make_tuple(
+    RayTracingConfig{RayTracingComponent::eTopLevelAS, vk::DescriptorType::eAccelerationStructureKHR, 1,
+                     vk::ShaderStageFlagBits::eFragment},
+    RayTracingConfig{RayTracingComponent::eInstanceRecords, vk::DescriptorType::eStorageBuffer, 1,
+                     vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment});
+
 enum class PushConstantComponent { eModelMatrix };
 // Concrete atlas used by graphics examples.  Combines all six set tables under
 // one IDescriptorSetLayoutGroup via a type-erasing wrapper.
