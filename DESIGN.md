@@ -94,7 +94,7 @@
 | 构建 | CMake ≥ 3.22，需 `glslangValidator` 编译着色器并转成 `*.hpp` 字节码头 |
 | 目标产物 | `myEngine` 静态库 + `frameworkExtensions`（框架拓展层，见 26/27）+ `example_common` + **48 个**可执行示例（simplest / multi-lighting / offscreen / gbuffer / particle / raw2rgb，迁移示例 test7..test48，见 10–27） |
 
-依赖约定：`globalConfig` 接口目标统一提供 `src/`、`examples/common/`、`external/`、`external/glm/include`、`external/glfw/include`、`build_vs/generated`；`frameworkExtensions` 再以 PUBLIC 方式追加 `extensions/model`、`extensions/texture`、`extensions/debug`、`extensions/raytracing` 四个头文件根，因此 48 个示例沿用无前缀的短 include 名（见 26/27）。`external/` 下三方依赖不入库，fresh clone 先执行 `tools/setup_external.ps1` 下载并按需编译（见 26.3），之后即可构建，不需要外部 SDK checkout。
+依赖约定：`globalConfig` 接口目标统一提供 `src/`、`examples/common/`、`external/`、`external/glm/include`、`external/glfw/include`、`build_vs/generated`；`frameworkExtensions` 再以 PUBLIC 方式追加 `extensions/interaction`、`extensions/interaction/platform`、`extensions/ui`、`extensions/model`、`extensions/texture`、`extensions/debug`、`extensions/raytracing` 各能力头文件根，因此 48 个示例沿用无前缀的短 include 名（见 26/27）。`external/` 下三方依赖不入库，fresh clone 先执行 `tools/setup_external.ps1` 下载并按需编译（见 26.3），之后即可构建，不需要外部 SDK checkout。
 
 ---
 
@@ -123,6 +123,8 @@ render_demo/
 ├── external/                       # 脚本生成、整体不入库（见 26.3）：tools/setup_external.ps1 下载/编译 glm / glfw / freetype / assimp / imgui / tinygltf / stb_image / tiny_obj_loader 到约定目录
 ├── extensions/                     # ===== 框架拓展能力（静态库 frameworkExtensions，与 src 平级，见 26）=====
 │   ├── CMakeLists.txt              # 拓展库定义 + 三方依赖策略 + assimp 运行期 DLL 探测
+│   ├── interaction/                # 输入快照 / 相机策略 / InteractionSystem；platform/ 下是 GLFW 适配器（见附录 A）
+│   ├── ui/                         # ImGui 1.65 覆盖层与 UIInputAdapter（见 26.7）
 │   ├── model/                      # 模型加载：加载器中立数据层 / 注册表 / 插件 / 后处理流水线 / 7 种格式加载器 / 骨骼动画
 │   ├── texture/                    # 纹理加载：stb_image 通用解码 + KTX 1.0 解析
 │   ├── debug/                      # PPM dump：基于核心 ImageReadback 的离线调试存盘
@@ -162,15 +164,14 @@ render_demo/
 │   ├── DeviceResourceUtils.h/.cpp  # createImage / createImageView 等
 │   ├── SwapChain.h/.cpp            # swapchain + image views + acquire/present
 │   ├── Event.h                     # EventManager / WindowEvent / SwapChainEvent
-│   ├── IUnifiedWindow.h            # 窗口与 surface 抽象（唯一实现在 examples/common/GLFWwindow）
+│   ├── IUnifiedWindow.h            # 窗口与 surface 抽象（唯一实现在 extensions/interaction/platform/GLFWwindow）
 │   ├── PhysicalDeviceUtils.h/.cpp  # 物理设备选择、swapchain support、格式查询
 │   ├── GraphicsDebugger.h/.cpp     # 校验层与 debug messenger
 │   └── typedefs.h                  # ResourceId/ResourceKey/各类 Spec/枚举/资源表模板
 ├── examples/
 │   ├── CMakeLists.txt              # add_render_example() 统一示例配置
-│   ├── common/                     # 仅示例侧胶水；模型/纹理/dump 已上移到 extensions/（见 26）
-│   │   ├── GLFWwindow.h/.cpp       # 窗口/输入/surface（示例侧实现）
-│   │   ├── Camera.h / Frustum.h / Geometry.h / RenderCommon.h
+│   ├── common/                     # 仅示例侧胶水；窗口/相机在 extensions/interaction/（见附录 A）
+│   │   ├── Frustum.h / Geometry.h / RenderCommon.h
 │   │   ├── FontAtlas.h/.cpp        # FreeType 字形图集：唯一链接期强三方依赖，由 RENDER_DEMO_HAS_FREETYPE 条件隔离（见 23.6 / 26.2）
 │   │   ├── DescriptorLayoutConfig.h    # set0~set4 组件枚举与配置表 + subpass 输入附件表 + OIT 组件（见 12.4 / 17）
 │   │   ├── ComputeLayoutConfig.h       # compute set0 组件表 + 单层 layout 模板
@@ -222,7 +223,7 @@ render_demo/
 └── build_vs/                       # Visual Studio 构建目录（含各示例可执行程序）
 ```
 
-> **说明**：顶层 `CMakeLists.txt` 通过 `file(GLOB ... CONFIGURE_DEPENDS "src/*.cpp")` 收集 `src/` 顶层源码，`examples/common/*.cpp` 同理；`extensions/CMakeLists.txt` 以 `GLOB_RECURSE` 分别收集 `model/*.cpp` / `texture/*.cpp` / `debug/*.cpp`——`CONFIGURE_DEPENDS` 会在构建时重新匹配，新增源文件无需手动 re-configure。历史 pass 实现（原 `src/legacy/`，37 个文件）、engine 侧未使用的 GLFW 桥接（`GLFWwindow.cpp` / `GLFWwindowUtils.h`，`window_utils` 命名空间函数从未被调用）以及根目录旧 shader 副本均已在代码卫生清理中删除，可从 git 历史（`Initial commit`）追溯。示例侧配置头（`*Config.h`）与窗口实现留在 `examples/common/`，模型/纹理/调试能力上移到与 `src/` 平级的 `extensions/`（四层依赖见 26.1）。调试存盘目录 `dump/`（见 8.4）由程序运行时创建，已在 `.gitignore` 中忽略。
+> **说明**：顶层 `CMakeLists.txt` 通过 `file(GLOB ... CONFIGURE_DEPENDS "src/*.cpp")` 收集 `src/` 顶层源码，`examples/common/*.cpp` 同理；`extensions/CMakeLists.txt` 以 `GLOB_RECURSE` 分别收集 `model/*.cpp` / `texture/*.cpp` / `debug/*.cpp`——`CONFIGURE_DEPENDS` 会在构建时重新匹配，新增源文件无需手动 re-configure。历史 pass 实现（原 `src/legacy/`，37 个文件）、engine 侧未使用的 GLFW 桥接（`GLFWwindow.cpp` / `GLFWwindowUtils.h`，`window_utils` 命名空间函数从未被调用）以及根目录旧 shader 副本均已在代码卫生清理中删除，可从 git 历史（`Initial commit`）追溯。示例侧配置头（`*Config.h`）与 `FontAtlas` 留在 `examples/common/`；窗口/相机实现已迁入 `extensions/interaction/`，模型/纹理/调试能力上移到与 `src/` 平级的 `extensions/`（四层依赖见 26.1）。调试存盘目录 `dump/`（见 8.4）由程序运行时创建，已在 `.gitignore` 中忽略。
 
 ---
 
@@ -390,7 +391,7 @@ render_demo/
 
 ### 4.8 Event / SwapChain / Window
 
-- `IUnifiedWindow` 抽象窗口、surface、resize 标记；`GLFWwindow` 负责采集原始输入并在 `processInputEvents()` 内生成每帧 `InputSnapshot`；相机驱动由 `InteractionSystem` + `FirstPersonCameraController`（`extensions/interaction/`）完成，窗口层不再包含相机算法。`Camera` 保留为公开数据模型（`extensions/interaction/Camera.h`），48 个示例的字段访问不变。
+- `IUnifiedWindow` 抽象窗口、surface、resize 标记；`GLFWwindow`（`extensions/interaction/platform/`）负责采集原始输入并在 `processInputEvents()` 内生成每帧 `InputSnapshot`；相机驱动由 `InteractionSystem` + `FirstPersonCameraController`（`extensions/interaction/`）完成，窗口层不再包含相机算法。`Camera` 保留为公开数据模型（`extensions/interaction/Camera.h`），48 个示例的字段访问不变。
 - `EventManager` 以类型名字符串索引监听器列表，`notify` 时拷贝列表再回调（避免回调中增删监听器导致迭代失效）。
 - `SwapChain` 只做「选格式/模式/范围 → 创建 → 取图像 → 建 image view → acquire/present」。
 
@@ -3580,7 +3581,7 @@ submitFrame → fetchBlocking → presentFrame
 | 示例胶水 | `example_common`（`examples/common/`） | 窗口 / 相机 / 配置表 / FreeType 字形图集 |
 | 可执行示例 | 41 个 exe | 经 `example_common` 的 PUBLIC 链接自动获得拓展层 |
 
-关键前提：迁移前逐一 grep 确认 `src/` 里**零**文件 include 任何待迁移头，因此是单向依赖、无循环。目录内按能力分 `model/`（27 文件）、`texture/`（4 文件）、`debug/`（2 文件），共 **33 个文件用 `git mv` 迁移**（保留 rename 历史）；`extensions/CMakeLists.txt` 定义唯一静态库。留在 `examples/common/` 的 13 个文件是纯示例侧胶水：`GLFWwindow` / `Camera` / `Geometry` / `Frustum` / `RenderCommon` / `FontAtlas` / 四个 `*Config.h` / `DebugViewMode.h` / `VertexInputStateConfig.h`。
+关键前提：迁移前逐一 grep 确认 `src/` 里**零**文件 include 任何待迁移头，因此是单向依赖、无循环。目录内按能力分 `model/`（27 文件）、`texture/`（4 文件）、`debug/`（2 文件），共 **33 个文件用 `git mv` 迁移**（保留 rename 历史）；`extensions/CMakeLists.txt` 定义唯一静态库。留在 `examples/common/` 的 13 个文件是纯示例侧胶水：`GLFWwindow` / `Camera` / `Geometry` / `Frustum` / `RenderCommon` / `FontAtlas` / 四个 `*Config.h` / `DebugViewMode.h` / `VertexInputStateConfig.h`。（后续交互抽象又把这 13 个中的 `GLFWwindow`、`Camera` 迁入 `extensions/interaction/`，`examples/common` 现剩 10 个文件；见附录 A 2026-12-12 的「交互/IO 抽象阶段 2/3」记录。）
 
 ### 26.2 三方依赖强度盘点（准入判据）
 
@@ -3682,7 +3683,8 @@ pipeline_statistics 的参考面板需要一个即时 UI 渲染器。实现放�
 | `tools/setup_imgui.ps1` | 下载官方 Dear ImGui 1.65 源码包（SHA256 固定），校验 `IMGUI_VERSION` 后把 `imgui.cpp` / `imgui_draw.cpp` / `imgui_widgets.cpp` 与头文件安装到 `external/imgui`；字体已在 `assets/fonts/` 入库，脚本不再复制资源；`external/imgui` 不入库 |
 | `assets/fonts/Roboto-Medium.ttf` / `Roboto-Medium-license.txt` | 面板字体（162,588 B）与许可，与参考资源一致；`source_attribution.txt` 补记来源 |
 | `extensions/CMakeLists.txt` | 固定检查 `external/imgui/imgui.h`，缺失时 `FATAL_ERROR` 并提示运行脚本；ImGui include 目录设为 **PRIVATE**，ImGui 自身的旧代码用 `/w` 静音；`frameworkExtensions` 仍是唯一静态库 |
-| `examples/common/GLFWwindow.*` | UI 光标模式（`GLFW_CURSOR_NORMAL`）、鼠标按键/位置缓存、滚轮累积与 `deltaTime`；UI 模式下关闭相机鼠标视角，`F1` 在示例侧切换 |
+| `extensions/interaction/platform/GLFWwindow.*` | UI 光标模式（`GLFW_CURSOR_NORMAL`）、鼠标按键/位置缓存、滚轮累积与 `deltaTime`；UI 模式下关闭相机鼠标视角，`F1` 在示例侧切换 |
+| `extensions/ui/UIInputAdapter.h` | 把 `InputSnapshot` 转成 `UIInputState`（`mouseDown[0..2]`、`wheel`、`deltaTime`）；`pipeline_statistics` 不再手工拼装 |
 
 隔离边界：`src/` 零 ImGui；示例只 `#include "UIOverlay.h"`，不接触 `imgui.h`；`external/imgui` 是构建期源码依赖（不同于 assimp 的运行期 DLL），由脚本按需拉取，fresh clone 需先执行 `powershell -ExecutionPolicy Bypass -File tools/setup_external.ps1 -Libraries imgui`。UI 的 Vulkan 资源全部经 `TextureImage` / `DeviceMemoryAllocator` 创建；每个 UI 顶点/索引缓冲使用**独立** `vkAllocateMemory`——分配器的子分配会让多个缓冲共享同一 `VkDeviceMemory`，而一个 `VkDeviceMemory` 同一时刻只能 map 一次（VUID-vkMapMemory-memory-00678），共享时 `vkMapMemory`/`vkUnmapMemory` 会连续报错。
 
@@ -4098,7 +4100,8 @@ stencil 示例还会单独抓一张 `0001_stencil-mask.ppm`：它是 depth-stenc
 | 资源与管线 | 9 组 | 资源聚合/两种管线/渲染通道/句柄 | `ShaderAssetGroup`、`GraphicsPipeline`、`ComputePipeline`、`BasicRenderPass`、`VulkanHandle` |
 | 设备资源 | 9 组 | 分配器/缓冲/纹理/输入附件/附件/工具 | `DeviceMemoryAllocator`、`BufferObject`、`TextureImage`、`TextureSamplerCombine`、`InputAttachmentView`、`ImageAttachment` |
 | 配置接口 | 4 个 | 顶点/附件/描述符/compute 配置抽象 | `IVertexInputStateGroup`、`IAttachmentDetail`、`IDescriptorSetDetail`、`ComputeLayoutConfig.h` |
-| 示例公共 | 28 个 | 窗口/相机/几何/纹理/KTX/配置表/模型数据层与加载器/动画采样 | `examples/common/*`（含 `ModelAsset`、`ModelLoader`、`GltfModelLoader`、`ObjModelLoader`、`AssimpModelLoader`、`SkeletonAnimator`、`KtxLoader`） |
+| 交互与 UI | 6 组 | 输入快照/相机策略/GLFW 适配/ImGui 覆盖层 | `InputSnapshot`、`RawInputState`、`CameraController`、`InteractionSystem`、`platform/GLFWwindow`、`UIOverlay` |
+| 示例公共 | 10 个 | 几何/视锥/调试视图/顶点与描述符配置表/字形图集 | `examples/common/*`（`FontAtlas`、`Geometry`、`Frustum`、`DebugViewMode`、`*Config.h`） |
 
 ### 29.2 已实施的优化
 
@@ -4664,3 +4667,4 @@ grep -rn "data/\(models\|textures\|fonts\|levels\|heightmaps\)" --exclude-dir={b
 | 构建 | `.gitignore` + 顶层 `CMakeLists.txt` + `extensions/CMakeLists.txt` + `examples/skeletal_animation/CMakeLists.txt` + `tools/setup_*.ps1` + `assets/fonts/source_attribution.txt` | **三方依赖脚本化（2026-12-12）**：现象：`external/` 共 583 个跟踪文件（约 8.9 MB），glm/glfw 整包入库、assimp/freetype 仅头文件、`tools/setup_imgui.ps1` 从 `D:/Vulkan-samples` 复制 ImGui，assimp DLL 与 freetype.lib 依赖 LearnOpenGL 本机路径；fresh clone 无法独立构建，且预编译库与头文件存在版本错配风险。根因：早期采用「三方源码入库」策略，脚本只做本地复制而非下载/编译。修复：`.gitignore` 改为整体忽略 `/external/`；新增 `tools/setup_common.ps1`（下载、SHA256 校验、解压、CMake 多配置构建）、`tools/setup_external.ps1`（一键/按库调度，支持 `-Clean`）以及 `setup_glm/glfw/freetype/assimp/imgui/tinygltf/tinyobjloader/stb_image.ps1`；锁定 GLM 1.0.2、GLFW 3.4.0、FreeType 2.10.2、assimp 5.4.3、ImGui 1.65、tinygltf v2.4.2（commit 3639a23）、tinyobjloader v1.0.6、stb_image v2.21（commit c963e40），下载缓存 `%TEMP%\render_demo-deps`，重复执行复用；CMake 配置期检查必需头并在缺失时提示运行脚本，移除 `RENDER_DEMO_FREETYPE_DIR` / `RENDER_DEMO_ASSIMP_DIR` 等本机路径探测、固定使用 `external/` 脚本产物，FreeType/GLFW 同时生成 Debug/Release 静态库按配置链接（消除 LNK4098），assimp DLL 固定从 `external/assimp/bin` 发现并把 `RENDER_DEMO_ASSIMP_DLL` 提升到父作用域使 POST_BUILD 拷贝生效；ImGui 脚本改为下载官方 1.65 源码包，不再复制字体；`git rm -r --cached external` 取消 583 个文件的跟踪。验证：`setup_external.ps1 -Clean` 全量重建 rc=0；Release/Debug 全量构建 0 error、0 LNK4098；`model_formats --list` 7 个 loader、`--self-test` 65/65；`model_loading --model assets/models/vampire/dancing_vampire.dae --dump` 45066 顶点/3 贴图；`skeletal_animation --static --dump` 正常；`text_rendering --stats --dump` 墨迹包围盒 0 px 误差；`pipeline_statistics --frames 5 --stats --dump` IA 847746/282582、VS 531864、FS 129021；上述 Debug 运行 0 VUID / 0 Validation Error / 0 Warning。无新增资源 |
 | 重构 | `extensions/interaction/{InputSnapshot.h/.cpp,RawInputState.h,InteractionSystem.h/.cpp}` + `extensions/CMakeLists.txt` + `examples/common/{GLFWwindow.h/.cpp,DebugViewMode.h}` + `examples/{geometryshader/test7,gltfscenerendering/test13,heightmap_terrain/test25,terraintessellation/test11,parallaxmapping/test17,texture/test14,texture3d/test18,texturecubemap/test15,gbuffer/test4,offscreen/test3,particle/test5,pipeline_statistics/test39,stencil/test20,subpasses/test19,breakout/test37}.cpp` | **交互/IO 抽象阶段 1（2026-12-12）**：现象/目标：8 个示例各自实现 `justPressed`，复合键 `EQUAL \|\| KP_ADD` 的边沿语义不统一；`GLFWwindow` 没有统一输入快照。根因：输入采集、边沿检测与消费者直接耦合，且 `isKeyDown` 每次实时查询。修复：新增 `InputSnapshot`（`down/pressed/released/anyPressed`）、`RawInputState` 与 `InteractionSystem`；`GLFWwindow::processInputEvents` 在事件泵之后构建一次快照，新增 `input()/keyPressed()/keyReleased()/anyPressed()`，`isKeyDown` 保持直接 `glfwGetKey` 以维持 47 个示例的读取时序；迁移 test7/13/25/11 的四份函数、test17/14/18/15 的四份 lambda（复合键改用 `anyPressed`），以及 DebugView/F1/stencil/subpasses/breakout 调用点；`DebugViewMode` 增加 `InputSnapshot` 重载。验证：Debug 全量构建 0 error；gbuffer 4 张、text_rendering 2 张、breakout 2 张、pipeline_statistics 1 张 PPM 与阶段 0 基线逐字节一致；`breakout --self-test` 全过；临时 CPU 自测覆盖单键边沿、复合键交接、越界键码，全部通过；0 VUID / 0 Validation Error；`src/` 零改动。无新增脚本或资源 |
 | 重构 | `extensions/interaction/{Camera.h,CameraController.h/.cpp,InteractionSystem.h/.cpp}` + `examples/common/GLFWwindow.h/.cpp` + `examples/breakout/test37.cpp` | **交互/IO 抽象阶段 2（2026-12-12）**：现象/目标：`GLFWwindow::processInputEvents` 内直接读 WASD 并调用 `Camera::ProcessKeyboard`，鼠标回调直接 `ProcessMouseMovement/Scroll`，相机策略与窗口采集耦合。根因：窗口类同时承担 `IUnifiedWindow` 平台适配与第一人称相机驱动。修复：`Camera.h` 以 `git mv` 迁入 `extensions/interaction/`（48 个示例的 `#include "Camera.h"` 不变）；新增 `ICameraController`/`FirstPersonCameraController`，把 WASD、鼠标视角（pitch ±89）、滚轮 Zoom（1..45）、UI 模式跳过视角等行为原样迁入；`InteractionSystem` 持有相机策略并提供 `updateCamera()`；`GLFWwindow` 只采集 `RawInputState`、构建快照并默认调用 `updateCamera()`，新增 `interaction()/setAutoCameraUpdate()`；`GLFWwindow` 允许空相机，breakout 改为传 `nullptr`。验证：Debug 全量构建 0 error；gbuffer/text_rendering/breakout/pipeline_statistics 的 PPM 与阶段 0 基线逐字节一致；`breakout --self-test` 全过；CPU 自测新增 WASD 位移、鼠标 Yaw/Pitch、UI 模式跳过视角、滚轮 Zoom、pitch 钳制、空相机路径，全部通过；simplest/texture 5 s 冒烟与 pipeline_statistics UI `--frames 30 --verify` 0 VUID / 0 Validation Error；`src/` 零改动。无新增脚本或资源 |
+| 重构 | `extensions/interaction/platform/{GLFWwindow.h,GLFWwindow.cpp}` + `extensions/ui/UIInputAdapter.h` + `extensions/CMakeLists.txt` + `CMakeLists.txt` + `examples/pipeline_statistics/test39.cpp` | **交互/IO 抽象阶段 3（2026-12-12）**：现象/目标：`GLFWwindow` 仍留在 `examples/common/`，与“三方库隔离在 extensions”红线不一致；`pipeline_statistics` 仍从 `MouseState/consumeScrollY/deltaTime` 手工拼 `UIInputState`。根因：阶段 2 只迁移了逻辑，平台适配器与 UI 适配器仍在示例胶水层。修复：`GLFWwindow.h/.cpp` 以 `git mv` 迁入 `extensions/interaction/platform/`，`extensions/CMakeLists.txt` 增加 `interaction/platform/*.cpp` 与 PUBLIC include 根；`example_common` 保留 `FontAtlas.cpp` 与 FreeType 策略不变；新增 header-only `UIInputAdapter.h`（`InputSnapshot → UIInputState`，按键索引 0/1/2=左/右/中，dt 下限 1 ms），pipeline_statistics 改为一行适配。48 个示例的 `#include "GLFWwindow.h"` 与 CMake 不变。验证：Debug 全量构建 0 error；gbuffer/text_rendering/breakout/pipeline_statistics(no-ui) PPM 与阶段 0 基线逐字节一致；pipeline_statistics UI `--frames 30 --verify` 返回 0、IA/VS 计数一致；0 VUID / 0 Validation Error；`breakout --self-test` 全过；`src/` 零改动。无新增脚本或资源 |

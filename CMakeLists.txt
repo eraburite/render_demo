@@ -49,8 +49,8 @@ render_demo_require_external("assimp/include/assimp/scene.h")
 # Layering (see DESIGN.md 30).  Each layer only depends on the ones above it:
 #   globalConfig         include dirs / link libs shared by everything
 #   myEngine (src/)      core renderer, no dependency on anything below
-#   frameworkExtensions  model / texture / debug-dump capabilities
-#   example_common       example-side glue (window / camera / configs / font)
+#   frameworkExtensions  interaction / model / texture / debug-dump / UI capabilities
+#   example_common       example-side glue (configs / font atlas)
 #   examples/*           48 demo executables
 # The only link-time third-party SDK dependency is FreeType, kept in
 # example_common behind RENDER_DEMO_HAS_FREETYPE; all dependencies under
@@ -88,11 +88,13 @@ target_link_libraries(myEngine PUBLIC globalConfig)
 # Defined after myEngine because it uses the core's ImageReadback / typedefs.
 add_subdirectory(extensions)
 
-# example_common: example-side glue compiled once (GLFWwindow / FontAtlas).
+# example_common: example-side glue compiled once (FontAtlas).
 # CONFIGURE_DEPENDS re-globs on every build, so adding a .cpp here does not need
 # a manual re-configure.  Linking frameworkExtensions PUBLIC-ly gives all 48
 # examples the extension headers and symbols without touching each example
 # target (add_render_example still links example_common + myEngine + globalConfig).
+# GLFWwindow now lives in extensions/interaction/platform/; its include root is
+# PUBLIC on frameworkExtensions, so examples keep #include "GLFWwindow.h".
 file(GLOB EXAMPLE_COMMON_SRC CONFIGURE_DEPENDS "examples/common/*.cpp")
 add_library(example_common STATIC ${EXAMPLE_COMMON_SRC})
 target_link_libraries(example_common PUBLIC globalConfig frameworkExtensions)

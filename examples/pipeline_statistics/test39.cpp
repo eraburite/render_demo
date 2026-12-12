@@ -32,6 +32,7 @@
 #include "GLFWwindow.h"
 #include "ModelLoader.h"
 #include "RenderCommon.h"
+#include "UIInputAdapter.h"
 #include "UIOverlay.h"
 #include "root_directory.h"
 
@@ -630,18 +631,8 @@ void test(int argc, char **argv)
 
         // ---- ImGui 面板 --------------------------------------------------
         if (ui && uiVisible) {
-            const GLFWwindow::MouseState mouse = window.mouseState();
-            const float deltaTime = std::max(window.deltaTime(), 1.0f / 1000.0f);
-            UIInputState input;
-            input.width = extent.width;
-            input.height = extent.height;
-            input.deltaTime = deltaTime;
-            input.mouseX = static_cast<float>(mouse.x);
-            input.mouseY = static_cast<float>(mouse.y);
-            input.mouseDown[0] = mouse.left;
-            input.mouseDown[1] = mouse.right;
-            input.mouseDown[2] = mouse.middle;
-            input.wheel = static_cast<float>(window.consumeScrollY());
+            const UIInputState input = makeUIInputState(window.input(), extent.width, extent.height);
+            const float deltaTime = input.deltaTime;
 
             ui->beginFrame(input);
             ui->beginPanel("Pipeline statistics", deviceName.c_str(), deltaTime * 1000.0f, 1.0f / deltaTime);
