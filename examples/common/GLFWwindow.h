@@ -42,6 +42,23 @@ public:
     // reports the previous frame's cached state.
     bool isKeyDown(int key) const;
 
+    // UI overlay input.  When enabled the cursor is visible and camera mouse
+    // look is suspended, so ImGui can hover/click the panel.  WASD still moves
+    // the camera.  The overlay reads MouseState/consumeScrollY()/deltaTime()
+    // once per frame.
+    struct MouseState {
+        double x = 0.0;
+        double y = 0.0;
+        bool left = false;
+        bool right = false;
+        bool middle = false;
+    };
+    void setUICursorMode(bool uiMode);
+    bool uiCursorMode() const { return m_uiMode; }
+    MouseState mouseState() const;
+    double consumeScrollY();
+    float deltaTime() const { return m_deltaTime; }
+
     Camera *camera() const { return m_camera.get(); }
     const std::shared_ptr<Camera> &cameraShared() const { return m_camera; }
 
@@ -50,6 +67,7 @@ private:
     void mouseScroll(double xoffset, double yoffset);
     static void framebufferResizeCallback(GLFWwindow *window, int width, int height);
     static void mouseCallback(GLFWwindow *window, double xposIn, double yposIn);
+    static void mouseButtonCallback(GLFWwindow *window, int button, int action, int mods);
     static void scrollCallback(GLFWwindow *window, double xoffset, double yoffset);
 
 private:
@@ -63,4 +81,11 @@ private:
     float m_lastX = 0.0f;
     float m_lastY = 0.0f;
     bool m_firstMouse = true;
+    bool m_uiMode = false;
+    double m_mouseX = 0.0;
+    double m_mouseY = 0.0;
+    bool m_mouseLeft = false;
+    bool m_mouseRight = false;
+    bool m_mouseMiddle = false;
+    double m_scrollY = 0.0;
 };

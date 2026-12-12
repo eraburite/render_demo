@@ -112,7 +112,7 @@ render_demo/
 │   └── ...
 ├── configuration/root_directory.h.in   # 生成 PROJECT_ROOT_PATH 宏
 ├── assets/                         # ===== 资源根（单一根，见 30；diagrams/ 供文档用，不参与运行）=====
-│   ├── models/                     # 迁移示例的模型：glTF（suzanne / deer / sphere / armor / plane / cube / teapot / samplebuilding + glass）、backpack/{obj,mtl,diffuse.jpg,normal.png,specular.jpg}（见 15 / 31.3）、planet/（见 19）、vampire/{dancing_vampire.dae,textures/}（见 18）、formats/{sample.pmx,pmd,x,vmd}（见 16）
+│   ├── models/                     # 迁移示例的模型：glTF（suzanne / deer / sphere / teapot / torusknot / venus / armor / plane / cube / samplebuilding + glass；其中 torusknot/venus 供 pipeline_statistics 的完整场景，见 25.2）、backpack/{obj,mtl,diffuse.jpg,normal.png,specular.jpg}（见 15 / 31.3）、planet/（见 19）、vampire/{dancing_vampire.dae,textures/}（见 18）、formats/{sample.pmx,pmd,x,vmd}（见 16）
 │   ├── textures/                   # awesomeface / container2（+specular）；KTX（metalplate01 / yokohama cubemap / texturearray / rocks 颜色+法线高度 / colored_glass，见 11）；breakout/ 12 张精灵与粒子贴图（见 24.3）
 │   ├── fonts/                      # Antonio-Bold.ttf + SIL OFL 许可（文字渲染的字形来源，见 23.2）
 │   ├── heightmaps/                 # iceland_heightmap.png（见 19）
@@ -207,7 +207,7 @@ render_demo/
 │   ├── text_rendering/{test36.cpp,shader/}                  # FreeType 字形图集 + 单次实例化绘制（见 23）
 │   ├── breakout/{test37.cpp,shader/}                        # 2D 打砖块：离屏 MSAA + 实例化精灵 + 后处理（见 24）
 │   ├── occlusion_query/{test38.cpp,shader/}                # 遮挡查询：深度剔除后统计通过样本数（见 25.2）
-│   ├── pipeline_statistics/{test39.cpp,shader/}            # 管线统计查询：6 个计数器与 CPU 绘制表对拍（见 25.2）
+│   ├── pipeline_statistics/{test39.cpp,shader/}            # 管线统计查询：8 个计数器 + ImGui 面板与 CPU 绘制表对拍（见 25.2）
 │   ├── instancing/{test40.cpp,shader/}                     # 双 vertex binding：binding 1 逐实例属性（见 25.3）
 │   ├── model_formats/{test41.cpp,shader/}                  # PMX/PMD/XFile/VMD 加载框架与验证（见 16）
 │   ├── raytracing_basic/{test42.cpp,shader/}               # RT 管线最小闭环：BLAS/TLAS + SBT + traceRays（见 27.3）
@@ -1228,7 +1228,7 @@ Model m = loadModel(PROJECT_ROOT_PATH "/assets/models/deer.gltf"); // 扩展名�
 - 构建前需清掉 shell 里的代理变量（`unset https_proxy http_proxy HTTPS_PROXY HTTP_PROXY ALL_PROXY all_proxy`），否则 MSBuild 的自定义 build 步骤会以 MSB6001 失败。
 - 这些示例是交互式窗口，冒烟测试的做法是启动后运行若干秒再终止，从 stdout 里 grep `VUID` 与前述统计行；`particle` 额外支持 `--frames N` 自退出。
 
-**交互入口一览**（无 ImGui，全部是键盘 + CLI，且每个示例只暴露必要的几个）：
+**交互入口一览**（这批示例无 ImGui，全部是键盘 + CLI，且每个示例只暴露必要的几个；pipeline_statistics 的 ImGui 面板见 25.2）：
 
 | 示例 | 键盘 | 命令行 |
 | --- | --- | --- |
@@ -3050,7 +3050,7 @@ LTC（linearly transformed cosines）把 GGX 波瓣用 3×3 矩阵 `M` 变换成
 - **描述符资源**（UBO / SSBO / 纹理）：`CreatePipeline` **之前**加入 asset（否则描述符集里不会有它，见 17.6）；
 - **管线输入**（顶点 / 索引）：`CreatePipeline` **之后**上传（资源此刻才存在）。
 
-两条看似矛盾，其实是同一件事的两面：先有资源，再上传数据——而顶点缓冲的资源恰好是建管线时才被创建的。
+两条看似矛盾，其实是同一件事的两面：先有资源，再上传数据——而顶点缓冲的资源恰好是建管线时才被创建的。pipeline_statistics 的 UI 迁移再次踩到这一约束：先上传几何、后建管线，结果输入缓冲在管线创建时被换成空缓冲——IA 计数仍等于索引数，但 VS/FS 几乎归零、画面全黑（见附录 A 2026-12-12 记录）。
 
 ### 22.6 验证与确定性
 
@@ -3474,12 +3474,13 @@ recordPass([ beginQuery → draws → endQuery ]) → endRecording →
 submitFrame → fetchBlocking → presentFrame
 ```
 
-结果每帧用 `VK_QUERY_RESULT_WAIT_BIT` 阻塞读取（与参考的 `getQueryResults()` 一致），这样下一帧的 `resetQueryPool` 不会和 GPU 正在写的结果竞争；代价是每帧等一次 GPU，对调试/验证示例可以接受。生产场景改用 `fetch()` + 延迟一帧读取即可。
+读取策略分两种：occlusion 示例仍每帧 `fetchBlocking()`；pipeline_statistics 在帧循环里用 `fetch()`（`eWithAvailability`）非阻塞更新显示值，`--verify` / `--stats` 退出前再 `fetchBlocking()` 取最终精确值。参考的 `getQueryResults()` 本身不等待，因此非阻塞路径更接近参考；只有需要精确末帧计数时才阻塞。
 
 两个示例：
 
 - **test38 `occlusion_query`**（参考 `examples/occlusionquery`）：一个遮挡板先写入深度，两个测试物体各包一个 occlusion query。物体 A 完全在板后 → 0；物体 B 在板旁 → 非 0。`--no-occluder` 移走遮挡板后两个查询都非 0。`--verify` 校验这个关系。
-- **test39 `pipeline_statistics`**（参考 `examples/pipelinestatistics`）：单 query 开启 6 个统计位（IA vertices / IA primitives / VS invocations / clipping invocations / clipping primitives / FS invocations）。`--objects N` 画 N 个非索引立方体，`--verify` 把前 3 个计数器与 CPU 预测 `36*N` / `12*N` / `36*N` 逐项对拍。结果数组按统计位从低到高排列，这正是 `QueryPool::counterCount()` 与示例下标约定的依据。
+- **test39 `pipeline_statistics`**（参考 `examples/pipelinestatistics`）：迁移完整场景——启动时加载全部 4 个 glTF 模型（sphere / teapot / torusknot / venus，与参考一致），`--object` 决定初始选择（默认 venus）；用**逐 draw push constant** 绘制 `gridSize × gridSize` 网格（默认 3×3；每个单元一个 draw，y 外层/x 内层与参考一致）。参考的 ImGui 面板由新增的 `extensions/ui/UIOverlay` 复刻（ImGui 1.65 + `Roboto-Medium.ttf` + `ui.vert/frag`）：标题、设备名、ms/frame、Settings（Object type / Grid size / Cull mode / Blending / Wireframe / Tessellation / Discard）与 8 行统计；UI 在 `vkCmdEndQuery` 之后、同一 render pass 内绘制，因此不进入计数器。`F1` 显示/隐藏面板并切换光标模式，UI 设置变化后才重建缓存；`--no-ui` 保留无 UI 的 CLI 路径。渲染通路逐项对齐参考：模型按 `PreTransformVertices + FlipY` 处理（不做去重/法线生成/归一化）；相机初始视图与参考 firstperson 矩阵等价；投影 60°/0.1/256、Vulkan [0,1] 深度且不翻 Y；交换链 `B8G8R8A8_UNORM`；shader 逐字对齐（含 alpha 0.5）；深度比较 `LESS_OR_EQUAL`，混合因子与参考相同。示例要求 `tessellationShader` / `fillModeNonSolid`，query **固定 8 个统计位**（IA vertices / IA primitives / VS invocations / clipping invocations / clipping primitives / FS invocations / tess control patches / tess eval invocations），UI 因此始终显示 8 行；未开细分时两个 tess 计数为 0，与参考在支持细分的设备上一致。`--verify` 用「索引数 × 网格实例数」校验 IA vertices / IA primitives；细分时额外要求两个 tess 计数非零。窗口默认（`--frames 0`）一直运行到关窗，只有显式 `--frames N` 才按帧数退出。结果数组按统计位从低到高排列，这正是 `QueryPool::counterCount()` 与示例下标约定的依据。**上传顺序**：顶点/索引设备缓冲只在 `CreatePipeline()` 中创建（与 22.5 同一约束），因此必须先建管线、再上传几何；UI 改设置重建管线时输入缓冲会被替换为空缓冲，示例在重建后对所选模型重新上传（详见附录 A 2026-12-12 记录）。
+- **框架补齐**：`GraphicsPipelineConfig` 新增 `rasterizerDiscardEnable`（默认 false），映射到 `VkPipelineRasterizationStateCreateInfo`；`DrawRange` 新增可选逐 draw push constant（参考的单元偏移）；`DeviceRequirement` 新增 `swapchainFormat`（默认 sRGB，本示例用 `B8G8R8A8_UNORM`）；`ImageDump` 新增 `alphaIsCoverage` 开关（参考 shader 的 alpha 0.5 不再被当成“未覆盖”）。discard 管线同时省略 frag stage，避开 VUID-VkGraphicsPipelineCreateInfo-pStages-06894。
 
 实测（800×600）：
 
@@ -3523,7 +3524,7 @@ submitFrame → fetchBlocking → presentFrame
 | 示例 | 主程序 | 查询/绑定 | CLI |
 | --- | --- | --- | --- |
 | occlusion_query | test38.cpp | 2 × occlusion query | `--no-occluder` / `--verify` / `--stats` / `--frames` / `--dump` / `--dump-after` |
-| pipeline_statistics | test39.cpp | 1 × pipeline-statistics query（6 计数器） | `--objects 1..4` / `--verify` / `--stats` / `--dump` |
+| pipeline_statistics | test39.cpp | 1 × pipeline-statistics query（固定 8 计数；UI 绘制在 `vkCmdEndQuery` 之后） | `--object sphere\|teapot\|torusknot\|venus` / `--grid 1..10` / `--cull` / `--blend` / `--wireframe` / `--tessellation` / `--discard` / `--no-ui` / `--frames` / `--verify` / `--stats` / `--dump`；运行时 UI（`F1` 开关） |
 | instancing | test40.cpp | 2 个 vertex binding（0 逐顶点、1 逐实例） | `--instances 1..4096` / `--seed` / `--verify` / `--stats` / `--dump` |
 
 三者共用同一套约定：固定 `--frames` 上限、`--dump` 在 `--dump-after` 帧抓交换链帧后退出、`--verify` 做 GPU/CPU 对拍、固定种子保证两次运行逐字节相同。shader 都是构建期由 `vulkan_compile_shader` 编成 `shader/*.hpp`。
@@ -3534,8 +3535,10 @@ submitFrame → fetchBlocking → presentFrame
 | --- | --- |
 | 全量构建 | **40 个示例** + `myEngine` + `example_common`：0 error；链接阶段仍有仓库原有的 `LNK4098` 警告，与本轮改动无关 |
 | 新示例 | 三个 `--verify` 全通过；`--dump` PPM 均值与目视检查见 25.2 / 25.3；确定性 MD5 两次一致 |
-| 开关差异 | occlusion `--no-occluder` 25.9% 像素；statistics `--objects` 计数线性；instancing `--instances` 画面覆盖率单调上升 |
+| 开关差异 | occlusion `--no-occluder` 25.9% 像素；pipeline_statistics 的 `--object` / `--grid` / `--cull` / `--tessellation` / `--discard` 组合均通过 `--verify`；instancing `--instances` 画面覆盖率单调上升 |
 | Validation | 三个新示例各 0 VUID；40 个示例全量回归 0 VUID（见下表） |
+| pipeline_statistics 二次迁移（2026-12-12） | 18 组变体（4 模型 / grid 1/3/5 / 4 剔除 / 混合 / 线框 / 细分 / 丢弃及组合）全部通过；IA/VS/clipping 与参考截图逐项一致（847746 / 282582 / 531864），FS 129021 vs 参考 129024；标准 Validation 与同步校验 hazard = 0；`--frames 300` 按 300 帧退出，默认窗口 5 s 后仍存活（见附录 A） |
+| pipeline_statistics UI 迁移（2026-12-12） | 启动即加载 4 模型、固定 8 位查询；UI 面板与参考布局一致（Vulkan Example / 标题 / 设备名 / ms/frame / Settings / 8 行统计），`F1` 与 `--no-ui` 均验证；`--no-ui` 与 UI 路径计数器相同（847746 / 282582 / 531864，FS 129021）；脚本化运行时设置回归（wireframe→sphere→grid5→tess→discard→关-所有→blend）最终 IA 338400 / primitives 112800 精确匹配；16 组 CLI 变体 `--dump --verify` 全通过且 0 VUID；UI 顶点/索引缓冲改独立内存后 map/unmap VUID 归零（见附录 A） |
 
 全量回归按 `--dump --dump-after 1` 逐个跑（不支持该开关的用短窗口超时），统计每个日志里的 `VUID|Validation Error`：
 
@@ -3553,10 +3556,11 @@ submitFrame → fetchBlocking → presentFrame
 | 设备扩展与动态管线状态 | conditionalrender、conservativeraster、descriptorindexing、dynamicrendering、dynamicstate、graphicspipelinelibrary、inlineuniformblocks、meshshader、multiview、pushdescriptors、variablerateshading、texturesparseresidency（7） | 多数要 `pNext` 链与扩展入口；`dynamicrendering` 更是要求绕过 `VkRenderPass`，与 `IRenderPass` 抽象冲突 |
 | 间接绘制 / 多视口 / 独立 sampler / 运行时 mip | indirectdraw、viewportarray、texturemipmapgen（+ specializationconstants/viewportarray 的多视口）、vertexattributes（4） | 15.7 剩下的硬前置；`vertexattributes` 的多 binding 前置已由 25.3 补齐 |
 | compute 家族与组合场景 | computecloth、computecullandlod、computenbody、computeparticles、deferredshadows、vulkanscene（9） | 框架已有 `ComputePipeline` / `CmdOpComputeDispatch`，缺的是多缓冲乒乓与间接派发 |
-| headless / UI / 纯演示 | computeheadless、renderheadless、imgui、debugmarker、gears（5） | 框架以 `IUnifiedWindow` + GLFW 为前提，且没有 UI 层；与渲染能力正交 |
-| 查询池实现边界 | — | 只覆盖 occlusion / pipeline-statistics；timestamp 仍是 `SequenceBase` 的旧池；每帧 WAIT 阻塞读取未做延迟异步化 |
+| headless / UI / 纯演示 | computeheadless、renderheadless、imgui、debugmarker、gears（5） | 框架以 `IUnifiedWindow` + GLFW 为前提；UI 层已由 `extensions/ui` 提供（test39 使用），但 headless 与这些示例的窗口/录制抽象仍未迁移 |
+| 查询池实现边界 | — | 只覆盖 occlusion / pipeline-statistics；timestamp 仍是 `SequenceBase` 的旧池；occlusion 每帧 WAIT 阻塞，pipeline_statistics 已改为 `fetch()` 非阻塞显示 + 最终 WAIT |
+| pipeline_statistics UI 边界 | — | 面板依赖 `external/imgui`（`tools/setup_imgui.ps1` 拉取，不入库）与 `assets/fonts/Roboto-Medium.ttf`；只覆盖鼠标左/中/右键、滚轮与 `F1` 开关，无键盘导航、DPI 缩放与独立 overlay pass；UI 与场景共用 render pass，绘制在 `vkCmdEndQuery` 之后。相机初始视图与参考 firstperson 矩阵逐值等价（lookAt eye (3,-1,2.75)），但 WASD/鼠标沿用本项目 Camera，UI 模式禁用鼠标视角 |
 | 多 binding 实现边界 | — | 固定绑定 0（逐顶点）+ 1（逐实例）、固定 `InstanceData` 48 B stride；更多槽位或自定义 stride 要继续扩展 `VertexInputAtlas` |
-| 窗口缩放 | — | 三个新示例都用固定 800×600 启动 extent，与参考一致；resize 时投影按当前 extent 重算，但离屏/查询资源未重建 |
+| 窗口缩放 | — | pipeline_statistics 用 1280×720（参考默认），occlusion/instancing 用 800×600；resize 时投影按当前 extent 重算，但离屏/查询资源未重建 |
 
 ---
 
@@ -3649,6 +3653,21 @@ submitFrame → fetchBlocking → presentFrame
 | 三个能力共处一个库 | 由 26.2 的实现宏约束决定；若将来拆库，需先把 stb / tinygltf 的实现抽成独立 `detail` TU |
 
 > **历史路径说明**：附录 A 与第 10–16 章的改动记录里出现的 `examples/common/ModelLoader.*`、`examples/common/ImageDump.*` 等路径描述的是**当时**的位置；本轮之后这些文件位于 `extensions/model|texture|debug/`，历史叙述不改写，按此映射理解。
+
+### 26.7 后续：UIOverlay（ImGui 1.65）也放在拓展层
+
+pipeline_statistics 的参考面板需要一个即时 UI 渲染器。实现放在 `extensions/ui/`，ImGui 仍然不进 `src/`、也不被任何示例直接 include：
+
+| 文件 | 作用 |
+| --- | --- |
+| `extensions/ui/UIOverlay.h/.cpp` | 对外的 `CreateInfo` / `UIInputState` 与面板 API（`beginFrame` / `beginPanel` / `header` / `checkBox` / `sliderInt` / `comboBox` / `text` / `draw`）；内部创建 ImGui 上下文、字体图集（`TextureImage` + 一次性提交）、字体采样器描述符、UI 图形管线与逐帧 host-visible 顶点/索引缓冲 |
+| `extensions/ui/shader/ui.vert/.frag` | 由 `vulkan_compile_shader` 构建期编成 `ui_vert.hpp` / `ui_frag.hpp`（`ui_shader` 命名空间），与示例 shader 同一机制 |
+| `tools/setup_imgui.ps1` | 校验 `D:/Vulkan-samples/external/imgui` 的 ImGui 1.65，复制 `imgui.cpp` / `imgui_draw.cpp` / `imgui_widgets.cpp` 与头文件到 `external/imgui`，并把 `Roboto-Medium.ttf` 与 Apache 2.0 许可复制到 `assets/fonts/`；脚本可入库，`external/imgui` 不入库 |
+| `assets/fonts/Roboto-Medium.ttf` / `Roboto-Medium-license.txt` | 面板字体（162,588 B）与许可，与参考资源一致；`source_attribution.txt` 补记来源 |
+| `extensions/CMakeLists.txt` | 固定检查 `external/imgui/imgui.h`，缺失时 `FATAL_ERROR` 并提示运行脚本；ImGui include 目录设为 **PRIVATE**，ImGui 自身的旧代码用 `/w` 静音；`frameworkExtensions` 仍是唯一静态库 |
+| `examples/common/GLFWwindow.*` | UI 光标模式（`GLFW_CURSOR_NORMAL`）、鼠标按键/位置缓存、滚轮累积与 `deltaTime`；UI 模式下关闭相机鼠标视角，`F1` 在示例侧切换 |
+
+隔离边界：`src/` 零 ImGui；示例只 `#include "UIOverlay.h"`，不接触 `imgui.h`；`external/imgui` 是构建期源码依赖（不同于 assimp 的运行期 DLL），由脚本按需拉取，fresh clone 需先执行 `powershell -ExecutionPolicy Bypass -File tools/setup_imgui.ps1`。UI 的 Vulkan 资源全部经 `TextureImage` / `DeviceMemoryAllocator` 创建；每个 UI 顶点/索引缓冲使用**独立** `vkAllocateMemory`——分配器的子分配会让多个缓冲共享同一 `VkDeviceMemory`，而一个 `VkDeviceMemory` 同一时刻只能 map 一次（VUID-vkMapMemory-memory-00678），共享时 `vkMapMemory`/`vkUnmapMemory` 会连续报错。
 
 ## 27. 硬件光线追踪：设备协商 + `extensions/raytracing/` + 7 个示例
 
@@ -3990,8 +4009,8 @@ python tools/gltf2obj.py assets/models/deer.gltf /tmp/deer.obj             # 用
                                                         # 遮挡板挡住一个物体：hidden=0 / visible>0
 ./build/examples/occlusion_query/occlusion_query --no-occluder --verify --dump
                                                         # 移走遮挡板：两个查询都非零
-./build/examples/pipeline_statistics/pipeline_statistics --objects 3 --verify --stats --dump
-                                                        # 6 个计数器，IA/VS 计数与 3 个立方体精确对拍
+./build/examples/pipeline_statistics/pipeline_statistics --object venus --grid 3 --verify --stats --dump
+                                                        # 4 个模型可选；IA 计数与「索引数 × 网格实例数」精确对拍
 ./build/examples/instancing/instancing --instances 512 --verify --stats --dump
                                                         # 双 vertex binding，回读逐实例 VBO
 ./build/examples/instancing/instancing --instances 4096 --seed 7 --dump
@@ -4620,4 +4639,6 @@ grep -rn "data/\(models\|textures\|fonts\|levels\|heightmaps\)" --exclude-dir={b
 | 验证 | `examples/` 下 12 个同源示例 | **空输入管线回归（2026-12-11）**：对全部其余 `emptyInput=true` 示例（bloom / deferred / gbuffer / hdr / offscreen / shadow_mapping / ssao / subpasses / particle / compute_shader / physically_based_bloom / text_rendering）重新构建并脚本化运行：`--dump`（gbuffer/offscreen 用 `--view 0 --capture 3`，particle 用 `--frames 60 --verify`）。全部返回码 0、**0 VUID / 0 Validation Error**，各例均实际产出 dump 回读结果；particle 8192 粒子全部更新、text_rendering 墨水包围盒零误差。确认空输入分支未改变各例渲染结果，无新增脚本或资源 |
 | 修复 | `examples/common/AttachmentDetailConfig.h` + `examples/oit/test22.cpp` | **oit（2026-12-12）**：现象：OIT pass 声明 `swapChainSized=true`，所有 in-flight 帧共用一套离屏附件（启动日志 `x1 frame set(s)`），开启同步校验的 shader 访问启发式与 submit-time validation 后报两类冲突：① `vkCmdDraw` 采样 opaque 时与 `vkCmdEndRenderPass` 的 layout 转换 READ_AFTER_WRITE（binding 0）；② 下一帧 `vkCmdNextSubpass` 对 accum/reveal 的转换+clear 与上一帧 screen pass 的采样读 WRITE_AFTER_READ。根因：subpass 依赖不完整——`EXTERNAL→0` 只覆盖 subpass 0，且源作用域缺 `FRAGMENT_SHADER`/`SHADER_READ`；accum/reveal 首次使用于 subpass 1，缺 `EXTERNAL→1`；opaque 只被 subpass 0 使用（subpass 1 仅 preserve），缺 `0→EXTERNAL` 释放其写入与结尾转换。修复：补全 `OitAttachmentDetail` 的三处依赖（扩大 `EXTERNAL→0` 源作用域；新增 `EXTERNAL→1`；新增 `0→EXTERNAL`），保留原有 `0→1`/`1→EXTERNAL`；两个源文件加 UTF-8 BOM，使 MSVC 在 codepage 936 下正确解析新增中文注释；未改 `src/`。验证：Debug/Release 重编 0 error；同步校验连跑 8 帧 hazard=0；默认/关深度/反序 dump 哈希保持 `0x53a818c42425e3a3`/`0x756bb90821cd8703`，反序 PPM 逐字节一致；resize 1024×600 两序 hash `0xe671d967d6d804df` 且逐字节一致；标准 Validation 0 VUID / 0 Error。无新增脚本或资源 |
 | 修复 | `examples/particle/test5.cpp` | **particle（2026-12-12）**：现象：开启 `syncval_shader_accesses_heuristic` + submit-time validation 后，60 帧运行每帧在 `vkQueueSubmit` 报 `vkCmdCopyBuffer`（graphics 队列）与 `vkCmdDispatch`（compute 队列）的 WRITE_AFTER_READ；默认 Validation 为 0 错误。根因：本帧参数 UBO 的 `frameSync` 被录进 graphics 命令缓冲，而 compute 提交先于 graphics，dispatch 读到上一帧（首帧为未上传）的参数；graphics 的拷贝又在 `computeFinished` 信号量的 `VertexInput` 等待阶段之外执行。修复：把 `frameSync` 移到 `beginComputeRecording()` 内、dispatch 之前（与 compute_shader 一致），拷贝后的 transferWrite→shaderRead 屏障由 `BufferObject::recordCopyFromStagingToDevice` 提供；`test5.cpp` 加 UTF-8 BOM 以解析新增中文注释；仅改示例，未动 `src/`。验证：同步校验 60 帧 hazard=0；`--frames 1 --verify` untouched 0/8192（证明首帧即用本帧参数）；`--local-size 96/256/1024` 各 60 帧 untouched 0；标准 Validation 0 VUID / 0 Error；Debug/Release 重编 0 error。无新增脚本或资源 |
+| 重构 | `examples/pipeline_statistics/{test39.cpp,shader/,CMakeLists.txt}` + `src/{GraphicsPipeline.*,typedefs.h,SwapChain.*,RenderManager.cpp}` + `extensions/debug/ImageDump.*` + `assets/models/{torusknot,venus}.gltf` | **pipeline_statistics（2026-12-12）**：现象：示例默认 120 帧后自行关窗；场景只画 1~4 个平色立方体（默认 1 个在视锥左缘），与参考的 4 模型网格完全不同。根因：首版迁移只做了查询对拍的最小场景；`Options.frames` 默认 120 且循环无条件按该帧数 break；参考的模型加载/网格/相机/交换链颜色通路/光照/细分/线框/混合/丢弃/剔除逻辑均未迁移。修复：按 `D:/Vulkan-Samples/examples/pipelinestatistics` 逐项复刻——模型 `PreTransformVertices + FlipY`（不去重、不生成法线/切线、不归一化）；每网格单元一个 draw，逐 draw push `vec3` 偏移（`(i - grid/2) * 2.5`，y 外层/x 内层）；相机用参考 firstperson 矩阵的等价 lookAt（eye `(3,-1,2.75)`、yaw `-136.5°`、pitch `15.25°`）；投影 `60°/0.1/256`、Vulkan [0,1] 深度且不翻 Y；交换链 `B8G8R8A8_UNORM`（`DeviceRequirement::swapchainFormat`）；shader 逐字对齐（alpha 0.5）；clear color `(0.025,0.025,0.025)`、深度 `LESS_OR_EQUAL`、混合因子与参考一致；`ImageDump` 增加 `alphaIsCoverage`（本示例关闭，避免 alpha 0.5 被写成黑色）；discard 管线省略 frag stage 绕开 VUID-06894；新增 scene.tesc/scene.tese；query 默认 6 位、细分时 8 位，`--verify` 用索引数 × 实例数对拍 IA 计数；默认 `frames=0` 运行到关窗。新增资源：`assets/models/torusknot.gltf`（93,170 B）与 `venus.gltf`（1,484,113 B），与 `D:/Vulkan-samples/data/models` 逐字节一致；sphere/teapot 原已存在。验证：Debug/Release 0 error、全量 Debug 构建 0 error；默认画面与参考截图（去掉 ImGui 面板）目视一致；UIOverlay 审计确认参考面板为 ImGui 1.65、绘制在 `vkCmdEndQuery` 之后，不进入计数器，本工程无 ImGui/UI 层故面板未迁移（需新增依赖与字体/ui 着色器）；IA/VS/clipping 与参考截图逐项一致（847746 / 282582 / 531864），FS 129021 vs 参考 129024；18 组变体 `--dump --verify` 全通过；细分 patches=282582、evaluations=1130328（grid 3 venus）；`--frames 300` 按 300 帧退出，默认窗口 5 s 后仍存活；标准 Validation 与同步校验（shader 启发式 + submit-time）全部 0 VUID / hazard；OIT 回归 hash 保持 `0x53a818c42425e3a3`。无新增脚本 |
+| 重构 | `examples/pipeline_statistics/test39.cpp` + `extensions/ui/{UIOverlay.h,UIOverlay.cpp,shader/ui.vert,shader/ui.frag}` + `extensions/CMakeLists.txt` + `examples/common/GLFWwindow.{h,cpp}` + `tools/setup_imgui.ps1` + `assets/fonts/{Roboto-Medium.ttf,Roboto-Medium-license.txt,source_attribution.txt}` | **pipeline_statistics UI（2026-12-12）**：现象与根因：① 参考的 ImGui 面板此前未迁移（工程无 UI 层）；② 首次接入 UIOverlay 后场景全黑——IA vertices/primitives 仍为 847746/282582，但 VS invocations=8838、FS=0。根因是几何上传早于 `CreatePipeline()`：顶点/索引设备缓冲在 `CreatePipeline()` 中才创建，`CmdSyncDevice::OnUpdateRawData` 找不到输入资源而静默丢弃数据，随后管线创建出空缓冲（索引全 0 的退化三角形），故 IA 计数正常而 VS/FS 归零；③ UI 顶点/索引缓冲原先经分配器子分配共享同一 `VkDeviceMemory`，持久映射触发 VUID-vkMapMemory-memory-00678 与 VUID-vkUnmapMemory-memory-00689。修复：启动时先建 asset/描述符，`refreshDraw()` 内先 `CreatePipeline`（创建输入缓冲）再 `uploadModel()`；UI 改设置重建管线后清空 pipeline 缓存并对所选模型重新上传，object 切换则复用已建管线并按需上传；UI 顶点/索引缓冲改为每个缓冲独立 `vkAllocateMemory`；`UIOverlay` 一次性提交检查 `vkQueueSubmit` 返回值。实现：新增 `extensions/ui/UIOverlay`（ImGui 1.65 上下文/风格、Roboto 字体图集、字体描述符、UI 管线、逐帧 host-visible 缓冲）与 ui.vert/frag；CMake 在 `external/imgui/imgui.h` 缺失时 FATAL_ERROR 并提示脚本，ImGui include 为 PRIVATE、其源码 `/w`；`GLFWwindow` 增加 UI 光标模式、鼠标按键/位置/滚轮与 `deltaTime`；示例接入面板（Object/Grid/Cull/Blending/Wireframe/Tessellation/Discard + 8 行统计）、`F1` 开关与 `--no-ui`，UI 绘制在 `vkCmdEndQuery` 之后；4 模型启动加载、query 固定 8 位。验证：Debug/Release 0 error；`--no-ui` 与 UI 路径计数器一致（847746 / 282582 / 531864，FS 129021），dump 均值 0.0847836；UI 路径 0 VUID；16 组 CLI 变体全通过（细分 patches=282582、evaluations=1130328；discard 的 clipping/FS=0）；脚本化运行时设置切换（wireframe→sphere→grid5→tess→discard→关-所有→blend）最终 IA 338400 / primitives 112800 精确匹配、0 VUID；`--frames 12` 面板与场景截图确认（球体 5×5、Cull None、Blending 勾选）。新增脚本 `tools/setup_imgui.ps1`（同时复制字体许可）；新增资源 `assets/fonts/Roboto-Medium.ttf`（162,588 B）、`Roboto-Medium-license.txt`，并更新 `source_attribution.txt`；`external/imgui` 由脚本生成、不入库 |
 

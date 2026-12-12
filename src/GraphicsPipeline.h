@@ -1,4 +1,5 @@
-#pragma once
+﻿#pragma once
+#include <array>
 #include <functional>
 #include <memory>
 #include <string>
@@ -85,6 +86,9 @@ struct GraphicsPipelineConfig {
     vk::CullModeFlags cullMode = vk::CullModeFlagBits::eNone;
     vk::FrontFace frontFace = vk::FrontFace::eCounterClockwise;
     float lineWidth = 1.0f;
+    // 参考 Vulkan-Samples pipelinestatistics 的 Discard 开关：光栅化前丢弃所有
+    // 图元。默认 false，既有示例的管线状态逐字节不变。
+    bool rasterizerDiscardEnable = false;
     // 0 disables the tessellation state entirely.  >0 adds a
     // VkPipelineTessellationStateCreateInfo with that many control points per
     // patch (requires VK_PRIMITIVE_TOPOLOGY_PATCH_LIST and the
@@ -172,6 +176,12 @@ struct DrawRange {
     uint32_t indexCount = 0; // 0 = runs to the end of the bound index buffer
     uint32_t baseVertex = 0;
     uint32_t firstInstance = 0;
+    // 可选：本 draw 之前推送的顶点阶段常量。参考 pipelinestatistics 的 9 个
+    // 网格单元各有一个 vec3 偏移；逐 draw 推送才能复刻它的 draw 结构（也是
+    // VS invocation 计数能对上的前提）。hasPushConstant=false 时沿用管线
+    // 绑定时由 asset 推送的常量。
+    std::array<float, 3> pushConstant{};
+    bool hasPushConstant = false;
 };
 
 class GraphicsPipeline {

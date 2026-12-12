@@ -11,7 +11,8 @@ class IUnifiedWindow;
 class SwapChain {
 public:
     SwapChain(std::shared_ptr<vk::Device> device, IUnifiedWindow &window, const QueueFamilyIndices &queueFamilyIndices,
-              const SwapChainSupportDetails &swapChainSupport, const std::shared_ptr<vk::SurfaceKHR> &surface);
+              const SwapChainSupportDetails &swapChainSupport, const std::shared_ptr<vk::SurfaceKHR> &surface,
+              vk::Format preferredFormat = vk::Format::eB8G8R8A8Srgb);
     ~SwapChain();
 
     const std::shared_ptr<vk::Extent2D> &getExtent2D() const { return m_swapChainExtent; }
@@ -53,6 +54,7 @@ private:
     std::vector<vk::Image> m_swapChainImages;
     std::shared_ptr<vk::Format> m_swapChainImageFormat;
     std::shared_ptr<vk::Extent2D> m_swapChainExtent;
+    vk::Format m_preferredFormat = vk::Format::eB8G8R8A8Srgb;
     std::vector<std::shared_ptr<vk::ImageView>> m_swapChainImageViews;
     std::vector<std::shared_ptr<vk::Framebuffer>> m_swapChainFramebuffers;
 };

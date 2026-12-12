@@ -26,6 +26,23 @@ void GLFWwindow::mouseCallback(GLFWwindow *window, double xposIn, double yposIn)
     }
 }
 
+void GLFWwindow::mouseButtonCallback(GLFWwindow *window, int button, int action, int mods)
+{
+    (void)mods;
+    auto *app = reinterpret_cast<GLFWwindow *>(glfwGetWindowUserPointer(window));
+    if (app == nullptr) {
+        return;
+    }
+    const bool down = action == GLFW_PRESS;
+    if (button == GLFW_MOUSE_BUTTON_LEFT) {
+        app->m_mouseLeft = down;
+    } else if (button == GLFW_MOUSE_BUTTON_RIGHT) {
+        app->m_mouseRight = down;
+    } else if (button == GLFW_MOUSE_BUTTON_MIDDLE) {
+        app->m_mouseMiddle = down;
+    }
+}
+
 void GLFWwindow::scrollCallback(GLFWwindow *window, double xoffset, double yoffset)
 {
     (void)xoffset;
@@ -52,11 +69,14 @@ GLFWwindow::GLFWwindow(uint32_t width, uint32_t height, std::shared_ptr<Camera> 
     glfwSetWindowUserPointer(m_window, this);
     glfwSetFramebufferSizeCallback(m_window, framebufferResizeCallback);
     glfwSetCursorPosCallback(m_window, mouseCallback);
+    glfwSetMouseButtonCallback(m_window, mouseButtonCallback);
     glfwSetScrollCallback(m_window, scrollCallback);
     glfwSetInputMode(m_window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
 
     m_lastX = static_cast<float>(width) / 2.0f;
     m_lastY = static_cast<float>(height) / 2.0f;
+    m_mouseX = static_cast<double>(width) / 2.0;
+    m_mouseY = static_cast<double>(height) / 2.0;
 }
 
 GLFWwindow::~GLFWwindow()
@@ -188,6 +208,11 @@ void GLFWwindow::processInputEvents(float &currentTime)
 
 void GLFWwindow::mouseMovement(double xposIn, double yposIn)
 {
+    m_mouseX = xposIn;
+    m_mouseY = yposIn;
+    if (m_uiMode) {
+        return; // the cursor belongs to the UI overlay
+    }
 #ifdef RENDER_DEMO_GLFW_HAS_CAMERA
     if (!m_camera) {
         return;
@@ -215,11 +240,53 @@ void GLFWwindow::mouseMovement(double xposIn, double yposIn)
 void GLFWwindow::mouseScroll(double xoffset, double yoffset)
 {
     (void)xoffset;
+    if (m_uiMode) {
+        m_scrollY += yoffset;
+        return;
+    }
 #ifdef RENDER_DEMO_GLFW_HAS_CAMERA
     if (m_camera) {
         m_camera->ProcessMouseScroll(static_cast<float>(yoffset));
     }
 #else
-    (void)yoffset;
+        (void)yoffset;
 #endif
+}
+
+void GLFWwindow::setUICursorMode(bool uiMode)
+{
+    if (m_window == nullptr || m_uiMode == uiMode) {
+        return;
+    }
+    m_uiMode = uiMode;
+    glfwSetInputMode(m_window, GLFW_CURSOR, uiMode ? GLFW_CURSOR_NORMAL : GLFW_CURSOR_DISABLED);
+    if (uiMode) {
+        double x = 0.0;
+        double y = 0.0;
+        glfwGetCursorPos(m_window, &x, &y);
+        m_mouseX = x;
+        m_mouseY = y;
+        m_scrollY = 0.0;
+    } else {
+        // Avoid a jump by swallowing the next virtual cursor delta.
+        m_firstMouse = true;
+    }
+}
+
+GLFWwindow::MouseState GLFWwindow::mouseState() const
+{
+    MouseState state;
+    state.x = m_mouseX;
+    state.y = m_mouseY;
+    state.left = m_mouseLeft;
+    state.right = m_mouseRight;
+    state.middle = m_mouseMiddle;
+    return state;
+}
+
+double GLFWwindow::consumeScrollY()
+{
+    const double value = m_scrollY;
+    m_scrollY = 0.0;
+    return value;
 }

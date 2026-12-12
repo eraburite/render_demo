@@ -1,9 +1,22 @@
 #version 450
+// 改编自 Vulkan-Samples examples/pipelinestatistics（MIT）。
+// 与参考逐字一致：视图空间 Blinn-Phong，alpha 固定 0.5。ImageDump 对本
+// 示例关闭“alpha 当覆盖掩码”的判定，dump 才能读到完整 RGB。
 
-layout(location = 0) in vec3 fragColor;
-layout(location = 0) out vec4 outColor;
+layout(location = 0) in vec3 inNormal;
+layout(location = 1) in vec3 inColor;
+layout(location = 2) in vec3 inViewVec;
+layout(location = 3) in vec3 inLightVec;
+
+layout(location = 0) out vec4 outFragColor;
 
 void main()
 {
-    outColor = vec4(fragColor, 1.0);
+    vec3 N = normalize(inNormal);
+    vec3 L = normalize(inLightVec);
+    vec3 V = normalize(inViewVec);
+    vec3 R = reflect(-L, N);
+    vec3 diffuse = max(dot(N, L), 0.0) * inColor;
+    vec3 specular = pow(max(dot(R, V), 0.0), 8.0) * vec3(0.75);
+    outFragColor = vec4(diffuse + specular, 0.5);
 }

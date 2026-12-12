@@ -220,7 +220,7 @@ void RenderManager::initVulkan()
     const SwapChainSupportDetails swapChainSupport =
         PhysicalDeviceUtils::querySwapChainSupport(*m_physicalDevice, m_surface);
     m_swapChain = std::make_shared<SwapChain>(deviceView(), m_window, m_queueFamilyIndices, swapChainSupport,
-                                              m_surface);
+                                              m_surface, m_requirement.swapchainFormat);
 
     // Event dispatcher: render passes registered from now on will be notified
     // whenever the swapchain (and therefore its framebuffers) changes.
@@ -673,6 +673,6 @@ void RenderManager::reCreateSwapChain()
     const SwapChainSupportDetails swapChainSupport =
         PhysicalDeviceUtils::querySwapChainSupport(*m_physicalDevice, m_surface);
     m_swapChain = std::make_shared<SwapChain>(deviceView(), m_window, m_queueFamilyIndices, swapChainSupport,
-                                              m_surface);
+                                              m_surface, m_requirement.swapchainFormat);
     m_events->notify<SwapChainEvent>();
 }

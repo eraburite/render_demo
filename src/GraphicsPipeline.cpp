@@ -310,7 +310,7 @@ void GraphicsPipeline::createPipeline(const std::shared_ptr<IRenderPass> &render
 
     vk::PipelineRasterizationStateCreateInfo rasterizer{};
     rasterizer.depthClampEnable = VK_FALSE;
-    rasterizer.rasterizerDiscardEnable = VK_FALSE;
+    rasterizer.rasterizerDiscardEnable = m_config.rasterizerDiscardEnable ? VK_TRUE : VK_FALSE;
     rasterizer.polygonMode = m_config.polygonMode;
     rasterizer.lineWidth = m_config.lineWidth;
     rasterizer.cullMode = m_config.cullMode;
@@ -541,6 +541,10 @@ void GraphicsPipeline::recordDrawCommand(const vk::CommandBuffer &cmd, uint32_t 
     const uint32_t instanceCount = m_vertexInput ? m_vertexInput->drawInstanceCount() : 1u;
     const bool indexed = m_vertexInput && m_vertexInput->hasIndexBuffer();
     const uint32_t boundIndexCount = m_vertexInput ? m_vertexInput->indexCount() : 0;
+    const std::vector<vk::PushConstantRange> emptyPushRanges;
+    const std::vector<vk::PushConstantRange> &pushRanges =
+        m_descriptorLayout ? m_descriptorLayout->pushConstantRanges() : emptyPushRanges;
+    const vk::PushConstantRange *pushRange = pushRanges.empty() ? nullptr : &pushRanges.front();
 
     for (const DrawRange &range : ranges) {
         // A zero indexCount means "the rest of the buffer", which keeps a
@@ -549,6 +553,12 @@ void GraphicsPipeline::recordDrawCommand(const vk::CommandBuffer &cmd, uint32_t 
                                                      : range.indexCount;
         if (count == 0) {
             continue;
+        }
+        if (range.hasPushConstant && pushRange) {
+            const uint32_t size = std::min<uint32_t>(
+                pushRange->size, static_cast<uint32_t>(range.pushConstant.size() * sizeof(float)));
+            cmd.pushConstants(pipelineLayout(), pushRange->stageFlags, pushRange->offset, size,
+                              range.pushConstant.data());
         }
         if (indexed) {
             cmd.drawIndexed(count, instanceCount, range.firstIndex, range.baseVertex, range.firstInstance);

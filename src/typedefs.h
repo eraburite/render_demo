@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -36,8 +36,23 @@ struct SwapChainSupportDetails {
         return !formats.empty() && !presentModes.empty();
     }
 
-    vk::SurfaceFormatKHR chooseSwapSurfaceFormat() const
+    // 首选格式优先；默认仍是 sRGB，既有示例的颜色通路不变。
+    vk::SurfaceFormatKHR chooseSwapSurfaceFormat(
+        vk::Format preferred = vk::Format::eB8G8R8A8Srgb) const
     {
+        for (const auto &availableFormat : formats) {
+            if (availableFormat.format == preferred
+                && availableFormat.colorSpace == vk::ColorSpaceKHR::eSrgbNonlinear) {
+                return availableFormat;
+            }
+        }
+        // 有些平台对 UNORM 只报告非 sRGB 色彩空间；退而求其次匹配格式，
+        // 让 pipeline_statistics 能复刻参考的 B8G8R8A8_UNORM 交换链。
+        for (const auto &availableFormat : formats) {
+            if (availableFormat.format == preferred) {
+                return availableFormat;
+            }
+        }
         for (const auto &availableFormat : formats) {
             if (availableFormat.format == vk::Format::eB8G8R8A8Srgb
                 && availableFormat.colorSpace == vk::ColorSpaceKHR::eSrgbNonlinear) {
@@ -82,6 +97,10 @@ struct DeviceRequirement {
     bool geometryShader = false;
     bool tessellationShader = false;
     bool fillModeNonSolid = false;
+    // 首选交换链像素格式。默认 eB8G8R8A8Srgb 保持既有示例的颜色通路；
+    // pipeline_statistics 设为 eB8G8R8A8Unorm 以复刻 Vulkan-Samples 的
+    // 非 sRGB 交换链。
+    vk::Format swapchainFormat = vk::Format::eB8G8R8A8Srgb;
     // VK_QUERY_TYPE_PIPELINE_STATISTICS needs the feature enabled at device
     // creation; occlusion queries need no feature at all (see 28.2).
     bool pipelineStatisticsQuery = false;

@@ -24,8 +24,8 @@ bool isPresentResult(vk::Result result)
 
 SwapChain::SwapChain(std::shared_ptr<vk::Device> device, IUnifiedWindow &window,
                      const QueueFamilyIndices &queueFamilyIndices, const SwapChainSupportDetails &swapChainSupport,
-                     const std::shared_ptr<vk::SurfaceKHR> &surface) :
-    m_device(std::move(device)), m_surface(surface)
+                     const std::shared_ptr<vk::SurfaceKHR> &surface, vk::Format preferredFormat) :
+    m_device(std::move(device)), m_surface(surface), m_preferredFormat(preferredFormat)
 {
     if (!m_device || !m_surface) {
         throw std::runtime_error("swapchain requires a device and a surface!");
@@ -49,7 +49,7 @@ void SwapChain::create(int windowWidth, int windowHeight, const QueueFamilyIndic
 void SwapChain::createSwapChain(int windowWidth, int windowHeight, const QueueFamilyIndices &indices,
                                 const SwapChainSupportDetails &swapChainSupport)
 {
-    const vk::SurfaceFormatKHR surfaceFormat = swapChainSupport.chooseSwapSurfaceFormat();
+    const vk::SurfaceFormatKHR surfaceFormat = swapChainSupport.chooseSwapSurfaceFormat(m_preferredFormat);
     const vk::PresentModeKHR presentMode = swapChainSupport.chooseSwapPresentMode();
     const vk::Extent2D extent = swapChainSupport.chooseSwapExtent(windowWidth, windowHeight);
 

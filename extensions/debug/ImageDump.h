@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -58,6 +58,9 @@ struct DumpRequest {
     // colour targets end their pass in SHADER_READ_ONLY_OPTIMAL.
     vk::ImageLayout layout = vk::ImageLayout::eShaderReadOnlyOptimal;
     DumpEncoding encoding = DumpEncoding::eColor;
+    // 默认把 alpha >= 0.5 当作覆盖掩码（G-Buffer 的惯例）；pipeline_statistics
+    // 的参考 shader 输出 alpha 0.5，必须关闭该判定才能抓到完整的 RGB 颜色。
+    bool alphaIsCoverage = true;
     // Array layer to capture.  A depth array (cascaded shadow map) needs one
     // dump per cascade because a PPM holds a single 2D slice.
     uint32_t layer = 0;

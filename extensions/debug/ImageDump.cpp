@@ -232,7 +232,7 @@ std::vector<DumpResult> DumpImages(ImageReadback &readback, const std::vector<Du
             // are written as black instead of their cleared value: a cleared
             // position channel encodes to mid-grey, which makes the background of
             // a position / depth dump look like geometry.
-            const bool isCovered = sample.a >= 0.5f;
+            const bool isCovered = request.alphaIsCoverage ? (sample.a >= 0.5f) : true;
             const glm::vec3 encoded = isCovered ? encodeColor(sample, request) : glm::vec3(0.0f);
 
             rgb[i * 3 + 0] = toByte(encoded.r);

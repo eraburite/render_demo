@@ -28,11 +28,33 @@
 # Splitting the library would break both mechanisms.
 # ---------------------------------------------------------------------------
 
+# ---- Dear ImGui (UIOverlay) ------------------------------------------------
+# external/ is populated by tools/setup_imgui.ps1; the source is not tracked.
+# The overlay lives in extensions/ui/ so the examples never include imgui.h.
+set(RENDER_DEMO_IMGUI_DIR "${CMAKE_SOURCE_DIR}/external/imgui")
+if(NOT EXISTS "${RENDER_DEMO_IMGUI_DIR}/imgui.h")
+    message(FATAL_ERROR
+        "Dear ImGui not found under ${RENDER_DEMO_IMGUI_DIR}. "
+        "Run: powershell -ExecutionPolicy Bypass -File tools/setup_imgui.ps1")
+endif()
+set(RENDER_DEMO_IMGUI_SOURCES
+    "${RENDER_DEMO_IMGUI_DIR}/imgui.cpp"
+    "${RENDER_DEMO_IMGUI_DIR}/imgui_draw.cpp"
+    "${RENDER_DEMO_IMGUI_DIR}/imgui_widgets.cpp")
+
+vulkan_compile_shader(INFILE ui/shader/ui.vert OUTFILE ui/shader/ui_vert.hpp NAMESPACE "ui_shader")
+vulkan_compile_shader(INFILE ui/shader/ui.frag OUTFILE ui/shader/ui_frag.hpp NAMESPACE "ui_shader")
+
 file(GLOB FRAMEWORK_EXT_SRC CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/model/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/texture/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/debug/*.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/raytracing/*.cpp")
+    "${CMAKE_CURRENT_SOURCE_DIR}/raytracing/*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ui/*.cpp")
+list(APPEND FRAMEWORK_EXT_SRC
+    ${RENDER_DEMO_IMGUI_SOURCES}
+    "${CMAKE_CURRENT_SOURCE_DIR}/ui/shader/ui_vert.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ui/shader/ui_frag.hpp")
 add_library(frameworkExtensions STATIC ${FRAMEWORK_EXT_SRC})
 
 # Keep the short, unqualified #include "ModelLoader.h" style used by all 41
@@ -42,8 +64,17 @@ target_include_directories(frameworkExtensions PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/texture
     ${CMAKE_CURRENT_SOURCE_DIR}/debug
     ${CMAKE_CURRENT_SOURCE_DIR}/raytracing
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui
 )
+# ImGui is an implementation detail of UIOverlay: not PUBLIC.
+target_include_directories(frameworkExtensions PRIVATE ${RENDER_DEMO_IMGUI_DIR})
 target_link_libraries(frameworkExtensions PUBLIC myEngine globalConfig)
+
+# ImGui 1.65 predates the warning level this project builds with; silence its
+# own sources instead of flooding the build with third-party diagnostics.
+if(MSVC)
+    set_source_files_properties(${RENDER_DEMO_IMGUI_SOURCES} PROPERTIES COMPILE_OPTIONS "/w")
+endif()
 
 # ---- assimp runtime (vendored headers + run-time DLL binding) --------------
 # The headers under external/assimp are part of the repository (see .gitignore),
