@@ -1,11 +1,13 @@
-#pragma once
+﻿#pragma once
 #define GLFW_INCLUDE_VULKAN
 #include "GLFW/glfw3.h"
 
 #include "IUnifiedWindow.h"
+#include "InteractionSystem.h"
 
 #include <atomic>
 #include <cstdint>
+#include <initializer_list>
 #include <memory>
 #include <tuple>
 #include <vector>
@@ -42,6 +44,14 @@ public:
     // reports the previous frame's cached state.
     bool isKeyDown(int key) const;
 
+    // 本帧输入快照（含 down/pressed/released 与复合键 anyPressed）。
+    // 快照在 processInputEvents() 内构建一次，因此调用顺序必须是
+    // poolEvents() -> processInputEvents() -> input()/keyPressed()。
+    const InputSnapshot &input() const { return m_interaction.input(); }
+    bool keyPressed(int key) const { return input().keyPressed(key); }
+    bool keyReleased(int key) const { return input().keyReleased(key); }
+    bool anyPressed(std::initializer_list<int> keys) const { return input().anyPressed(keys); }
+
     // UI overlay input.  When enabled the cursor is visible and camera mouse
     // look is suspended, so ImGui can hover/click the panel.  WASD still moves
     // the camera.  The overlay reads MouseState/consumeScrollY()/deltaTime()
@@ -63,6 +73,7 @@ public:
     const std::shared_ptr<Camera> &cameraShared() const { return m_camera; }
 
 private:
+    void buildInputSnapshot();
     void mouseMovement(double xposIn, double yposIn);
     void mouseScroll(double xoffset, double yoffset);
     static void framebufferResizeCallback(GLFWwindow *window, int width, int height);
@@ -75,11 +86,16 @@ private:
     std::atomic<bool> m_framebufferResized{false};
     std::weak_ptr<vk::SurfaceKHR> m_surface;
     std::shared_ptr<Camera> m_camera;
+    InteractionSystem m_interaction;
 
     float m_deltaTime = 0.0f;
     float m_lastFrame = 0.0f;
     float m_lastX = 0.0f;
     float m_lastY = 0.0f;
+    // 本帧鼠标位移（窗口坐标，+y 向下）与滚轮；processInputEvents 生成快照后清零。
+    float m_frameMouseDeltaX = 0.0f;
+    float m_frameMouseDeltaY = 0.0f;
+    float m_frameScrollY = 0.0f;
     bool m_firstMouse = true;
     bool m_uiMode = false;
     double m_mouseX = 0.0;

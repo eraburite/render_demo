@@ -2,6 +2,8 @@
 # frameworkExtensions: optional capabilities layered on top of myEngine.
 #
 # Directory layout (a sibling of src/, see DESIGN.md 30):
+#   interaction/ - platform-neutral input snapshot / camera controller (see
+#                 DESIGN.md appendix A)
 #   model/    - loader-neutral model data + registry + built-in format loaders
 #   texture/  - stb_image / KTX 1.0 decoders
 #   debug/    - PPM dump built on the core's ImageReadback
@@ -48,6 +50,7 @@ vulkan_compile_shader(INFILE ui/shader/ui.vert OUTFILE ui/shader/ui_vert.hpp NAM
 vulkan_compile_shader(INFILE ui/shader/ui.frag OUTFILE ui/shader/ui_frag.hpp NAMESPACE "ui_shader")
 
 file(GLOB FRAMEWORK_EXT_SRC CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/interaction/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/model/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/texture/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/debug/*.cpp"
@@ -62,6 +65,7 @@ add_library(frameworkExtensions STATIC ${FRAMEWORK_EXT_SRC})
 # Keep the short, unqualified #include "ModelLoader.h" style used by all 41
 # examples: every capability directory is a public include root.
 target_include_directories(frameworkExtensions PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/interaction
     ${CMAKE_CURRENT_SOURCE_DIR}/model
     ${CMAKE_CURRENT_SOURCE_DIR}/texture
     ${CMAKE_CURRENT_SOURCE_DIR}/debug

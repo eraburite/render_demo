@@ -302,9 +302,6 @@ void test(int argc, char **argv)
     uint32_t renderedFrames = 0;
     bool resizeRequested = false;
     uint64_t attachmentGeneration = renderPass->attachmentGeneration();
-    bool keyFHeld = false;
-    bool keyCHeld = false;
-    bool keyRHeld = false;
 
     const glm::mat4 model = glm::rotate(
         glm::rotate(glm::mat4(1.0f), glm::radians(-18.0f), glm::vec3(0.0f, 1.0f, 0.0f)),
@@ -321,26 +318,20 @@ void test(int argc, char **argv)
             std::cout << "[stencil] requested resize to 1024x600" << std::endl;
         }
 
-        const bool keyF = window.isKeyDown(GLFW_KEY_F);
-        if (keyF && !keyFHeld) {
+        if (window.keyPressed(GLFW_KEY_F)) {
             noFill = !noFill;
             fillDynamic->setWriteMask(noFill ? 0u : 0xffu);
             std::cout << "[stencil] fill write mask " << (noFill ? 0 : 0xff) << std::endl;
         }
-        keyFHeld = keyF;
-        const bool keyC = window.isKeyDown(GLFW_KEY_C);
-        if (keyC && !keyCHeld) {
+        if (window.keyPressed(GLFW_KEY_C)) {
             clearMid = !clearMid;
             std::cout << "[stencil] mid-pass clear " << (clearMid ? "on" : "off") << std::endl;
         }
-        keyCHeld = keyC;
-        const bool keyR = window.isKeyDown(GLFW_KEY_R);
-        if (keyR && !keyRHeld) {
+        if (window.keyPressed(GLFW_KEY_R)) {
             outlineRef = outlineRef == 1 ? 2 : 1;
             outlineDynamic->setReference(outlineRef);
             std::cout << "[stencil] outline reference " << outlineRef << std::endl;
         }
-        keyRHeld = keyR;
         if (window.isKeyDown(GLFW_KEY_EQUAL)) {
             outlineWidth = std::min(outlineWidth + 0.005f, 0.30f);
         }

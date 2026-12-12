@@ -120,13 +120,6 @@ std::vector<Vertex> buildTerrain()
     return vertices;
 }
 
-bool justPressed(bool current, bool &held)
-{
-    const bool result = current && !held;
-    held = current;
-    return result;
-}
-
 GraphicsPipelineConfig makeConfig(vk::PolygonMode mode)
 {
     GraphicsPipelineConfig cfg;
@@ -199,7 +192,6 @@ void test(int argc, char **argv)
     auto fillDraw = std::make_shared<CmdOpDrawFrame>(fillPipeline);
     auto lineDraw = std::make_shared<CmdOpDrawFrame>(linePipeline);
 
-    bool wHeld = false;
     std::cout << "[terraintessellation] press W to toggle wireframe (start: "
               << (wireframe ? "wireframe" : "solid") << ")\n";
 
@@ -207,7 +199,7 @@ void test(int argc, char **argv)
         window.poolEvents();
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
-        if (justPressed(window.isKeyDown(GLFW_KEY_W), wHeld)) {
+        if (window.keyPressed(GLFW_KEY_W)) {
             wireframe = !wireframe;
             std::cout << "[terraintessellation] wireframe " << (wireframe ? "ON" : "OFF") << "\n";
         }

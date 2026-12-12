@@ -75,13 +75,6 @@ std::vector<Vertex> toEngineVertices(const Model &model, float &outScale)
     return result;
 }
 
-bool justPressed(bool current, bool &held)
-{
-    const bool result = current && !held;
-    held = current;
-    return result;
-}
-
 } // namespace
 
 void test(int argc, char **argv)
@@ -155,14 +148,13 @@ void test(int argc, char **argv)
     auto normalDraw = std::make_shared<CmdOpDrawFrame>(normalPipeline);
 
     bool showNormals = false;
-    bool gHeld = false;
     std::cout << "[geometryshader] press G to toggle normal visualisation\n";
 
     while (!window.shouldClose()) {
         window.poolEvents();
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
-        if (justPressed(window.isKeyDown(GLFW_KEY_G), gHeld)) {
+        if (window.keyPressed(GLFW_KEY_G)) {
             showNormals = !showNormals;
             std::cout << "[geometryshader] normals " << (showNormals ? "ON" : "OFF") << "\n";
         }

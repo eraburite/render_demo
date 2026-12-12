@@ -1,4 +1,4 @@
-// breakout: the Breakout game from LearnOpenGL 7.in_practice/3.2d_game,
+﻿// breakout: the Breakout game from LearnOpenGL 7.in_practice/3.2d_game,
 // migrated onto the render_demo framework.
 //
 // The reference is ~2300 lines of GL across ten translation units (game,
@@ -1564,12 +1564,14 @@ void test(int argc, char **argv)
             // screen, then advance to the next level instead of waiting for a
             // human (which is what the reference's GAME_WIN state does).
         } else {
-            input.left = window.isKeyDown(GLFW_KEY_A) || window.isKeyDown(GLFW_KEY_LEFT);
-            input.right = window.isKeyDown(GLFW_KEY_D) || window.isKeyDown(GLFW_KEY_RIGHT);
-            input.space = window.isKeyDown(GLFW_KEY_SPACE);
-            input.enter = window.isKeyDown(GLFW_KEY_ENTER);
-            input.up = window.isKeyDown(GLFW_KEY_W);
-            input.down = window.isKeyDown(GLFW_KEY_S);
+            // 快照在 processInputEvents() 内构建，这里直接读取本帧状态。
+            const InputSnapshot &snapshot = window.input();
+            input.left = snapshot.keyDown(GLFW_KEY_A) || snapshot.keyDown(GLFW_KEY_LEFT);
+            input.right = snapshot.keyDown(GLFW_KEY_D) || snapshot.keyDown(GLFW_KEY_RIGHT);
+            input.space = snapshot.keyDown(GLFW_KEY_SPACE);
+            input.enter = snapshot.keyDown(GLFW_KEY_ENTER);
+            input.up = snapshot.keyDown(GLFW_KEY_W);
+            input.down = snapshot.keyDown(GLFW_KEY_S);
         }
 
         game.processInput(dt, input);

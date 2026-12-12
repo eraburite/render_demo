@@ -182,13 +182,6 @@ void printNode(const std::vector<SceneNode> &nodes, int index, int depth)
     }
 }
 
-bool justPressed(bool current, bool &held)
-{
-    const bool result = current && !held;
-    held = current;
-    return result;
-}
-
 } // namespace
 
 void test(int argc, char **argv)
@@ -276,7 +269,6 @@ void test(int argc, char **argv)
     auto draw = std::make_shared<CmdOpDrawFrame>(pipeline);
     auto frameSync = std::make_shared<CmdSyncDevice>(asset);
 
-    bool vHeld = false;
     std::cout << "[gltfscenerendering] press V to toggle node " << keyToggleNode << " (\""
               << nodes[keyToggleNode].name << "\")\n";
 
@@ -284,7 +276,7 @@ void test(int argc, char **argv)
         window.poolEvents();
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
-        if (justPressed(window.isKeyDown(GLFW_KEY_V), vHeld)) {
+        if (window.keyPressed(GLFW_KEY_V)) {
             nodes[keyToggleNode].visible = !nodes[keyToggleNode].visible;
             std::cout << "[gltfscenerendering] node " << keyToggleNode << " (\"" << nodes[keyToggleNode].name
                       << "\") " << (nodes[keyToggleNode].visible ? "VISIBLE" : "HIDDEN") << "\n";

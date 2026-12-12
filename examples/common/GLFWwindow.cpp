@@ -1,4 +1,4 @@
-#include "GLFWwindow.h"
+﻿#include "GLFWwindow.h"
 
 #include <stdexcept>
 #include <tuple>
@@ -168,6 +168,30 @@ bool GLFWwindow::isKeyDown(int key) const
     return glfwGetKey(m_window, key) == GLFW_PRESS;
 }
 
+void GLFWwindow::buildInputSnapshot()
+{
+    RawInputState raw;
+    if (m_window != nullptr) {
+        // glfwGetKey() 只接受 [GLFW_KEY_SPACE, GLFW_KEY_LAST]；越界会触发
+        // GLFW_INVALID_ENUM，因此其余槽位保持 false。
+        for (int key = GLFW_KEY_SPACE; key <= GLFW_KEY_LAST; ++key) {
+            raw.keys[static_cast<size_t>(key)] = glfwGetKey(m_window, key) == GLFW_PRESS;
+        }
+        raw.buttons[GLFW_MOUSE_BUTTON_LEFT] = m_mouseLeft;
+        raw.buttons[GLFW_MOUSE_BUTTON_RIGHT] = m_mouseRight;
+        raw.buttons[GLFW_MOUSE_BUTTON_MIDDLE] = m_mouseMiddle;
+        raw.cursor = glm::vec2(static_cast<float>(m_mouseX), static_cast<float>(m_mouseY));
+        raw.cursorDelta = glm::vec2(m_frameMouseDeltaX, m_frameMouseDeltaY);
+        raw.scroll = glm::vec2(0.0f, m_frameScrollY);
+        raw.uiCursorMode = m_uiMode;
+    }
+
+    m_interaction.poll(m_deltaTime, raw);
+    m_frameMouseDeltaX = 0.0f;
+    m_frameMouseDeltaY = 0.0f;
+    m_frameScrollY = 0.0f;
+}
+
 void GLFWwindow::processInputEvents()
 {
     float currentTime = 0.0f;
@@ -187,6 +211,11 @@ void GLFWwindow::processInputEvents(float &currentTime)
     if (glfwGetKey(m_window, GLFW_KEY_ESCAPE) == GLFW_PRESS) {
         glfwSetWindowShouldClose(m_window, GLFW_TRUE);
     }
+
+    // 先采集本帧原始状态，再交给 InteractionSystem 生成快照（含边沿）。
+    // 注意：这里仍保留阶段 2 之前的相机驱动代码；下一阶段会把它移到
+    // FirstPersonCameraController。
+    buildInputSnapshot();
 
 #ifdef RENDER_DEMO_GLFW_HAS_CAMERA
     if (m_camera) {
@@ -213,10 +242,7 @@ void GLFWwindow::mouseMovement(double xposIn, double yposIn)
     if (m_uiMode) {
         return; // the cursor belongs to the UI overlay
     }
-#ifdef RENDER_DEMO_GLFW_HAS_CAMERA
-    if (!m_camera) {
-        return;
-    }
+
     const float xpos = static_cast<float>(xposIn);
     const float ypos = static_cast<float>(yposIn);
 
@@ -230,16 +256,22 @@ void GLFWwindow::mouseMovement(double xposIn, double yposIn)
     const float yoffset = m_lastY - ypos; // Y axis points down in window coordinates
     m_lastX = xpos;
     m_lastY = ypos;
-    m_camera->ProcessMouseMovement(xoffset, yoffset);
-#else
-    (void)xposIn;
-    (void)yposIn;
+
+    // 快照统一使用 +y 向下的窗口坐标；相机仍沿用 yoffset（+y 向上）。
+    m_frameMouseDeltaX += xoffset;
+    m_frameMouseDeltaY -= yoffset;
+
+#ifdef RENDER_DEMO_GLFW_HAS_CAMERA
+    if (m_camera) {
+        m_camera->ProcessMouseMovement(xoffset, yoffset);
+    }
 #endif
 }
 
 void GLFWwindow::mouseScroll(double xoffset, double yoffset)
 {
     (void)xoffset;
+    m_frameScrollY += static_cast<float>(yoffset);
     if (m_uiMode) {
         m_scrollY += yoffset;
         return;
@@ -248,8 +280,6 @@ void GLFWwindow::mouseScroll(double xoffset, double yoffset)
     if (m_camera) {
         m_camera->ProcessMouseScroll(static_cast<float>(yoffset));
     }
-#else
-        (void)yoffset;
 #endif
 }
 
@@ -259,6 +289,10 @@ void GLFWwindow::setUICursorMode(bool uiMode)
         return;
     }
     m_uiMode = uiMode;
+    // 丢弃切换前尚未消费的本帧位移/滚轮，避免下一帧相机跳变。
+    m_frameMouseDeltaX = 0.0f;
+    m_frameMouseDeltaY = 0.0f;
+    m_frameScrollY = 0.0f;
     glfwSetInputMode(m_window, GLFW_CURSOR, uiMode ? GLFW_CURSOR_NORMAL : GLFW_CURSOR_DISABLED);
     if (uiMode) {
         double x = 0.0;

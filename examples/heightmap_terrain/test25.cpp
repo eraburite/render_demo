@@ -356,13 +356,6 @@ GpuTerrain buildGpuTerrain(const HeightField &field, uint32_t patches)
     return terrain;
 }
 
-bool justPressed(bool current, bool &held)
-{
-    const bool result = current && !held;
-    held = current;
-    return result;
-}
-
 glm::mat4 makeProjection(const Camera &camera, float width, float height)
 {
     const float safeHeight = height > 0.0f ? height : 1.0f;
@@ -559,18 +552,16 @@ void test(int argc, char **argv)
     bool dumpPending = false;
     bool dumpDone = false;
     uint32_t renderedFrames = 0;
-    bool wHeld = false;
-    bool gHeld = false;
 
     while (!window.shouldClose()) {
         window.poolEvents();
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
-        if (justPressed(window.isKeyDown(GLFW_KEY_W), wHeld)) {
+        if (window.keyPressed(GLFW_KEY_W)) {
             wireframe = !wireframe;
             std::cout << "[heightmap_terrain] wireframe " << (wireframe ? "ON" : "OFF") << std::endl;
         }
-        if (justPressed(window.isKeyDown(GLFW_KEY_G), gHeld)) {
+        if (window.keyPressed(GLFW_KEY_G)) {
             grayscale = !grayscale;
             std::cout << "[heightmap_terrain] grayscale " << (grayscale ? "ON" : "OFF") << std::endl;
         }

@@ -210,7 +210,6 @@ void test(int argc, char **argv)
                            mgr->getGraphicsQueue(), *mgr->getQueueFamilyIndices().graphicsFamily);
     const std::filesystem::path dumpDirectory = "dump";
     uint32_t nextDumpIndex = 0;
-    bool dumpKeyHeld = false;
 
     // Colour slots follow GBufferAttachmentDetail::build(): 0 = position,
     // 1 = normal, 2 = albedo.
@@ -282,13 +281,12 @@ void test(int argc, char **argv)
         window.poolEvents();
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
-        const auto isKeyDown = [&](int key) { return window.isKeyDown(key); };
-        debugView.poll(isKeyDown, GLFW_KEY_0);
+        debugView.poll(window.input(), GLFW_KEY_0);
         if (debugView.changed()) {
             std::cout << "[debug] view = " << DebugViewModeName(debugView.mode()) << "\n";
         }
         const bool dumpRequested =
-            debugKeyJustPressed(isKeyDown, GLFW_KEY_P, dumpKeyHeld) || captureOptions.isCaptureFrame(framesRendered);
+            debugKeyJustPressed(window.input(), GLFW_KEY_P) || captureOptions.isCaptureFrame(framesRendered);
         pendingDump = pendingDump || dumpRequested;
         if (!sequence->prepareFrame()) {
             continue;

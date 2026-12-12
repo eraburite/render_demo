@@ -377,7 +377,6 @@ void test(int argc, char **argv)
     uint32_t renderedFrames = 0;
     bool resizeRequested = false;
 
-    bool randomizeHeld = false;
     while (!window.shouldClose()) {
         window.poolEvents();
         float currentTime = 0.0f;
@@ -389,13 +388,11 @@ void test(int argc, char **argv)
             std::cout << "[subpasses] requested resize to 1024x600" << std::endl;
         }
 
-        const bool randomizeDown = window.isKeyDown(GLFW_KEY_R);
-        if (randomizeDown && !randomizeHeld) {
+        if (window.keyPressed(GLFW_KEY_R)) {
             seed = seed * 1664525u + 1013904223u;
             randomizeLights(lights, seed, camera->Position);
             std::cout << "[subpasses] lights randomised (seed " << seed << ")" << std::endl;
         }
-        randomizeHeld = randomizeDown;
 
         if (!sequence->prepareFrame()) {
             continue;

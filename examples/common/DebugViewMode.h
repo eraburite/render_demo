@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -6,6 +6,8 @@
 #include <utility>
 #include <vector>
 #include <vulkan/vulkan.hpp>
+
+#include "InputSnapshot.h"
 
 // ---------------------------------------------------------------------------
 // Debug View: on-screen visualisation of intermediate render targets.
@@ -112,17 +114,14 @@ public:
     // firstDigitKey: key code of the digit 0 (examples pass GLFW_KEY_0).
     void poll(const std::function<bool(int)> &isKeyDown, int firstDigitKey)
     {
-        m_changed = false;
-        const uint32_t modeCount = static_cast<uint32_t>(m_available.size());
-        for (uint32_t digit = 0; digit < m_digitHeld.size(); ++digit) {
-            const bool down = isKeyDown(firstDigitKey + static_cast<int>(digit));
-            const bool pressed = down && !m_digitHeld[digit];
-            m_digitHeld[digit] = down;
-            if (pressed && digit < modeCount && digit != m_index) {
-                m_index = digit;
-                m_changed = true;
-            }
-        }
+        pollImpl(isKeyDown, firstDigitKey);
+    }
+
+    // 直接消费帧输入快照：边沿由 InputSnapshot 统一维护，示例不再自己保存
+    // held 位，也不再包一层 lambda。
+    void poll(const InputSnapshot &input, int firstDigitKey)
+    {
+        pollImpl([&input](int key) { return input.keyDown(key); }, firstDigitKey);
     }
 
     DebugViewMode mode() const { return m_available[m_index]; }
@@ -162,6 +161,22 @@ public:
     }
 
 private:
+    template <typename KeyQuery>
+    void pollImpl(const KeyQuery &isKeyDown, int firstDigitKey)
+    {
+        m_changed = false;
+        const uint32_t modeCount = static_cast<uint32_t>(m_available.size());
+        for (uint32_t digit = 0; digit < m_digitHeld.size(); ++digit) {
+            const bool down = isKeyDown(firstDigitKey + static_cast<int>(digit));
+            const bool pressed = down && !m_digitHeld[digit];
+            m_digitHeld[digit] = down;
+            if (pressed && digit < modeCount && digit != m_index) {
+                m_index = digit;
+                m_changed = true;
+            }
+        }
+    }
+
     std::vector<DebugViewMode> m_available;
     uint32_t m_index = 0;
     std::array<bool, 10> m_digitHeld{};
@@ -177,4 +192,10 @@ inline bool debugKeyJustPressed(const std::function<bool(int)> &isKeyDown, int k
     const bool pressed = down && !held;
     held = down;
     return pressed;
+}
+
+// 快照版本：pressed 已在 InputSnapshot 内计算，调用方不再维护 held 位。
+inline bool debugKeyJustPressed(const InputSnapshot &input, int key)
+{
+    return input.keyPressed(key);
 }

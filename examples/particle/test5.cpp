@@ -244,7 +244,6 @@ void test(int argc, char **argv)
     // rate; the old fixed 1/60 step drifted whenever frames were slower.
     float previousTime = 0.0f;
     bool paused = false;
-    bool pauseKeyHeld = false;
     uint32_t framesRendered = 0;
     uint32_t lastFrameSlot = UINT32_MAX;
 
@@ -256,8 +255,7 @@ void test(int argc, char **argv)
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
 
-        const auto isKeyDown = [&window](int key) { return window.isKeyDown(key); };
-        if (debugKeyJustPressed(isKeyDown, GLFW_KEY_SPACE, pauseKeyHeld)) {
+        if (debugKeyJustPressed(window.input(), GLFW_KEY_SPACE)) {
             paused = !paused;
             std::cout << "[particle] " << (paused ? "paused" : "running") << "\n";
         }

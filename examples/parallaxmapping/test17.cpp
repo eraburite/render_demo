@@ -200,23 +200,10 @@ void test(int argc, char **argv)
     // the process, so the startup banner has to be flushed by hand.
     std::cout.flush();
 
-    bool plusHeld = false;
-    bool minusHeld = false;
-    bool key1Held = false;
-    bool key2Held = false;
-    bool key3Held = false;
-    bool key4Held = false;
-
     while (!window.shouldClose()) {
         window.poolEvents();
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
-
-        auto justPressed = [](bool down, bool &previous) {
-            const bool edge = down && !previous;
-            previous = down;
-            return edge;
-        };
 
         auto selectMode = [&](int32_t mode) {
             if (mappingMode != mode) {
@@ -226,23 +213,23 @@ void test(int argc, char **argv)
                           << std::flush;
             }
         };
-        if (justPressed(window.isKeyDown(GLFW_KEY_1), key1Held)) {
+        if (window.keyPressed(GLFW_KEY_1)) {
             selectMode(0);
         }
-        if (justPressed(window.isKeyDown(GLFW_KEY_2), key2Held)) {
+        if (window.keyPressed(GLFW_KEY_2)) {
             selectMode(2);
         }
-        if (justPressed(window.isKeyDown(GLFW_KEY_3), key3Held)) {
+        if (window.keyPressed(GLFW_KEY_3)) {
             selectMode(3);
         }
-        if (justPressed(window.isKeyDown(GLFW_KEY_4), key4Held)) {
+        if (window.keyPressed(GLFW_KEY_4)) {
             selectMode(4);
         }
-        if (justPressed(window.isKeyDown(GLFW_KEY_EQUAL) || window.isKeyDown(GLFW_KEY_KP_ADD), plusHeld)) {
+        if (window.anyPressed({GLFW_KEY_EQUAL, GLFW_KEY_KP_ADD})) {
             heightScale = std::min(heightScale + 0.02f, 0.30f);
             std::cout << "[parallaxmapping] height scale " << heightScale << "\n" << std::flush;
         }
-        if (justPressed(window.isKeyDown(GLFW_KEY_MINUS) || window.isKeyDown(GLFW_KEY_KP_SUBTRACT), minusHeld)) {
+        if (window.anyPressed({GLFW_KEY_MINUS, GLFW_KEY_KP_SUBTRACT})) {
             heightScale = std::max(heightScale - 0.02f, 0.02f);
             std::cout << "[parallaxmapping] height scale " << heightScale << "\n" << std::flush;
         }

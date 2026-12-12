@@ -594,7 +594,6 @@ void test(int argc, char **argv)
 
     const std::string deviceName = mgr->deviceProperties().deviceName.data();
     bool uiVisible = !options.noUi;
-    bool f1Held = false;
     if (ui) {
         window.setUICursorMode(true);
     }
@@ -612,14 +611,10 @@ void test(int argc, char **argv)
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
 
-        if (ui) {
-            const bool f1 = window.isKeyDown(GLFW_KEY_F1);
-            if (f1 && !f1Held) {
-                uiVisible = !uiVisible;
-                ui->setVisible(uiVisible);
-                window.setUICursorMode(uiVisible);
-            }
-            f1Held = f1;
+        if (ui && window.keyPressed(GLFW_KEY_F1)) {
+            uiVisible = !uiVisible;
+            ui->setVisible(uiVisible);
+            window.setUICursorMode(uiVisible);
         }
 
         if (!sequence->prepareFrame()) {

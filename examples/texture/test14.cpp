@@ -146,23 +146,16 @@ void test(int argc, char **argv)
 
     std::cout << "[texture] +/- changes the LOD bias (current " << lodBias << ")\n";
 
-    bool plusHeld = false;
-    bool minusHeld = false;
     while (!window.shouldClose()) {
         window.poolEvents();
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
 
-        auto justPressed = [](bool down, bool &previous) {
-            const bool edge = down && !previous;
-            previous = down;
-            return edge;
-        };
-        if (justPressed(window.isKeyDown(GLFW_KEY_EQUAL) || window.isKeyDown(GLFW_KEY_KP_ADD), plusHeld)) {
+        if (window.anyPressed({GLFW_KEY_EQUAL, GLFW_KEY_KP_ADD})) {
             lodBias = std::min(lodBias + 0.5f, 8.0f);
             std::cout << "[texture] lod bias " << lodBias << "\n";
         }
-        if (justPressed(window.isKeyDown(GLFW_KEY_MINUS) || window.isKeyDown(GLFW_KEY_KP_SUBTRACT), minusHeld)) {
+        if (window.anyPressed({GLFW_KEY_MINUS, GLFW_KEY_KP_SUBTRACT})) {
             lodBias = std::max(lodBias - 0.5f, 0.0f);
             std::cout << "[texture] lod bias " << lodBias << "\n";
         }
