@@ -3,11 +3,6 @@
 #include <stdexcept>
 #include <tuple>
 
-#if __has_include("Camera.h")
-#include "Camera.h"
-#define RENDER_DEMO_GLFW_HAS_CAMERA 1
-#endif
-
 void GLFWwindow::framebufferResizeCallback(GLFWwindow *window, int width, int height)
 {
     (void)width;
@@ -53,7 +48,8 @@ void GLFWwindow::scrollCallback(GLFWwindow *window, double xoffset, double yoffs
 }
 
 GLFWwindow::GLFWwindow(uint32_t width, uint32_t height, std::shared_ptr<Camera> camera) :
-    m_camera(std::move(camera))
+    m_camera(std::move(camera)),
+    m_interaction(m_camera, FirstPersonCameraController::Bindings{GLFW_KEY_W, GLFW_KEY_S, GLFW_KEY_A, GLFW_KEY_D})
 {
     if (glfwInit() != GLFW_TRUE) {
         throw std::runtime_error("failed to initialize GLFW!");
@@ -212,27 +208,12 @@ void GLFWwindow::processInputEvents(float &currentTime)
         glfwSetWindowShouldClose(m_window, GLFW_TRUE);
     }
 
-    // 先采集本帧原始状态，再交给 InteractionSystem 生成快照（含边沿）。
-    // 注意：这里仍保留阶段 2 之前的相机驱动代码；下一阶段会把它移到
-    // FirstPersonCameraController。
+    // 先采集本帧原始状态并生成快照，再让 InteractionSystem 驱动相机。
+    // 相机策略默认自动更新；需要手动控制时调用 setAutoCameraUpdate(false)。
     buildInputSnapshot();
-
-#ifdef RENDER_DEMO_GLFW_HAS_CAMERA
-    if (m_camera) {
-        if (glfwGetKey(m_window, GLFW_KEY_W) == GLFW_PRESS) {
-            m_camera->ProcessKeyboard(FORWARD, m_deltaTime);
-        }
-        if (glfwGetKey(m_window, GLFW_KEY_S) == GLFW_PRESS) {
-            m_camera->ProcessKeyboard(BACKWARD, m_deltaTime);
-        }
-        if (glfwGetKey(m_window, GLFW_KEY_A) == GLFW_PRESS) {
-            m_camera->ProcessKeyboard(LEFT, m_deltaTime);
-        }
-        if (glfwGetKey(m_window, GLFW_KEY_D) == GLFW_PRESS) {
-            m_camera->ProcessKeyboard(RIGHT, m_deltaTime);
-        }
+    if (m_interaction.autoCameraUpdate()) {
+        m_interaction.updateCamera(m_deltaTime);
     }
-#endif
 }
 
 void GLFWwindow::mouseMovement(double xposIn, double yposIn)
@@ -257,15 +238,10 @@ void GLFWwindow::mouseMovement(double xposIn, double yposIn)
     m_lastX = xpos;
     m_lastY = ypos;
 
-    // 快照统一使用 +y 向下的窗口坐标；相机仍沿用 yoffset（+y 向上）。
+    // 快照统一使用 +y 向下的窗口坐标；FirstPersonCameraController 在
+    // update() 里把 y 取反后交给 Camera。
     m_frameMouseDeltaX += xoffset;
     m_frameMouseDeltaY -= yoffset;
-
-#ifdef RENDER_DEMO_GLFW_HAS_CAMERA
-    if (m_camera) {
-        m_camera->ProcessMouseMovement(xoffset, yoffset);
-    }
-#endif
 }
 
 void GLFWwindow::mouseScroll(double xoffset, double yoffset)
@@ -274,13 +250,9 @@ void GLFWwindow::mouseScroll(double xoffset, double yoffset)
     m_frameScrollY += static_cast<float>(yoffset);
     if (m_uiMode) {
         m_scrollY += yoffset;
-        return;
     }
-#ifdef RENDER_DEMO_GLFW_HAS_CAMERA
-    if (m_camera) {
-        m_camera->ProcessMouseScroll(static_cast<float>(yoffset));
-    }
-#endif
+    // 非 UI 模式下由 FirstPersonCameraController 从快照读取 scroll 并驱动 Zoom；
+    // UI 模式下保留 m_scrollY 以兼容 consumeScrollY()。
 }
 
 void GLFWwindow::setUICursorMode(bool uiMode)

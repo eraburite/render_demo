@@ -1243,10 +1243,8 @@ void test(int argc, char **argv)
         return;
     }
 
-    // A Camera is mandatory for the window, but a 2D game never reads it: the
-    // projection is a pixel-space ortho built per frame.
-    auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 0.0f, 3.0f));
-    GLFWwindow window(kDefaultWidth, kDefaultHeight, camera);
+    // 2D 游戏没有第一人称相机：窗口允许空相机，投影是逐帧构建的像素空间 ortho。
+    GLFWwindow window(kDefaultWidth, kDefaultHeight, nullptr);
     auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
 
     const vk::Extent2D extent = *mgr->getSwapChain()->getExtent2D();

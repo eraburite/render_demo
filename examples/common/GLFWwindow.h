@@ -69,8 +69,13 @@ public:
     double consumeScrollY();
     float deltaTime() const { return m_deltaTime; }
 
-    Camera *camera() const { return m_camera.get(); }
+    Camera *camera() const { return m_interaction.camera(); }
     const std::shared_ptr<Camera> &cameraShared() const { return m_camera; }
+
+    // 交互门面：手动更新相机、替换相机策略或关闭默认自动更新时使用。
+    InteractionSystem &interaction() { return m_interaction; }
+    const InteractionSystem &interaction() const { return m_interaction; }
+    void setAutoCameraUpdate(bool enabled) { m_interaction.setAutoCameraUpdate(enabled); }
 
 private:
     void buildInputSnapshot();

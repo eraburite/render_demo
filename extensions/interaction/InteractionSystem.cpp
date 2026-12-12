@@ -1,5 +1,32 @@
 #include "InteractionSystem.h"
 
+#include <utility>
+
+InteractionSystem::InteractionSystem(std::shared_ptr<Camera> camera, FirstPersonCameraController::Bindings bindings) :
+    m_camera(std::move(camera))
+{
+    if (m_camera) {
+        m_cameraController = std::make_unique<FirstPersonCameraController>(m_camera, bindings);
+    }
+}
+
+void InteractionSystem::updateCamera(float deltaTime)
+{
+    if (m_cameraController) {
+        m_cameraController->update(deltaTime, m_input);
+    }
+}
+
+Camera *InteractionSystem::camera() const
+{
+    return m_cameraController ? &m_cameraController->camera() : m_camera.get();
+}
+
+void InteractionSystem::setCameraController(std::unique_ptr<ICameraController> controller)
+{
+    m_cameraController = std::move(controller);
+}
+
 void InteractionSystem::poll(float deltaTime, const RawInputState &raw)
 {
     m_input.m_deltaTime = deltaTime;
