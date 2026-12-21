@@ -48,6 +48,10 @@
 #include "shader/particle_comp.hpp"
 #include "shader/particle_frag.hpp"
 #include "shader/particle_vert.hpp"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 
 namespace {
 
@@ -84,44 +88,7 @@ static_assert(sizeof(ParticleParams) == 16, "ParticleParams must match the UBO b
 
 struct AppOptions {
     uint32_t localSize = DEFAULT_LOCAL_SIZE_X;
-    uint32_t frames = 0; // 0 = run until the window is closed
-    // Reads the particle SSBO back after the last frame and reports how many
-    // particles were never touched.  That is the direct check that the dispatch
-    // covered every particle -- with a specialised workgroup width a wrong group
-    // count silently leaves a tail un-simulated, which looks like "some particles
-    // are frozen" much later.
-    bool verify = false;
 };
-
-uint32_t parseCount(const char *flag, const char *text)
-{
-    try {
-        const unsigned long value = std::stoul(text);
-        return static_cast<uint32_t>(value);
-    } catch (const std::exception &) {
-        throw std::runtime_error(std::string(flag) + " expects a positive integer, got '" + text + "'");
-    }
-}
-
-AppOptions parseOptions(int argc, char **argv)
-{
-    AppOptions options;
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        if (arg == "--local-size" && i + 1 < argc) {
-            options.localSize = parseCount("--local-size", argv[++i]);
-        } else if (arg == "--frames" && i + 1 < argc) {
-            options.frames = parseCount("--frames", argv[++i]);
-        } else if (arg == "--verify") {
-            options.verify = true;
-        } else {
-            // Unknown switch: ignore rather than abort, so an extra argument from
-            // a wrapper script does not break the demo.
-            std::cout << "[particle] ignoring argument '" << arg << "'\n";
-        }
-    }
-    return options;
-}
 
 std::vector<Particle> makeParticles()
 {
@@ -150,12 +117,10 @@ std::vector<Particle> makeParticles()
 
 } // namespace
 
-void test(int argc, char **argv)
+void test(const AppOptions &options, const examples::RunOptions &run)
 {
-    const AppOptions options = parseOptions(argc, argv);
-
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 0.0f, 3.0f));
-    GLFWwindow window(800, 600, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
     auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
 
     // The specialization constant only takes effect if it is a legal workgroup
@@ -246,14 +211,17 @@ void test(int argc, char **argv)
     bool paused = false;
     uint32_t framesRendered = 0;
     uint32_t lastFrameSlot = UINT32_MAX;
+    examples::FrameRunner runner(run);
 
-    while (!window.shouldClose()) {
+    while (!window.shouldClose() && runner.shouldContinue()) {
         // Pump the GLFW message queue first: processInputEvents() only reads the
         // cached key state, so without polling the resize callback never fires
         // (no swapchain rebuild) and the close button / ESC are ignored.
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
+        currentTime = runner.frameTime(currentTime);
 
         if (debugKeyJustPressed(window.input(), GLFW_KEY_SPACE)) {
             paused = !paused;
@@ -299,58 +267,67 @@ void test(int argc, char **argv)
         if (!sequence->presentFrame()) {
             continue;
         }
-
-        if (options.frames > 0 && ++framesRendered >= options.frames) {
-            std::cout << "[particle] stopping after " << framesRendered << " frames\n";
-            lastFrameSlot = frame;
-            break;
-        }
+        framesRendered += 1;
+        lastFrameSlot = frame;
+        runner.onFramePresented();
+    }
+    if (run.frameLimit() > 0) {
+        std::cout << "[particle] stopping after " << runner.rendered() << " frames\n";
     }
 
-    if (options.verify) {
-        if (lastFrameSlot == UINT32_MAX) {
-            std::cout << "[particle] verify skipped: no frame was presented\n";
-            return;
-        }
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.verify && lastFrameSlot == UINT32_MAX) {
+        std::cout << "[particle] verify skipped: no frame was presented\n";
+    } else if (run.verify) {
         // The buffer (binding 2) of the last slot holds the newest simulation
         // state; the copy is submitted after the frame, so it sees that state.
         auto once = mgr->UploadSequence();
         const auto bytes = once->ReadBack(asset, ResourceKey::make_key(ResourceId(0, 2), lastFrameSlot),
                                           static_cast<size_t>(PARTICLE_COUNT) * sizeof(Particle));
-        if (bytes.size() < static_cast<size_t>(PARTICLE_COUNT) * sizeof(Particle)) {
-            throw std::runtime_error("particle verify: readback returned no data");
-        }
-
-        const auto *gpu = reinterpret_cast<const Particle *>(bytes.data());
-        const std::vector<Particle> &seed = particles;
-        size_t untouched = 0;
-        float minY = std::numeric_limits<float>::max();
-        float maxY = std::numeric_limits<float>::lowest();
-        double sumY = 0.0;
-        for (uint32_t i = 0; i < PARTICLE_COUNT; ++i) {
-            if (std::memcmp(&gpu[i], &seed[i], sizeof(Particle)) == 0) {
-                ++untouched;
+        const bool enough = bytes.size() >= static_cast<size_t>(PARTICLE_COUNT) * sizeof(Particle);
+        verify.check("particle SSBO readback size", enough, "bytes=" + std::to_string(bytes.size()));
+        if (enough) {
+            const auto *gpu = reinterpret_cast<const Particle *>(bytes.data());
+            const std::vector<Particle> &seed = particles;
+            size_t untouched = 0;
+            float minY = std::numeric_limits<float>::max();
+            float maxY = std::numeric_limits<float>::lowest();
+            double sumY = 0.0;
+            for (uint32_t i = 0; i < PARTICLE_COUNT; ++i) {
+                if (std::memcmp(&gpu[i], &seed[i], sizeof(Particle)) == 0) {
+                    ++untouched;
+                }
+                minY = std::min(minY, gpu[i].position.y);
+                maxY = std::max(maxY, gpu[i].position.y);
+                sumY += static_cast<double>(gpu[i].position.y);
             }
-            minY = std::min(minY, gpu[i].position.y);
-            maxY = std::max(maxY, gpu[i].position.y);
-            sumY += static_cast<double>(gpu[i].position.y);
+            verify.checkEqual("untouched particles", untouched, size_t{0});
+            verify.check("particle y range sane", maxY > minY && minY > -100.0f && maxY < 100.0f,
+                         "y in [" + std::to_string(minY) + ", " + std::to_string(maxY) + "], mean y " +
+                             std::to_string(sumY / PARTICLE_COUNT));
         }
-        std::cout << "[particle] verify: untouched " << untouched << " / " << PARTICLE_COUNT << ", y in [" << minY
-                  << ", " << maxY << "], mean y " << (sumY / PARTICLE_COUNT) << "\n";
-        if (untouched != 0) {
-            throw std::runtime_error("particle verify: " + std::to_string(untouched) +
-                                     " particles were never simulated (dispatch did not cover them)");
-        }
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << " particles=" << PARTICLE_COUNT
+                  << " localSize=" << options.localSize << "\n";
     }
 }
 
 int main(int argc, char **argv)
 {
-    try {
-        test(argc, argv);
+    return examples::RunMain(argc, argv, "particle", [](examples::CommandLine &cli) {
+        AppOptions options;
+        cli.onOption("--local-size", [&](const std::string &value) {
+            options.localSize = examples::ParseU32("--local-size", value, 1, 1024);
+        }, "compute workgroup 宽度", "N");
+        const examples::RunOptions &run = cli.parse();
+        test(options, run);
         return 0;
-    } catch (const std::exception &e) {
-        std::cerr << e.what() << "\n";
-        return 1;
-    }
+    });
 }

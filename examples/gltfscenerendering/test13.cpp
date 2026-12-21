@@ -34,6 +34,10 @@
 
 #include "shader/scene_frag.hpp"
 #include "shader/scene_vert.hpp"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 
 namespace {
 
@@ -62,20 +66,6 @@ struct Options {
     std::string model = PROJECT_ROOT_PATH "/assets/models/deer.gltf";
     int toggleNode = -1;
 };
-
-Options parseOptions(int argc, char **argv)
-{
-    Options options;
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        if (arg == "--model" && i + 1 < argc) {
-            options.model = argv[++i];
-        } else if (arg == "--toggle-node" && i + 1 < argc) {
-            options.toggleNode = std::atoi(argv[++i]);
-        }
-    }
-    return options;
-}
 
 // Normalise the loaded glTF vertices into the same unit-ish box used by the
 // other glTF examples (centred at the origin, largest dimension == 2).  The
@@ -184,12 +174,10 @@ void printNode(const std::vector<SceneNode> &nodes, int index, int depth)
 
 } // namespace
 
-void test(int argc, char **argv)
+void test(const Options &options, const examples::RunOptions &run)
 {
-    const Options options = parseOptions(argc, argv);
-
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 0.0f, 5.0f));
-    GLFWwindow window(1280, 720, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
     auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
 
     // ----- Load glTF mesh and glTF node hierarchy -------------------------
@@ -272,10 +260,14 @@ void test(int argc, char **argv)
     std::cout << "[gltfscenerendering] press V to toggle node " << keyToggleNode << " (\""
               << nodes[keyToggleNode].name << "\")\n";
 
-    while (!window.shouldClose()) {
+    uint32_t dumpsWritten = 0;
+    examples::FrameRunner runner(run);
+    while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
+        currentTime = runner.frameTime(currentTime);
         if (window.keyPressed(GLFW_KEY_V)) {
             nodes[keyToggleNode].visible = !nodes[keyToggleNode].visible;
             std::cout << "[gltfscenerendering] node " << keyToggleNode << " (\"" << nodes[keyToggleNode].name
@@ -308,16 +300,37 @@ void test(int argc, char **argv)
         if (!sequence->presentFrame()) {
             continue;
         }
+        runner.onFramePresented();
+    }
+
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.dump) {
+        verify.check("capture written", dumpsWritten > 0, "batches=" + std::to_string(dumpsWritten));
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << "\n";
     }
 }
 
 int main(int argc, char **argv)
 {
-    try {
-        test(argc, argv);
+    return examples::RunMain(argc, argv, "gltfscenerendering", [](examples::CommandLine &cli) {
+        Options options;
+        cli.onOption("--model", [&](const std::string &value) { options.model = value; },
+                     "glTF 模型路径（默认 assets/models/deer.gltf）", "PATH");
+        cli.onOption("--toggle-node", [&](const std::string &value) {
+            options.toggleNode = examples::ParseI32("--toggle-node", value);
+        }, "按 V 切换可见性的节点索引（默认 -1）", "N");
+        examples::RunOptions run = cli.parse();
+        if (!run.widthSet) run.width = 1280;
+        if (!run.heightSet) run.height = 720;
+        test(options, run);
         return 0;
-    } catch (const std::exception &e) {
-        std::cerr << e.what() << "\n";
-        return 1;
-    }
+    });
 }

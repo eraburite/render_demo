@@ -53,13 +53,14 @@
 #include "shader/screen_vert.hpp"
 #include "shader/solid_frag.hpp"
 #include "shader/transparent_frag.hpp"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 
 namespace {
 
 struct Options {
-    bool dump = false;
-    uint32_t dumpAfter = 0;
-    uint32_t resizeAfter = 0;
     // Drop the depth test in the transparent subpass.  With the reference's quad
     // positions the green quad sits behind the opaque red one and is rejected, so
     // by default only blue-over-red is visible.  Disabling the test is what makes
@@ -69,30 +70,6 @@ struct Options {
     // Swap the two transparent draws.  The resulting image must be identical.
     bool reversed = false;
 };
-
-Options parseOptions(int argc, char **argv)
-{
-    Options options;
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        if (arg == "--dump") {
-            options.dump = true;
-        } else if (arg == "--dump-after" && i + 1 < argc) {
-            options.dumpAfter = static_cast<uint32_t>(std::stoul(argv[++i]));
-        } else if (arg == "--resize-after" && i + 1 < argc) {
-            options.resizeAfter = static_cast<uint32_t>(std::stoul(argv[++i]));
-        } else if (arg == "--no-depth-test") {
-            options.noDepthTest = true;
-        } else if (arg == "--reversed") {
-            options.reversed = true;
-        } else if (arg == "--help") {
-            std::cout << "usage: oit [--dump [--dump-after N]] [--resize-after N] [--no-depth-test] "
-                         "[--reversed]\n";
-            std::exit(0);
-        }
-    }
-    return options;
-}
 
 // One quad in the XY plane, two triangles.  Positions already span -1..1, so the
 // same buffer serves as instanced geometry for the object passes and as the
@@ -187,13 +164,11 @@ FrameStats analyseFrame(const std::vector<uint8_t> &rgb8)
 
 } // namespace
 
-void test(int argc, char **argv)
+void test(const Options &options, const examples::RunOptions &run)
 {
-    const Options options = parseOptions(argc, argv);
-
     // The reference camera: eye (0,0,5) looking down -Z.
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 0.0f, 5.0f));
-    GLFWwindow window(1280, 720, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
     auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
 
     const std::vector<Vertex> quad = makeQuadVertices();
@@ -361,26 +336,21 @@ void test(int argc, char **argv)
     auto screenDraw = std::make_shared<CmdOpDrawFrame>(screenPipeline);
 
     bool dumpPending = false;
-    bool dumpDone = false;
-    uint32_t renderedFrames = 0;
-    bool resizeRequested = false;
+    uint32_t dumpsWritten = 0;
+    examples::FrameRunner runner(run);
     // Framebuffer attachments are recreated on resize, which invalidates the
     // views the screen pass' texture descriptors point at.  The pass bumps its
     // generation counter when that happens.
     uint64_t attachmentGeneration = oitPass->attachmentGeneration();
 
-    while (!window.shouldClose()) {
+    while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
+        currentTime = runner.frameTime(currentTime);
 
-        if (options.resizeAfter != 0 && !resizeRequested && renderedFrames >= options.resizeAfter) {
-            resizeRequested = true;
-            window.resize(1024, 600);
-            std::cout << "[oit] requested resize to 1024x600" << std::endl;
-        }
-
-        if (options.dump && !dumpDone && !dumpPending && renderedFrames >= options.dumpAfter) {
+        if (runner.dumpDue(runner.rendered())) {
             dumpPending = true;
         }
 
@@ -443,7 +413,7 @@ void test(int argc, char **argv)
             request.extent = extent;
             request.layout = vk::ImageLayout::ePresentSrcKHR;
             request.encoding = DumpEncoding::eColor;
-            const auto results = DumpImages(readback, {request}, "dump", 0);
+            const auto results = DumpImages(readback, {request}, run.dumpDir, 0);
 
             const FrameStats stats = analyseFrame(results[0].rgb8);
             std::cout << "[dump] " << results[0].path.string() << " " << stats.texels << " texels red="
@@ -452,26 +422,38 @@ void test(int argc, char **argv)
                       << stats.mean.b << ") hash=0x" << std::hex << stats.hash << std::dec << std::endl;
 
             dumpPending = false;
-            dumpDone = true;
+            ++dumpsWritten;
         }
 
         if (!sequence->presentFrame()) {
             continue;
         }
-        ++renderedFrames;
-        if (options.dump && dumpDone) {
-            break;
-        }
+        runner.onFramePresented();
+    }
+
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.dump) {
+        verify.check("capture written", dumpsWritten > 0, "batches=" + std::to_string(dumpsWritten));
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << " dumps=" << dumpsWritten << "\n";
     }
 }
 
 int main(int argc, char **argv)
 {
-    try {
-        test(argc, argv);
-    } catch (const std::exception &e) {
-        std::cerr << "[oit] fatal: " << e.what() << std::endl;
-        return EXIT_FAILURE;
-    }
-    return EXIT_SUCCESS;
+    return examples::RunMain(argc, argv, "oit", [](examples::CommandLine &cli) {
+        Options options;
+        cli.onFlag("--no-depth-test", [&]() { options.noDepthTest = true; }, "透明子通道关闭深度测试");
+        cli.onFlag("--reversed", [&]() { options.reversed = true; }, "交换两个透明绘制顺序");
+        const examples::RunOptions &run = cli.parse();
+        test(options, run);
+        return 0;
+    });
 }

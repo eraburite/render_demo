@@ -12,3 +12,4 @@ add_render_example(breakout test37.cpp
     shader/particle_vert.hpp shader/particle_frag.hpp
     shader/post_vert.hpp shader/post_frag.hpp
     shader/text2d_vert.hpp shader/text2d_frag.hpp)
+add_render_test(breakout LABELS "smoke;gpu")

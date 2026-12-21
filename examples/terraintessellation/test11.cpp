@@ -57,6 +57,10 @@
 #include "shader/terrain_tesc.hpp"
 #include "shader/terrain_tese.hpp"
 #include "shader/terrain_vert.hpp"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 
 namespace {
 
@@ -84,37 +88,7 @@ struct Options {
     bool wireframe = false;
     bool noUi = false;
     bool noTessellation = false;
-    bool dump = false;
-    bool stats = false;
-    uint32_t frames = 0;    // 0 = 一直运行到关窗
-    uint32_t dumpAfter = 2; // 前两帧用于让交换链与 UBO 稳定
 };
-
-Options parseOptions(int argc, char **argv)
-{
-    Options options;
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        if (arg == "--wireframe") {
-            options.wireframe = true;
-        } else if (arg == "--no-ui") {
-            options.noUi = true;
-        } else if (arg == "--no-tessellation") {
-            options.noTessellation = true;
-        } else if (arg == "--dump") {
-            options.dump = true;
-        } else if (arg == "--stats") {
-            options.stats = true;
-        } else if (arg == "--frames" && i + 1 < argc) {
-            options.frames = static_cast<uint32_t>(std::stoul(argv[++i]));
-        } else if (arg == "--dump-after" && i + 1 < argc) {
-            options.dumpAfter = static_cast<uint32_t>(std::stoul(argv[++i]));
-        } else {
-            throw std::runtime_error("terraintessellation: unknown argument " + arg);
-        }
-    }
-    return options;
-}
 
 // std140 布局与参考 uboTess 完全一致：两个 mat4、lightPos、6 个视锥平面、
 // 两个标量、viewport，最后是最大边缘尺寸。mat4 对齐 16，因此总长为 272 B。
@@ -359,17 +333,15 @@ private:
 
 } // namespace
 
-void test(int argc, char **argv)
+void test(const Options &options, const examples::RunOptions &run)
 {
-    const Options options = parseOptions(argc, argv);
-
     // 参考相机：translation (18, 22.5, 57.5)、rotation(pitch=-12°, yaw=159°)、
     // flipY=false。按 pipeline_statistics 已验证过的等价关系换算到本框架：
     //   eye = -translation，yaw = yaw_ref - 90°，pitch = -pitch_ref
     auto camera = std::make_shared<Camera>(glm::vec3(-18.0f, -22.5f, -57.5f), glm::vec3(0.0f, 1.0f, 0.0f), 69.0f,
                                            12.0f);
     camera->setMovementSpeed(7.5f);
-    GLFWwindow window(kWindowWidth, kWindowHeight, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
 
     DeviceRequirement requirement;
     requirement.tessellationShader = true;
@@ -549,7 +521,7 @@ void test(int argc, char **argv)
     bool uiVisible = !options.noUi;
     // --dump / --frames 用于可复现的冒烟与对拍：打开 UI 光标模式以暂停鼠标
     // 视角，避免窗口获得焦点时的鼠标位移改变相机，导致画面/统计不可复现。
-    const bool automatedRun = options.dump || options.frames > 0;
+    const bool automatedRun = run.dump || run.frames > 0 || run.verify;
     if (ui || automatedRun) {
         window.setUICursorMode(true);
     }
@@ -561,18 +533,19 @@ void test(int argc, char **argv)
     Frustum frustum;
     std::vector<uint64_t> lastCounters;
     bool statsPrinted = false;
-    bool dumpPending = false;
-    bool dumpDone = false;
-    uint32_t framesRendered = 0;
 
     std::cout << "[terraintessellation] UI: Tessellation / Factor / Wireframe / statistics; "
                  "keys L(line), T(tess), [/](factor), F1(UI)" << std::endl;
     std::cout.flush();
 
-    while (!window.shouldClose()) {
+    uint32_t dumpsWritten = 0;
+    examples::FrameRunner runner(run);
+    while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
+        currentTime = runner.frameTime(currentTime);
 
         if (ui && window.keyPressed(GLFW_KEY_F1)) {
             uiVisible = !uiVisible;
@@ -651,10 +624,6 @@ void test(int argc, char **argv)
             ui->endFrame(frame);
         }
 
-        if (options.dump && !dumpDone) {
-            dumpPending = framesRendered >= options.dumpAfter;
-        }
-
         // ---- 录制 ---------------------------------------------------------
         sequence->beginRecording();
         sequence->record(resetQuery);
@@ -675,14 +644,14 @@ void test(int argc, char **argv)
 
         if (const auto counters = queryPool->fetch(0, 1); counters) {
             lastCounters = *counters;
-            if (options.stats && !statsPrinted) {
+            if (run.stats && !statsPrinted) {
                 std::cout << "[terraintessellation] statistics VS=" << lastCounters[0]
                           << " TE=" << lastCounters[1] << std::endl;
                 statsPrinted = true;
             }
         }
 
-        if (dumpPending) {
+        if (runner.dumpDue(runner.rendered())) {
             ImageReadback readback(mgr->getLogicalDevice(), mgr->memoryProperties(), mgr->getMemoryAllocator(),
                                    mgr->getGraphicsQueue(), *mgr->getQueueFamilyIndices().graphicsFamily);
             const std::vector<vk::Image> &swapImages = mgr->getSwapChain()->getImages();
@@ -700,33 +669,44 @@ void test(int argc, char **argv)
             // 参考的雾输出 alpha = 0；PPM 默认把 alpha 当覆盖率，会把远处地形
             // 写成黑色。这里按纯颜色回读，保留完整的 RGB。
             request.alphaIsCoverage = false;
-            const auto results = DumpImages(readback, {request}, "dump", 0);
+            const auto results = DumpImages(readback, {request}, run.dumpDir, 0);
             std::cout << "[dump] " << results[0].path.string() << " wireframe=" << (wireframe ? 1 : 0)
                       << " tessellation=" << (tessellationEnabled ? 1 : 0) << std::endl;
-            dumpPending = false;
-            dumpDone = true;
+            ++dumpsWritten;
         }
 
         if (!sequence->presentFrame()) {
             continue;
         }
-        ++framesRendered;
-        if (options.frames > 0 && framesRendered >= options.frames) {
-            break;
-        }
-        if (options.dump && dumpDone) {
-            break;
-        }
+        runner.onFramePresented();
+    }
+
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.dump) {
+        verify.check("capture written", dumpsWritten > 0, "batches=" + std::to_string(dumpsWritten));
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << "\n";
     }
 }
 
 int main(int argc, char **argv)
 {
-    try {
-        test(argc, argv);
+    return examples::RunMain(argc, argv, "terraintessellation", [](examples::CommandLine &cli) {
+        Options options;
+        cli.onFlag("--wireframe", [&]() { options.wireframe = true; }, "线框渲染");
+        cli.onFlag("--no-ui", [&]() { options.noUi = true; }, "隐藏调试 UI");
+        cli.onFlag("--no-tessellation", [&]() { options.noTessellation = true; }, "关闭地形细分");
+        examples::RunOptions run = cli.parse();
+        if (!run.widthSet) run.width = kWindowWidth;
+        if (!run.heightSet) run.height = kWindowHeight;
+        test(options, run);
         return 0;
-    } catch (const std::exception &e) {
-        std::cerr << e.what() << "\n";
-        return 1;
-    }
+    });
 }

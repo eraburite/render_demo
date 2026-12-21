@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <iostream>
 #include <memory>
+#include <stdexcept>
 #include <vector>
 
 #include "Camera.h"
@@ -17,6 +18,13 @@
 #include "VertexInputStateConfig.h"
 
 #include "CmdOpDrawFrame.h"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
+#include "GoldenCheck.h"
+#include "ImageDump.h"
+#include "ImageReadback.h"
 #include "CmdSyncDevice.h"
 #include "IRenderPass.h"
 #include "LoopSequence.h"
@@ -39,10 +47,10 @@ LoadedTexture loadTextureAuto(const std::string &primary, const std::string &fal
 
 } // namespace
 
-void test()
+void test(const examples::RunOptions &run)
 {
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 0.0f, 3.0f));
-    GLFWwindow window(800, 600, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
     auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
 
     auto vertices = CubeVertices(glm::vec3(1.0f));
@@ -95,13 +103,17 @@ void test()
     auto drawOp = std::make_shared<CmdOpDrawFrame>(pipeline);
     auto frameSync = std::make_shared<CmdSyncDevice>(asset);
 
-    while (!window.shouldClose()) {
+    examples::FrameRunner runner(run);
+    examples::GoldenCheck golden(run, "simplest");
+    while (!window.shouldClose() && runner.shouldContinue()) {
         // Pump the GLFW message queue first: processInputEvents() only reads the
         // cached key state, so without polling the resize callback never fires
         // (no swapchain rebuild) and the close button / ESC are ignored.
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
+        currentTime = runner.frameTime(currentTime);
         if (!sequence->prepareFrame()) {
             continue;
         }
@@ -120,19 +132,48 @@ void test()
         sequence->recordPass(renderPass, [&]() { sequence->record(drawOp); });
         sequence->endRecording();
         sequence->submitFrame();
+        if (runner.goldenDue(runner.rendered())) {
+            ImageReadback readback(mgr->getLogicalDevice(), mgr->memoryProperties(), mgr->getMemoryAllocator(),
+                                   mgr->getGraphicsQueue(), *mgr->getQueueFamilyIndices().graphicsFamily);
+            const std::vector<vk::Image> &swapImages = mgr->getSwapChain()->getImages();
+            const uint32_t imageIndex = sequence->getImageIndex();
+            if (imageIndex >= swapImages.size()) {
+                throw std::runtime_error("simplest: swapchain image index out of range");
+            }
+            DumpRequest request;
+            request.label = "frame";
+            request.image = swapImages[imageIndex];
+            request.format = *mgr->getSwapChain()->getImageFormat();
+            request.extent = extent;
+            request.layout = vk::ImageLayout::ePresentSrcKHR;
+            request.encoding = DumpEncoding::eColor;
+            for (const DumpResult &result : DumpImages(readback, {request}, golden.stagingDir(), 0)) {
+                golden.evaluate("frame", result.path, examples::CurrentVerify());
+            }
+        }
         if (!sequence->presentFrame()) {
             continue;
         }
+        runner.onFramePresented();
+    }
+
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << "\n";
     }
 }
 
-int main()
+int main(int argc, char **argv)
 {
-    try {
-        test();
+    return examples::RunMain(argc, argv, "simplest", [](examples::CommandLine &cli) {
+        const examples::RunOptions &run = cli.parse();
+        test(run);
         return 0;
-    } catch (const std::exception &e) {
-        std::cerr << e.what() << "\n";
-        return 1;
-    }
+    });
 }

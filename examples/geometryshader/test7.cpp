@@ -30,6 +30,10 @@
 #include "shader/mesh_vert.hpp"
 #include "shader/normaldebug_frag.hpp"
 #include "shader/normaldebug_geom.hpp"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 
 namespace {
 
@@ -77,14 +81,12 @@ std::vector<Vertex> toEngineVertices(const Model &model, float &outScale)
 
 } // namespace
 
-void test(int argc, char **argv)
+void test(const examples::RunOptions &run)
 {
-    (void)argc;
-    (void)argv;
 
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 0.0f, 2.5f));
 
-    GLFWwindow window(1280, 720, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
 
     DeviceRequirement req;
     req.geometryShader = true;
@@ -150,10 +152,13 @@ void test(int argc, char **argv)
     bool showNormals = false;
     std::cout << "[geometryshader] press G to toggle normal visualisation\n";
 
-    while (!window.shouldClose()) {
+    examples::FrameRunner runner(run);
+    while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
+        currentTime = runner.frameTime(currentTime);
         if (window.keyPressed(GLFW_KEY_G)) {
             showNormals = !showNormals;
             std::cout << "[geometryshader] normals " << (showNormals ? "ON" : "OFF") << "\n";
@@ -180,16 +185,28 @@ void test(int argc, char **argv)
         if (!sequence->presentFrame()) {
             continue;
         }
+        runner.onFramePresented();
+    }
+
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << "\n";
     }
 }
 
-int main()
+int main(int argc, char **argv)
 {
-    try {
-        test(0, nullptr);
+    return examples::RunMain(argc, argv, "geometryshader", [](examples::CommandLine &cli) {
+        examples::RunOptions run = cli.parse();
+        if (!run.widthSet) run.width = 1280;
+        if (!run.heightSet) run.height = 720;
+        test(run);
         return 0;
-    } catch (const std::exception &e) {
-        std::cerr << e.what() << "\n";
-        return 1;
-    }
+    });
 }

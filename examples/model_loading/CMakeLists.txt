@@ -13,3 +13,4 @@ if(RENDER_DEMO_ASSIMP_DLL)
                 "${RENDER_DEMO_ASSIMP_DLL}" "$<TARGET_FILE_DIR:model_loading>/assimp-vc140-mt.dll"
         COMMENT "Copying the assimp runtime next to model_loading")
 endif()
+add_render_test(model_loading LABELS "smoke;gpu")

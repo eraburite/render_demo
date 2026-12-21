@@ -30,6 +30,11 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include "Camera.h"
+#include "CapabilityGate.h"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 #include "GLFWwindow.h"
 #include "ImageDump.h"
 #include "ImageReadback.h"
@@ -48,42 +53,8 @@ namespace {
 
 struct Options {
     bool selfTest = false;
-    bool verify = false;
-    bool dump = false;
-    bool stats = false;
-    uint32_t frames = 60;
-    uint32_t dumpAfter = 1;
 };
 
-Options parseOptions(int argc, char **argv)
-{
-    Options options;
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        const auto nextValue = [&](const char *name) {
-            if (i + 1 >= argc) {
-                throw std::runtime_error(std::string("missing value for ") + name);
-            }
-            return argv[++i];
-        };
-        if (arg == "--self-test") {
-            options.selfTest = true;
-        } else if (arg == "--verify") {
-            options.verify = true;
-        } else if (arg == "--dump") {
-            options.dump = true;
-        } else if (arg == "--stats") {
-            options.stats = true;
-        } else if (arg == "--frames") {
-            options.frames = static_cast<uint32_t>(std::stoul(nextValue("--frames")));
-        } else if (arg == "--dump-after") {
-            options.dumpAfter = static_cast<uint32_t>(std::stoul(nextValue("--dump-after")));
-        } else {
-            throw std::runtime_error("unknown argument: " + arg);
-        }
-    }
-    return options;
-}
 
 struct CameraProperties {
     glm::mat4 viewInverse;
@@ -214,11 +185,11 @@ int runSelfTest()
     return failures == 0 ? 0 : 1;
 }
 
-void render(const Options &options)
+void render(const Options &options, const examples::RunOptions &run)
 {
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 0.0f, 3.4f));
     camera->setFovDegrees(45.0f);
-    GLFWwindow window(900, 640, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
 
     DeviceRequirement requirement;
     requirement.rayTracingPipeline = true;
@@ -235,14 +206,12 @@ void render(const Options &options)
 
     const rt::Capabilities caps = rt::Capabilities::Query(physicalDevice);
     std::cout << "[rt] " << caps.Describe() << "\n";
-    if (!caps.canTraceRays()) {
-        throw std::runtime_error("raytracing_sbtdata: device does not expose the ray tracing pipeline chain");
-    }
+    examples::CapabilityGate::require(caps.canTraceRays(),
+                                     "device does not expose the ray tracing pipeline chain: " + caps.Describe());
     rt::Dispatch dispatch;
     dispatch.Load(device);
-    if (!dispatch.valid()) {
-        throw std::runtime_error("raytracing_sbtdata: missing entry points: " + dispatch.missing());
-    }
+    examples::CapabilityGate::require(dispatch.valid(),
+                                     "missing ray tracing entry points: " + dispatch.missing());
 
     const vk::BufferUsageFlags inputUsage = vk::BufferUsageFlagBits::eAccelerationStructureBuildInputReadOnlyKHR
                                             | vk::BufferUsageFlagBits::eStorageBuffer;
@@ -418,16 +387,17 @@ void render(const Options &options)
     device.updateDescriptorSets(static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
 
     auto sequence = mgr->DrawFrameSequence();
-    uint32_t framesRendered = 0;
-    bool dumpDone = false;
+    uint32_t dumpsWritten = 0;
     bool verifyDone = false;
     int matchedRecords = 0;
-    int expectedMatches = static_cast<int>(kInstanceCount);
+    examples::FrameRunner runner(run);
 
-    while (!window.shouldClose()) {
+    while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
+        currentTime = runner.frameTime(currentTime);
         if (!sequence->prepareFrame()) {
             continue;
         }
@@ -452,12 +422,11 @@ void render(const Options &options)
         });
         sequence->endRecording();
         sequence->submitFrame();
-        ++framesRendered;
 
         ImageReadback readback(mgr->getLogicalDevice(), memProps, mgr->getMemoryAllocator(), mgr->getGraphicsQueue(),
                                queueFamily);
 
-        if (options.verify && !verifyDone) {
+        if (run.verify && !verifyDone) {
             const ImageReadback::Capture capture =
                 readback.capture(storage.image(), swapFormat, frameExtent, vk::ImageLayout::eGeneral);
             const bool bgra = IsBgraFormat(swapFormat);
@@ -480,8 +449,6 @@ void render(const Options &options)
                     static_cast<int>((1.0f - (ndc.y * 0.5f + 0.5f)) * static_cast<float>(frameExtent.height));
                 if (px < 0 || py < 0 || px >= static_cast<int>(frameExtent.width)
                     || py >= static_cast<int>(frameExtent.height)) {
-                    std::cout << "[verify] instance " << i << " projects off-screen, skipped\n";
-                    --expectedMatches;
                     continue;
                 }
                 const uint8_t *pixel =
@@ -506,17 +473,19 @@ void render(const Options &options)
                 }
                 const bool ok = best == static_cast<int>(i) && bestDistance < 40 && secondDistance > bestDistance + 40;
                 matchedRecords += ok ? 1 : 0;
-                std::cout << "[verify] instance " << i << " at (" << px << "," << py << ") rgb=" << rgb[0] << ","
-                          << rgb[1] << "," << rgb[2] << " record=" << best << " distance=" << bestDistance
-                          << " runnerUp=" << secondDistance << (ok ? " PASS" : " FAIL") << "\n";
+                // Each instance must read the shader record bound to its own
+                // SBT slot: nearest reference is its own colour, with a clear
+                // margin over the runner-up.
+                examples::CurrentVerify().check(
+                    "instance " + std::to_string(i) + " reads its own SBT record", ok,
+                    "at (" + std::to_string(px) + "," + std::to_string(py) + ") rgb=" + std::to_string(rgb[0]) + "," +
+                        std::to_string(rgb[1]) + "," + std::to_string(rgb[2]) + " record=" + std::to_string(best) +
+                        " distance=" + std::to_string(bestDistance) + " runnerUp=" + std::to_string(secondDistance));
             }
             verifyDone = true;
-            if (matchedRecords != expectedMatches) {
-                throw std::runtime_error("raytracing_sbtdata: an instance did not read its own SBT record");
-            }
         }
 
-        if (options.dump && !dumpDone && framesRendered >= options.dumpAfter) {
+        if (runner.dumpDue(runner.rendered())) {
             DumpRequest request;
             request.label = "raytracing-sbtdata";
             request.image = mgr->getSwapChain()->getImages()[sequence->getImageIndex()];
@@ -524,30 +493,33 @@ void render(const Options &options)
             request.extent = frameExtent;
             request.layout = vk::ImageLayout::ePresentSrcKHR;
             request.encoding = DumpEncoding::eColor;
-            for (const DumpResult &result : DumpImages(readback, {request}, "dump", 0)) {
+            for (const DumpResult &result : DumpImages(readback, {request}, run.dumpDir, 0)) {
                 std::cout << "[dump] " << result.path.string() << " mean=(" << result.meanColor.r << ","
                           << result.meanColor.g << "," << result.meanColor.b << ")\n";
             }
-            dumpDone = true;
-            if (!sequence->presentFrame()) {
-                continue;
-            }
-            break;
+            ++dumpsWritten;
         }
 
         if (!sequence->presentFrame()) {
             continue;
         }
-        if (framesRendered >= options.frames) {
-            break;
-        }
+        runner.onFramePresented();
     }
 
-
-    if (options.stats) {
-        std::cout << "[stats] frames=" << framesRendered << " instances=" << kInstanceCount
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.dump) {
+        verify.check("capture written", dumpsWritten > 0, "batches=" + std::to_string(dumpsWritten));
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << " instances=" << kInstanceCount
                   << " hitRecords=" << kInstanceCount << " recordStride=" << pipeline.layout().hit.recordStride
-                  << " recordsMatched=" << matchedRecords << "/" << expectedMatches << "\n";
+                  << " recordsMatched=" << matchedRecords << "/" << kInstanceCount << "\n";
     }
 
     // Destroying a pipeline / SBT buffer still referenced by the frame that was
@@ -572,15 +544,14 @@ void render(const Options &options)
 
 int main(int argc, char **argv)
 {
-    try {
-        const Options options = parseOptions(argc, argv);
+    return examples::RunMain(argc, argv, "raytracing_sbtdata", [](examples::CommandLine &cli) {
+        Options options;
+        cli.onFlag("--self-test", [&]() { options.selfTest = true; }, "运行纯 CPU 自检后退出");
+        const examples::RunOptions &run = cli.parse();
         if (options.selfTest) {
             return runSelfTest();
         }
-        render(options);
+        render(options, run);
         return 0;
-    } catch (const std::exception &error) {
-        std::cerr << "raytracing_sbtdata: " << error.what() << "\n";
-        return 1;
-    }
+    });
 }

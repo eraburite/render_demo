@@ -5,3 +5,4 @@ vulkan_compile_shader(INFILE shader/deferred.frag OUTFILE shader/deferred_frag.h
 add_render_example(gbuffer test4.cpp
     shader/mrt_vert.hpp shader/mrt_frag.hpp
     shader/deferred_vert.hpp shader/deferred_frag.hpp)
+add_render_test(gbuffer LABELS "smoke;gpu")

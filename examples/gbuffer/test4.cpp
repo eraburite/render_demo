@@ -34,6 +34,11 @@
 #include "shader/deferred_vert.hpp"
 #include "shader/mrt_frag.hpp"
 #include "shader/mrt_vert.hpp"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
+#include "GoldenCheck.h"
 
 namespace {
 
@@ -84,10 +89,10 @@ std::vector<glm::mat4> makeModels(uint32_t count)
 
 } // namespace
 
-void test(int argc, char **argv)
+void test(const examples::RunOptions &run)
 {
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 0.0f, 4.5f));
-    GLFWwindow window(800, 600, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
     auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
     auto vertices = CubeVertices(glm::vec3(1.0f));
     const auto models = makeModels(3);
@@ -208,12 +213,12 @@ void test(int argc, char **argv)
     // texel values (pick colours, measure ranges, diff two runs).
     ImageReadback readback(mgr->getLogicalDevice(), mgr->memoryProperties(), mgr->getMemoryAllocator(),
                            mgr->getGraphicsQueue(), *mgr->getQueueFamilyIndices().graphicsFamily);
-    const std::filesystem::path dumpDirectory = "dump";
+    const std::filesystem::path dumpDirectory = run.dumpDir;
     uint32_t nextDumpIndex = 0;
 
     // Colour slots follow GBufferAttachmentDetail::build(): 0 = position,
     // 1 = normal, 2 = albedo.
-    const auto dumpGBuffer = [&](uint32_t frame) {
+    const auto makeGBufferRequests = [&](uint32_t frame) {
         const std::vector<vk::Image> &images = passA->offscreenImages();
         const uint32_t set = frame % setCount;
         const vk::Extent2D gbufferExtent = passA->extent();
@@ -243,7 +248,11 @@ void test(int argc, char **argv)
         // from the position channel -- the same thing deferred.frag does for
         // DebugViewMode::eLinearDepth.
         requests.push_back(makeRequest("gbuffer-linear-depth", 0, DumpEncoding::eLinearDepth));
+        return requests;
+    };
 
+    const auto dumpGBuffer = [&](uint32_t frame) {
+        const std::vector<DumpRequest> requests = makeGBufferRequests(frame);
         const std::vector<DumpResult> results = DumpImages(readback, requests, dumpDirectory, nextDumpIndex);
         nextDumpIndex += static_cast<uint32_t>(requests.size());
 
@@ -262,31 +271,33 @@ void test(int argc, char **argv)
     std::cout << "[debug] press 0..5 to inspect the G-Buffer channels, P to dump them to dump/*.ppm\n"
               << "[debug] scripted runs: --view <index> --capture <frames>\n";
 
-    const DebugCaptureOptions captureOptions = ParseDebugCaptureOptions(argc, argv);
-    if (captureOptions.viewSpecified) {
-        debugView.select(captureOptions.initialViewIndex);
+    if (run.viewSpecified) {
+        debugView.select(run.view);
     }
-    if (captureOptions.requested()) {
-        std::cout << "[debug] auto-capture after " << captureOptions.framesBeforeCapture << " frames\n";
+    if (run.capture) {
+        std::cout << "[debug] auto-capture after " << run.captureAfter << " frames\n";
     }
-    uint32_t framesRendered = 0;
     // A dump survives a skipped frame (resize / out-of-date swapchain), so the
     // key press is never silently lost.
     bool pendingDump = false;
+    examples::FrameRunner runner(run);
+    examples::GoldenCheck golden(run, "gbuffer");
 
-    while (!window.shouldClose()) {
+    while (!window.shouldClose() && runner.shouldContinue()) {
         // Pump the GLFW message queue first: processInputEvents() only reads the
         // cached key state, so without polling the resize callback never fires
         // (no swapchain rebuild) and the close button / ESC are ignored.
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
+        currentTime = runner.frameTime(currentTime);
         debugView.poll(window.input(), GLFW_KEY_0);
         if (debugView.changed()) {
             std::cout << "[debug] view = " << DebugViewModeName(debugView.mode()) << "\n";
         }
-        const bool dumpRequested =
-            debugKeyJustPressed(window.input(), GLFW_KEY_P) || captureOptions.isCaptureFrame(framesRendered);
+        const bool dumpRequested = debugKeyJustPressed(window.input(), GLFW_KEY_P) ||
+                                   runner.captureDue(runner.rendered()) || runner.dumpDue(runner.rendered());
         pendingDump = pendingDump || dumpRequested;
         if (!sequence->prepareFrame()) {
             continue;
@@ -325,23 +336,39 @@ void test(int argc, char **argv)
             dumpGBuffer(frame);
             pendingDump = false;
         }
+        if (runner.goldenDue(runner.rendered())) {
+            const std::vector<DumpRequest> requests = makeGBufferRequests(frame);
+            const std::vector<DumpResult> results = DumpImages(readback, requests, golden.stagingDir(), 0);
+            for (size_t i = 0; i < results.size() && i < requests.size(); ++i) {
+                golden.evaluate(requests[i].label, results[i].path, examples::CurrentVerify());
+            }
+        }
         if (!sequence->presentFrame()) {
             continue;
         }
-        ++framesRendered;
-        if (captureOptions.shouldStop(framesRendered)) {
-            break;
-        }
+        runner.onFramePresented();
+    }
+
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.dump || run.capture) {
+        verify.check("capture written", nextDumpIndex > 0, "files=" + std::to_string(nextDumpIndex));
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << " dumps=" << nextDumpIndex << "\n";
     }
 }
 
 int main(int argc, char **argv)
 {
-    try {
-        test(argc, argv);
+    return examples::RunMain(argc, argv, "gbuffer", [](examples::CommandLine &cli) {
+        const examples::RunOptions &run = cli.parse();
+        test(run);
         return 0;
-    } catch (const std::exception &e) {
-        std::cerr << e.what() << "\n";
-        return 1;
-    }
+    });
 }

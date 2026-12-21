@@ -37,6 +37,10 @@
 #include "shader/pntriangles_tese.hpp"
 #include "shader/tess_frag.hpp"
 #include "shader/tess_vert.hpp"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 
 namespace {
 
@@ -113,13 +117,11 @@ GraphicsPipelineConfig makeTessConfig(const char *tescKey, const char *teseKey, 
 
 } // namespace
 
-void test(int argc, char **argv)
+void test(const examples::RunOptions &run)
 {
-    (void)argc;
-    (void)argv;
 
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 0.0f, 2.5f));
-    GLFWwindow window(1280, 720, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
 
     DeviceRequirement req;
     req.tessellationShader = true;
@@ -186,10 +188,13 @@ void test(int argc, char **argv)
 
     std::cout << "[tessellation] left = pass-through, right = PN-triangles, tessLevel = " << kTessLevel << "\n";
 
-    while (!window.shouldClose()) {
+    examples::FrameRunner runner(run);
+    while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
+        currentTime = runner.frameTime(currentTime);
 
         if (!sequence->prepareFrame()) {
             continue;
@@ -214,16 +219,28 @@ void test(int argc, char **argv)
         if (!sequence->presentFrame()) {
             continue;
         }
+        runner.onFramePresented();
+    }
+
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << "\n";
     }
 }
 
-int main()
+int main(int argc, char **argv)
 {
-    try {
-        test(0, nullptr);
+    return examples::RunMain(argc, argv, "tessellation", [](examples::CommandLine &cli) {
+        examples::RunOptions run = cli.parse();
+        if (!run.widthSet) run.width = 1280;
+        if (!run.heightSet) run.height = 720;
+        test(run);
         return 0;
-    } catch (const std::exception &e) {
-        std::cerr << e.what() << "\n";
-        return 1;
-    }
+    });
 }

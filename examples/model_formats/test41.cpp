@@ -19,6 +19,10 @@
 #include <vector>
 
 #include "Camera.h"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 #include "GLFWwindow.h"
 #include "ModelBinaryReader.h"
 #include "ModelBuilder.h"
@@ -52,45 +56,11 @@ constexpr const char *kFormatDir = PROJECT_ROOT_PATH "/assets/models/formats/";
 struct Options {
     bool list = false;
     bool selfTest = false;
-    bool stats = false;
-    bool verify = false;
-    bool dump = false;
     std::string probePath;
     std::string format = "pmx";
     std::string modelPath;
     std::string loader;
-    uint32_t dumpAfter = 60;
-    uint32_t frames = 120;
-    uint32_t seed = 7;
 };
-
-std::string nextArg(int argc, char **argv, int &i)
-{
-    if (i + 1 >= argc) throw std::runtime_error(std::string("missing value for ") + argv[i]);
-    return argv[++i];
-}
-
-Options parseOptions(int argc, char **argv)
-{
-    Options options;
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        if (arg == "--list") options.list = true;
-        else if (arg == "--self-test") options.selfTest = true;
-        else if (arg == "--stats") options.stats = true;
-        else if (arg == "--verify") options.verify = true;
-        else if (arg == "--dump") options.dump = true;
-        else if (arg == "--probe" && i + 1 < argc) options.probePath = nextArg(argc, argv, i);
-        else if (arg == "--format" && i + 1 < argc) options.format = nextArg(argc, argv, i);
-        else if (arg == "--model" && i + 1 < argc) options.modelPath = nextArg(argc, argv, i);
-        else if (arg == "--loader" && i + 1 < argc) options.loader = nextArg(argc, argv, i);
-        else if (arg == "--dump-after" && i + 1 < argc) options.dumpAfter = std::stoul(nextArg(argc, argv, i));
-        else if (arg == "--frames" && i + 1 < argc) options.frames = std::stoul(nextArg(argc, argv, i));
-        else if (arg == "--seed" && i + 1 < argc) options.seed = std::stoul(nextArg(argc, argv, i));
-        else throw std::runtime_error("model_formats: unknown argument " + arg);
-    }
-    return options;
-}
 
 std::string defaultModelPath(const std::string &format)
 {
@@ -145,10 +115,9 @@ public:
     }
 };
 
-bool runSelfTest(const Options &options)
+bool runSelfTest()
 {
     auto &registry = ModelLoaderRegistry::instance();
-    (void)options;
 
     // --- registry / catalog -------------------------------------------------
     const std::vector<std::string> catalog = registry.catalog();
@@ -379,7 +348,7 @@ void printStats(const Options &options)
 // ---------------------------------------------------------------------------
 // GPU path: upload whatever the loader produced and dump one frame.
 // ---------------------------------------------------------------------------
-void render(const Options &options)
+void render(const Options &options, const examples::RunOptions &run)
 {
     if (options.format == "vmd") {
         throw std::runtime_error("model_formats: VMD has no geometry to render; use --stats or --self-test");
@@ -421,7 +390,7 @@ void render(const Options &options)
     }
 
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 0.0f, 6.0f));
-    GLFWwindow window(800, 600, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
     auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
     const vk::Format swapFormat = *mgr->getSwapChain()->getImageFormat();
 
@@ -458,7 +427,7 @@ void render(const Options &options)
         upload->submit(sync, asset);
     }
 
-    if (options.verify) {
+    if (run.verify) {
         auto probe = mgr->UploadSequence();
         const auto vb = probe->ReadBack(asset, ResourceTypes::eVertex, vertices.size() * sizeof(Vertex));
         const auto ib = probe->ReadBack(asset, ResourceTypes::eIndex, model.indices.size() * sizeof(uint32_t));
@@ -467,24 +436,25 @@ void render(const Options &options)
         const bool indicesMatch = ib.size() >= model.indices.size() * sizeof(uint32_t) &&
                                   std::memcmp(ib.data(), model.indices.data(),
                                               model.indices.size() * sizeof(uint32_t)) == 0;
-        std::cout << "[verify] VBO " << vertices.size() << " x " << sizeof(Vertex)
-                  << " B equals CPU: " << (verticesMatch ? "yes" : "NO") << "; IBO " << model.indices.size()
-                  << " x 4 B equals CPU: " << (indicesMatch ? "yes" : "NO") << "\n";
-        if (!verticesMatch || !indicesMatch) {
-            throw std::runtime_error("model_formats: GPU buffers do not match the loaded model");
-        }
+        auto &verify = examples::CurrentVerify();
+        verify.check("vertex buffer equals CPU array", verticesMatch,
+                     std::to_string(vertices.size()) + " x " + std::to_string(sizeof(Vertex)) + " B");
+        verify.check("index buffer equals CPU array", indicesMatch,
+                     std::to_string(model.indices.size()) + " x 4 B");
     }
 
     auto sequence = mgr->DrawFrameSequence();
     auto draw = std::make_shared<CmdOpDrawFrame>(pipeline);
     auto frameSync = std::make_shared<CmdSyncDevice>(asset);
-    uint32_t framesRendered = 0;
-    bool dumpDone = false;
+    uint32_t dumpsWritten = 0;
+    examples::FrameRunner runner(run);
 
-    while (!window.shouldClose()) {
+    while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
+        currentTime = runner.frameTime(currentTime);
         if (!sequence->prepareFrame()) continue;
 
         const uint32_t frame = sequence->getFrameInFlight();
@@ -497,9 +467,8 @@ void render(const Options &options)
         sequence->recordPass(renderPass, [&]() { sequence->record(draw); });
         sequence->endRecording();
         sequence->submitFrame();
-        ++framesRendered;
 
-        if (options.dump && !dumpDone && framesRendered >= options.dumpAfter) {
+        if (runner.dumpDue(runner.rendered())) {
             auto readback = ImageReadback(mgr->getLogicalDevice(), mgr->memoryProperties(),
                                           mgr->getMemoryAllocator(), mgr->getGraphicsQueue(),
                                           *mgr->getQueueFamilyIndices().graphicsFamily);
@@ -510,22 +479,30 @@ void render(const Options &options)
             request.extent = extent;
             request.layout = vk::ImageLayout::ePresentSrcKHR;
             request.encoding = DumpEncoding::eColor;
-            for (const DumpResult &result : DumpImages(readback, {request}, "dump", 0)) {
+            for (const DumpResult &result : DumpImages(readback, {request}, run.dumpDir, 0)) {
                 std::cout << "[dump] " << result.path.string() << " mean=(" << result.meanColor.r << ","
                           << result.meanColor.g << "," << result.meanColor.b << ")\n";
             }
-            dumpDone = true;
-            if (!sequence->presentFrame()) continue;
-            break;
+            ++dumpsWritten;
         }
         if (!sequence->presentFrame()) continue;
-        if (framesRendered >= options.frames) break;
+        runner.onFramePresented();
     }
 
-    if (options.stats) {
-        std::cout << "[stats] frames=" << framesRendered << " format=" << options.format
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.dump) {
+        verify.check("capture written", dumpsWritten > 0, "batches=" + std::to_string(dumpsWritten));
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << " format=" << options.format
                   << " vertices=" << vertices.size() << " indices=" << model.indices.size()
-                  << " seed=" << options.seed << "\n";
+                  << " seed=" << run.seed << "\n";
     }
 }
 
@@ -533,16 +510,24 @@ void render(const Options &options)
 
 int main(int argc, char **argv)
 {
-    try {
-        const Options options = parseOptions(argc, argv);
-        if (options.selfTest) return runSelfTest(options);
+    return examples::RunMain(argc, argv, "model_formats", [](examples::CommandLine &cli) {
+        Options options;
+        cli.onFlag("--list", [&]() { options.list = true; }, "列出已注册的模型加载器与支持格式");
+        cli.onFlag("--self-test", [&]() { options.selfTest = true; }, "运行纯 CPU 自检后退出");
+        cli.onOption("--probe", [&](const std::string &value) { options.probePath = value; },
+                     "打印加载器解析决策", "PATH");
+        cli.onOption("--format", [&](const std::string &value) { options.format = value; },
+                     "模型格式（默认 pmx）", "pmx|pmd|x|vmd");
+        cli.onOption("--model", [&](const std::string &value) { options.modelPath = value; },
+                     "模型文件路径（默认按格式选样例）", "PATH");
+        cli.onOption("--loader", [&](const std::string &value) { options.loader = value; },
+                     "首选加载器名（空=自动）", "NAME");
+        const examples::RunOptions &run = cli.parse();
+        if (options.selfTest) return runSelfTest() ? 0 : 1;
         if (options.list) { printCatalog(); return 0; }
         if (!options.probePath.empty()) { printProbe(options.probePath); return 0; }
-        if (options.stats && !options.dump && !options.verify) { printStats(options); return 0; }
-        render(options);
+        if (run.stats && !run.dump && !run.verify) { printStats(options); return 0; }
+        render(options, run);
         return 0;
-    } catch (const std::exception &e) {
-        std::cerr << "model_formats: " << e.what() << "\n";
-        return 1;
-    }
+    });
 }

@@ -33,6 +33,10 @@
 
 #include "shader/instancing_frag.hpp"
 #include "shader/instancing_vert.hpp"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 
 namespace {
 
@@ -43,49 +47,8 @@ constexpr uint32_t kDefaultInstances = 512;
 constexpr uint32_t kSeedDefault = 20221127;
 
 struct Options {
-    bool dump = false;
-    bool stats = false;
-    bool verify = false;
-    uint32_t frames = 120;
-    uint32_t dumpAfter = 120;
     uint32_t instances = kDefaultInstances;
-    uint32_t seed = kSeedDefault;
 };
-
-Options parseOptions(int argc, char **argv)
-{
-    Options options;
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        const auto next = [&]() -> std::string {
-            if (i + 1 >= argc) {
-                throw std::runtime_error("instancing: " + arg + " needs a value");
-            }
-            return argv[++i];
-        };
-        if (arg == "--dump") {
-            options.dump = true;
-        } else if (arg == "--stats") {
-            options.stats = true;
-        } else if (arg == "--verify") {
-            options.verify = true;
-        } else if (arg == "--frames") {
-            options.frames = static_cast<uint32_t>(std::stoul(next()));
-        } else if (arg == "--dump-after") {
-            options.dumpAfter = static_cast<uint32_t>(std::stoul(next()));
-        } else if (arg == "--instances") {
-            options.instances = static_cast<uint32_t>(std::stoul(next()));
-            if (options.instances == 0 || options.instances > kMaxInstances) {
-                throw std::runtime_error("instancing: --instances expects 1..4096");
-            }
-        } else if (arg == "--seed") {
-            options.seed = static_cast<uint32_t>(std::stoul(next()));
-        } else {
-            throw std::runtime_error("instancing: unknown argument " + arg);
-        }
-    }
-    return options;
-}
 
 // Fixed-seed layout so two runs produce byte-identical dumps.  The whole
 // kMaxInstances array is uploaded once; --instances only changes the draw count,
@@ -111,11 +74,11 @@ std::vector<InstanceData> makeInstances(uint32_t seed)
 
 } // namespace
 
-void test(int argc, char **argv)
+void test(const Options &options, const examples::RunOptions &run)
 {
-    const Options options = parseOptions(argc, argv);
+    const uint32_t seed = run.seed != 0 ? run.seed : kSeedDefault;
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 0.0f, 18.0f));
-    GLFWwindow window(kWidth, kHeight, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
     auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
 
     const vk::Format swapFormat = *mgr->getSwapChain()->getImageFormat();
@@ -150,7 +113,7 @@ void test(int argc, char **argv)
     auto draw = std::make_shared<CmdOpDrawFrame>(pipeline);
     auto frameSync = std::make_shared<CmdSyncDevice>(asset);
 
-    const std::vector<InstanceData> instances = makeInstances(options.seed);
+    const std::vector<InstanceData> instances = makeInstances(seed);
     {
         auto upload = mgr->UploadSequence();
         auto sync = std::make_shared<CmdSyncDevice>(asset);
@@ -159,30 +122,29 @@ void test(int argc, char **argv)
         upload->submit(sync, asset);
     }
 
-    if (options.verify) {
-        // Input resources (VBO / IBO / instance VBO) had no readback path before
-        // this example; OnceSequence::ReadBack(asset, ResourceTypes, ...) is the
-        // new one, mirroring the descriptor-resource version.
+    // Input resources (VBO / IBO / instance VBO) had no readback path before
+    // this example; OnceSequence::ReadBack(asset, ResourceTypes, ...) is the
+    // new one, mirroring the descriptor-resource version.
+    {
         auto probe = mgr->UploadSequence();
         const size_t expected = static_cast<size_t>(options.instances) * sizeof(InstanceData);
         const std::vector<std::byte> bytes = probe->ReadBack(asset, ResourceTypes::eInstanceVertex, expected);
         const bool same = bytes.size() >= expected
                           && std::memcmp(bytes.data(), instances.data(), expected) == 0;
-        std::cout << "[verify] instance VBO: " << options.instances << " x " << sizeof(InstanceData)
-                  << " B, equals CPU array: " << (same ? "yes" : "NO") << "\n";
-        if (!same) {
-            throw std::runtime_error("instancing: the instance vertex buffer does not match the CPU array");
-        }
+        examples::CurrentVerify().check("instance VBO equals CPU array", same,
+                                        std::to_string(options.instances) + " x " + std::to_string(sizeof(InstanceData)) + " B");
     }
 
     auto sequence = mgr->DrawFrameSequence();
-    uint32_t framesRendered = 0;
-    bool dumpDone = false;
+    uint32_t dumpsWritten = 0;
+    examples::FrameRunner runner(run);
 
-    while (!window.shouldClose()) {
+    while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
+        currentTime = runner.frameTime(currentTime);
         if (!sequence->prepareFrame()) {
             continue;
         }
@@ -198,9 +160,8 @@ void test(int argc, char **argv)
         sequence->recordPass(renderPass, [&]() { sequence->record(draw); });
         sequence->endRecording();
         sequence->submitFrame();
-        ++framesRendered;
 
-        if (options.dump && !dumpDone && framesRendered >= options.dumpAfter) {
+        if (runner.dumpDue(runner.rendered())) {
             auto readback = ImageReadback(mgr->getLogicalDevice(), mgr->memoryProperties(),
                                           mgr->getMemoryAllocator(), mgr->getGraphicsQueue(),
                                           *mgr->getQueueFamilyIndices().graphicsFamily);
@@ -211,38 +172,44 @@ void test(int argc, char **argv)
             request.extent = extent;
             request.layout = vk::ImageLayout::ePresentSrcKHR;
             request.encoding = DumpEncoding::eColor;
-            for (const DumpResult &result : DumpImages(readback, {request}, "dump", 0)) {
+            for (const DumpResult &result : DumpImages(readback, {request}, run.dumpDir, 0)) {
                 std::cout << "[dump] " << result.path.string() << " mean=(" << result.meanColor.r << ","
                           << result.meanColor.g << "," << result.meanColor.b << ")\n";
             }
-            dumpDone = true;
-            if (!sequence->presentFrame()) {
-                continue;
-            }
-            break;
+            ++dumpsWritten;
         }
         if (!sequence->presentFrame()) {
             continue;
         }
-        if (!options.dump && framesRendered >= options.frames) {
-            break;
-        }
+        runner.onFramePresented();
     }
 
-    if (options.stats) {
-        std::cout << "[stats] frames=" << framesRendered << " instances=" << options.instances
-                  << " seed=" << options.seed << " capacity=" << kMaxInstances
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.dump) {
+        verify.check("capture written", dumpsWritten > 0, "batches=" + std::to_string(dumpsWritten));
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << " instances=" << options.instances
+                  << " seed=" << seed << " capacity=" << kMaxInstances
                   << " bindings=2 (0:vertex, 1:instance)\n";
     }
 }
 
 int main(int argc, char **argv)
 {
-    try {
-        test(argc, argv);
+    return examples::RunMain(argc, argv, "instancing", [](examples::CommandLine &cli) {
+        Options options;
+        cli.onOption("--instances", [&](const std::string &value) {
+            options.instances = examples::ParseU32("--instances", value, 1, kMaxInstances);
+        }, "实例数（1..4096）", "N");
+        const examples::RunOptions &run = cli.parse();
+        test(options, run);
         return 0;
-    } catch (const std::exception &e) {
-        std::cerr << e.what() << "\n";
-        return 1;
-    }
+    });
 }

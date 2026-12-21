@@ -83,6 +83,10 @@
 #include "shader/sprite_vert.hpp"
 #include "shader/text2d_frag.hpp"
 #include "shader/text2d_vert.hpp"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 
 namespace {
 
@@ -1012,78 +1016,12 @@ enum class ForcedEffect { eNone, eShake, eConfuse, eChaos };
 
 struct Options {
     bool demo = false;
-    bool dump = false;
-    bool stats = false;
-    bool verify = false;
     bool selfTest = false;
     bool blend = true;
     uint32_t msaa = 4;
-    uint32_t dumpAfter = 120;
-    // Frame budget for unattended runs; 0 means "run until the window closes",
-    // which is what a human playing interactively wants.
-    uint32_t frames = 0;
     uint32_t startLevel = 0;
-    uint32_t seed = kSeedDefault;
     ForcedEffect effect = ForcedEffect::eNone;
 };
-
-Options parseOptions(int argc, char **argv)
-{
-    Options options;
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        const auto next = [&]() -> std::string {
-            if (i + 1 >= argc) {
-                throw std::runtime_error("breakout: " + arg + " needs a value");
-            }
-            return argv[++i];
-        };
-        if (arg == "--demo") {
-            options.demo = true;
-        } else if (arg == "--dump") {
-            options.dump = true;
-        } else if (arg == "--stats") {
-            options.stats = true;
-        } else if (arg == "--verify") {
-            options.verify = true;
-        } else if (arg == "--self-test") {
-            options.selfTest = true;
-        } else if (arg == "--no-blend") {
-            options.blend = false;
-        } else if (arg == "--msaa") {
-            options.msaa = static_cast<uint32_t>(std::stoul(next()));
-        } else if (arg == "--dump-after") {
-            options.dumpAfter = static_cast<uint32_t>(std::stoul(next()));
-        } else if (arg == "--frames") {
-            options.frames = static_cast<uint32_t>(std::stoul(next()));
-        } else if (arg == "--level") {
-            options.startLevel = static_cast<uint32_t>(std::stoul(next()));
-        } else if (arg == "--seed") {
-            options.seed = static_cast<uint32_t>(std::stoul(next()));
-        } else if (arg == "--effect") {
-            const std::string value = next();
-            if (value == "none") {
-                options.effect = ForcedEffect::eNone;
-            } else if (value == "shake") {
-                options.effect = ForcedEffect::eShake;
-            } else if (value == "confuse") {
-                options.effect = ForcedEffect::eConfuse;
-            } else if (value == "chaos") {
-                options.effect = ForcedEffect::eChaos;
-            } else {
-                throw std::runtime_error("breakout: --effect expects none|shake|confuse|chaos");
-            }
-        } else {
-            throw std::runtime_error("breakout: unknown argument " + arg);
-        }
-    }
-    // A demo with no explicit budget still has to terminate for unattended
-    // validation runs; interactive mode keeps running until the window closes.
-    if (options.demo && options.frames == 0) {
-        options.frames = 600;
-    }
-    return options;
-}
 
 // ---------------------------------------------------------------------------
 // Collision self-test: the one part of the game that a dump cannot verify
@@ -1320,16 +1258,10 @@ uint32_t sampleCountFor(vk::SampleCountFlagBits maxUsable, uint32_t requested)
 
 } // namespace
 
-void test(int argc, char **argv)
+void test(const Options &options, const examples::RunOptions &run)
 {
-    const Options options = parseOptions(argc, argv);
-    if (options.selfTest) {
-        runSelfTests();
-        return;
-    }
-
     // 2D 游戏没有第一人称相机：窗口允许空相机，投影是逐帧构建的像素空间 ortho。
-    GLFWwindow window(kDefaultWidth, kDefaultHeight, nullptr);
+    GLFWwindow window(run.width, run.height, nullptr, run.hidden);
     auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
 
     const vk::Extent2D extent = *mgr->getSwapChain()->getExtent2D();
@@ -1347,7 +1279,7 @@ void test(int argc, char **argv)
     Game game;
     game.width = gameWidth;
     game.height = gameHeight;
-    game.rng = Rng(options.seed);
+    game.rng = Rng(run.seed);
     game.initialise(levels, options.startLevel);
 
     const FontAtlas atlas = FontAtlas::load(assetPath("assets/fonts/Antonio-Bold.ttf"), 24, 32, 126, 0);
@@ -1598,7 +1530,7 @@ void test(int argc, char **argv)
     std::cout << "[breakout] " << gameWidth << "x" << gameHeight << ", " << samples << "x MSAA, "
               << static_cast<uint32_t>(Sprite::eCount) << " sprite pipelines, "
               << (options.blend ? "alpha blending" : "blending OFF") << ", "
-              << (options.demo ? "demo" : "interactive") << " mode, seed " << options.seed << "\n";
+              << (options.demo ? "demo" : "interactive") << " mode, seed " << run.seed << "\n";
     std::cout << "[breakout] font " << atlas.width() << "x" << atlas.height() << " (" << atlas.glyphCount()
               << " glyphs), level " << game.level << " with " << game.levels[game.level].bricks.size()
               << " bricks\n";
@@ -1608,8 +1540,7 @@ void test(int argc, char **argv)
     std::vector<GlyphQuad> glyphQuads;
     std::vector<ParticleInstance> particleInstances;
 
-    uint32_t framesRendered = 0;
-    bool dumpDone = false;
+    uint32_t dumpsWritten = 0;
     bool verified = false;
     // The staging -> device copy happens inside the frame's own sequence, so the
     // device buffer can only be read back once that frame has been submitted.
@@ -1619,11 +1550,14 @@ void test(int argc, char **argv)
     float wallClock = 0.0f;
     float simTime = 0.0f;
     uint32_t winHold = 0;
+    examples::FrameRunner runner(run);
 
-    while (!window.shouldClose()) {
+    while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime); // ESC closes, and drives the frame clock
+        currentTime = runner.frameTime(currentTime);
 
         const float dt = options.demo ? 1.0f / 60.0f : std::min(std::max(currentTime - wallClock, 0.0f), 0.05f);
         wallClock = currentTime;
@@ -1783,7 +1717,7 @@ void test(int argc, char **argv)
         // frame has actually been submitted, otherwise the device copy has not
         // happened yet and the buffer still holds its allocation contents.
         const SpriteKind &block = spriteKinds[static_cast<size_t>(Sprite::eBlock)];
-        if (options.verify && !verified && !verifyPending) {
+        if (run.verify && !verified && !verifyPending) {
             verifySnapshot = block.instances;
             verifyPending = true;
         } else if (verifyPending && !verified) {
@@ -1792,12 +1726,10 @@ void test(int argc, char **argv)
             const auto bytes = probe->ReadBack(block.asset, ResourceId(1, 0), expected);
             const bool same = bytes.size() >= expected
                               && std::memcmp(bytes.data(), verifySnapshot.data(), expected) == 0;
-            std::cout << "[verify] " << kSpriteKinds[static_cast<size_t>(Sprite::eBlock)].name << " instances: "
-                      << verifySnapshot.size() << " x " << sizeof(SpriteInstance) << " B, equals CPU array: "
-                      << (same ? "yes" : "NO") << "\n";
-            if (!same) {
-                throw std::runtime_error("breakout: the sprite instance buffer does not match the CPU array");
-            }
+            examples::CurrentVerify().check(
+                std::string(kSpriteKinds[static_cast<size_t>(Sprite::eBlock)].name) +
+                    " instance buffer equals CPU array",
+                same, std::to_string(verifySnapshot.size()) + " x " + std::to_string(sizeof(SpriteInstance)) + " B");
             verified = true;
         }
 
@@ -1842,8 +1774,7 @@ void test(int argc, char **argv)
         sequence->endRecording();
         sequence->submitFrame();
 
-        ++framesRendered;
-        if (options.dump && !dumpDone && framesRendered >= options.dumpAfter) {
+        if (runner.dumpDue(runner.rendered())) {
             auto readback = ImageReadback(mgr->getLogicalDevice(), mgr->memoryProperties(),
                                           mgr->getMemoryAllocator(), mgr->getGraphicsQueue(),
                                           *mgr->getQueueFamilyIndices().graphicsFamily);
@@ -1868,32 +1799,36 @@ void test(int argc, char **argv)
             sceneRequest.layout = vk::ImageLayout::eShaderReadOnlyOptimal;
             sceneRequest.encoding = DumpEncoding::eColor;
 
-            const auto results = DumpImages(readback, {frameRequest, sceneRequest}, "dump", 0);
+            const auto results = DumpImages(readback, {frameRequest, sceneRequest}, run.dumpDir, 0);
             for (const DumpResult &result : results) {
                 std::cout << "[dump] " << result.path.string() << " mean=(" << result.meanColor.r << ","
                           << result.meanColor.g << "," << result.meanColor.b << ")\n";
             }
-            dumpDone = true;
-            if (!sequence->presentFrame()) {
-                continue;
-            }
-            break;
+            ++dumpsWritten;
         }
 
         if (!sequence->presentFrame()) {
             continue;
         }
-        if (options.frames != 0 && framesRendered >= options.frames) {
-            break;
-        }
+        runner.onFramePresented();
     }
 
-    if (options.verify && !verified) {
-        throw std::runtime_error("breakout: --verify needs at least two frames to read the buffer back");
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
     }
-
-    if (options.stats) {
-        std::cout << "[stats] frames=" << framesRendered << " level=" << game.level << " lives=" << game.lives
+    if (run.dump) {
+        verify.check("capture written", dumpsWritten > 0, "batches=" + std::to_string(dumpsWritten));
+    }
+    if (run.verify && !verified) {
+        verify.check("sprite buffer readback completed (needs at least two frames)", false,
+                     "--verify needs at least two frames (rendered=" + std::to_string(runner.rendered()) + ")");
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << " level=" << game.level << " lives=" << game.lives
                   << " bricksDestroyed=" << game.bricksDestroyed << " bricksAlive="
                   << game.levels[game.level].aliveCount() << " powerUpsSpawned=" << game.powerUpsSpawned
                   << " powerUpsCollected=" << game.powerUpsCollected << " livesLost=" << game.livesLost
@@ -1907,11 +1842,42 @@ void test(int argc, char **argv)
 
 int main(int argc, char **argv)
 {
-    try {
-        test(argc, argv);
+    return examples::RunMain(argc, argv, "breakout", [](examples::CommandLine &cli) {
+        Options options;
+        cli.onFlag("--demo", [&]() { options.demo = true; }, "自动演示模式（确定性输入）");
+        cli.onFlag("--self-test", [&]() { options.selfTest = true; }, "运行纯 CPU 自检后退出");
+        cli.onFlag("--no-blend", [&]() { options.blend = false; }, "关闭 alpha 混合");
+        cli.onOption("--msaa", [&](const std::string &value) {
+            options.msaa = examples::ParseU32("--msaa", value, 1, 64);
+        }, "MSAA 采样数（默认 4）", "N");
+        cli.onOption("--level", [&](const std::string &value) {
+            options.startLevel = examples::ParseU32("--level", value, 0, 3);
+        }, "起始关卡 0..3（默认 0）", "N");
+        cli.onOption("--effect", [&](const std::string &value) {
+            if (value == "none") {
+                options.effect = ForcedEffect::eNone;
+            } else if (value == "shake") {
+                options.effect = ForcedEffect::eShake;
+            } else if (value == "confuse") {
+                options.effect = ForcedEffect::eConfuse;
+            } else if (value == "chaos") {
+                options.effect = ForcedEffect::eChaos;
+            } else {
+                throw std::runtime_error("--effect expects none|shake|confuse|chaos");
+            }
+        }, "强制特效 none|shake|confuse|chaos", "NAME");
+        examples::RunOptions run = cli.parse();
+        // 保留示例原默认值：1280x720、固定种子、demo 600 帧、demo dump 在第 120 帧。
+        if (!run.widthSet) run.width = kDefaultWidth;
+        if (!run.heightSet) run.height = kDefaultHeight;
+        if (!run.seedSet) run.seed = kSeedDefault;
+        if (run.dump && !run.dumpAfterSet) run.dumpAfter = 120;
+        if (options.demo && run.frames == 0) run.frames = 600;
+        if (options.selfTest) {
+            runSelfTests();
+            return 0;
+        }
+        test(options, run);
         return 0;
-    } catch (const std::exception &error) {
-        std::cerr << error.what() << "\n";
-        return 1;
-    }
+    });
 }

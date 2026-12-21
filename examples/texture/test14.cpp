@@ -31,6 +31,10 @@
 
 #include "shader/texture_frag.hpp"
 #include "shader/texture_vert.hpp"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 
 namespace {
 
@@ -71,17 +75,10 @@ std::vector<Vertex> makeQuad()
 
 } // namespace
 
-void test(int argc, char **argv)
+void test(const examples::RunOptions &run, float lodBias)
 {
-    float lodBias = 0.0f;
-    for (int i = 1; i + 1 < argc; ++i) {
-        if (std::string(argv[i]) == "--lod-bias") {
-            lodBias = std::stof(argv[i + 1]);
-        }
-    }
-
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 0.0f, 3.0f));
-    GLFWwindow window(1024, 768, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
     auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
 
     const auto vertices = makeQuad();
@@ -146,10 +143,13 @@ void test(int argc, char **argv)
 
     std::cout << "[texture] +/- changes the LOD bias (current " << lodBias << ")\n";
 
-    while (!window.shouldClose()) {
+    examples::FrameRunner runner(run);
+    while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
+        currentTime = runner.frameTime(currentTime);
 
         if (window.anyPressed({GLFW_KEY_EQUAL, GLFW_KEY_KP_ADD})) {
             lodBias = std::min(lodBias + 0.5f, 8.0f);
@@ -185,16 +185,30 @@ void test(int argc, char **argv)
         if (!sequence->presentFrame()) {
             continue;
         }
+        runner.onFramePresented();
+    }
+
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << " lodBias=" << lodBias << "\n";
     }
 }
 
 int main(int argc, char **argv)
 {
-    try {
-        test(argc, argv);
+    return examples::RunMain(argc, argv, "texture", [](examples::CommandLine &cli) {
+        float lodBias = 0.0f;
+        cli.onOption("--lod-bias", [&](const std::string &value) {
+            lodBias = examples::ParseFloat("--lod-bias", value, -100.0f, 100.0f);
+        }, "LOD 偏置（默认 0）");
+        const examples::RunOptions &run = cli.parse();
+        test(run, lodBias);
         return 0;
-    } catch (const std::exception &e) {
-        std::cerr << e.what() << "\n";
-        return 1;
-    }
+    });
 }

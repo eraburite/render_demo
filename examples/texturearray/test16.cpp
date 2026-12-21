@@ -32,6 +32,10 @@
 
 #include "shader/instancing_frag.hpp"
 #include "shader/instancing_vert.hpp"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 
 namespace {
 
@@ -92,13 +96,10 @@ std::vector<glm::mat4> makeInstances(uint32_t count)
 
 } // namespace
 
-void test(int argc, char **argv)
+void test(const examples::RunOptions &run)
 {
-    (void)argc;
-    (void)argv;
-
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 0.8f, 7.5f), glm::vec3(0.0f, 1.0f, 0.0f), -90.0f, -6.0f);
-    GLFWwindow window(1024, 768, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
     auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
 
     // ----- Assets ---------------------------------------------------------
@@ -175,10 +176,13 @@ void test(int argc, char **argv)
     auto sequence = mgr->DrawFrameSequence();
     auto draw = std::make_shared<CmdOpDrawFrame>(pipeline);
 
-    while (!window.shouldClose()) {
+    examples::FrameRunner runner(run);
+    while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
+        currentTime = runner.frameTime(currentTime);
         if (!sequence->prepareFrame()) {
             continue;
         }
@@ -194,16 +198,26 @@ void test(int argc, char **argv)
         if (!sequence->presentFrame()) {
             continue;
         }
+        runner.onFramePresented();
+    }
+
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << " layers=" << layerCount << "\n";
     }
 }
 
 int main(int argc, char **argv)
 {
-    try {
-        test(argc, argv);
+    return examples::RunMain(argc, argv, "texturearray", [](examples::CommandLine &cli) {
+        const examples::RunOptions &run = cli.parse();
+        test(run);
         return 0;
-    } catch (const std::exception &e) {
-        std::cerr << e.what() << "\n";
-        return 1;
-    }
+    });
 }

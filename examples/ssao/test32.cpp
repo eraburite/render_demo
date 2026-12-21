@@ -69,6 +69,10 @@
 #include "shader/gbuffer_vert.hpp"
 #include "shader/screen_vert.hpp"
 #include "shader/ssao_frag.hpp"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 
 namespace {
 
@@ -167,9 +171,6 @@ inline constexpr auto CompositeComponentTable = std::make_tuple(
 // ---- 命令行 ----------------------------------------------------------------
 
 struct Options {
-    bool dump = false;
-    uint32_t dumpAfter = 3;
-    uint32_t frames = 0; // 0 = 一直运行到关窗
     bool noSsao = false;
     bool noBlur = false;
     bool ssaoOnly = false;
@@ -191,38 +192,6 @@ uint32_t parseUint(const std::string &text, const char *what)
     } catch (const std::exception &) {
         throw std::runtime_error(std::string("ssao: ") + what + " expects an integer, got '" + text + "'");
     }
-}
-
-Options parseOptions(int argc, char **argv)
-{
-    Options options;
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        const auto next = [&]() -> std::string {
-            if (i + 1 >= argc) {
-                throw std::runtime_error("ssao: " + arg + " needs a value");
-            }
-            return argv[++i];
-        };
-        if (arg == "--dump") {
-            options.dump = true;
-        } else if (arg == "--dump-after") {
-            options.dumpAfter = parseUint(next(), "--dump-after");
-        } else if (arg == "--frames") {
-            options.frames = parseUint(next(), "--frames");
-        } else if (arg == "--no-ssao") {
-            options.noSsao = true;
-        } else if (arg == "--no-blur") {
-            options.noBlur = true;
-        } else if (arg == "--ssao-only") {
-            options.ssaoOnly = true;
-        } else if (arg == "--no-ui") {
-            options.noUi = true;
-        } else {
-            throw std::runtime_error("ssao: unknown argument " + arg);
-        }
-    }
-    return options;
 }
 
 // ---- G-Buffer 附件 ---------------------------------------------------------
@@ -557,15 +526,13 @@ private:
 
 } // namespace
 
-void test(int argc, char **argv)
+void test(const Options &options, const examples::RunOptions &run)
 {
-    const Options options = parseOptions(argc, argv);
-
     // 参考相机：position (1, 0.75, 0)、firstperson、rotation.y = 90°。
     // 模型 FlipY 已改由投影承担，等价 eye 的 Y 取反。
     auto camera = std::make_shared<Camera>(glm::vec3(1.0f, 0.75f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f), 180.0f, 0.0f);
     camera->setMovementSpeed(2.5f);
-    GLFWwindow window(kWindowWidth, kWindowHeight, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
 
     DeviceRequirement requirement;
     // 参考交换链是 B8G8R8A8_UNORM，不是 sRGB；sRGB 会让贴图与输出二次编码。
@@ -793,17 +760,19 @@ void test(int argc, char **argv)
     bool uiVisible = !options.noUi;
     // --dump / --frames 等自动化路径启用 UI 光标模式，避免鼠标移动改变相机
     // 导致两次 dump 不一致。
-    const bool automatedRun = options.dump || options.frames > 0;
+    const bool automatedRun = run.dump || run.frames > 0 || run.verify;
     if (ui || automatedRun) {
         window.setUICursorMode(true);
     }
 
-    uint32_t framesRendered = 0;
-    bool dumpDone = false;
-    while (!window.shouldClose()) {
+    uint32_t dumpsWritten = 0;
+    examples::FrameRunner runner(run);
+    while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
+        currentTime = runner.frameTime(currentTime);
         if (ui && window.keyPressed(GLFW_KEY_F1)) {
             uiVisible = !uiVisible;
             ui->setVisible(uiVisible);
@@ -872,9 +841,8 @@ void test(int argc, char **argv)
         });
         sequence->endRecording();
         sequence->submitFrame();
-        ++framesRendered;
 
-        if (options.dump && !dumpDone && framesRendered >= options.dumpAfter) {
+        if (runner.dumpDue(runner.rendered())) {
             ImageReadback readback(mgr->getLogicalDevice(), mgr->memoryProperties(), mgr->getMemoryAllocator(),
                                    mgr->getGraphicsQueue(), *mgr->getQueueFamilyIndices().graphicsFamily);
             const uint32_t slot = frame % gbufferSets;
@@ -932,32 +900,47 @@ void test(int argc, char **argv)
             albedo.encoding = DumpEncoding::eColor;
 
             const auto results =
-                DumpImages(readback, {frameRequest, rawAo, blurAo, position, normal, albedo}, "dump", 0);
+                DumpImages(readback, {frameRequest, rawAo, blurAo, position, normal, albedo}, run.dumpDir, 0);
             for (const DumpResult &result : results) {
                 std::cout << "[dump] " << result.path.string() << " mean=(" << result.meanColor.r << ","
                           << result.meanColor.g << "," << result.meanColor.b << ")" << std::endl;
             }
-            dumpDone = true;
-            (void)sequence->presentFrame();
-            break;
+            ++dumpsWritten;
         }
 
         if (!sequence->presentFrame()) {
             continue;
         }
-        if (options.frames > 0 && framesRendered >= options.frames) {
-            break;
-        }
+        runner.onFramePresented();
+    }
+
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.dump) {
+        verify.check("capture written", dumpsWritten > 0, "batches=" + std::to_string(dumpsWritten));
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << "\n";
     }
 }
 
 int main(int argc, char **argv)
 {
-    try {
-        test(argc, argv);
+    return examples::RunMain(argc, argv, "ssao", [](examples::CommandLine &cli) {
+        Options options;
+        cli.onFlag("--no-ssao", [&]() { options.noSsao = true; }, "关闭 SSAO 采样");
+        cli.onFlag("--no-blur", [&]() { options.noBlur = true; }, "关闭 SSAO 模糊");
+        cli.onFlag("--ssao-only", [&]() { options.ssaoOnly = true; }, "只输出 SSAO 结果");
+        cli.onFlag("--no-ui", [&]() { options.noUi = true; }, "隐藏调试 UI");
+        examples::RunOptions run = cli.parse();
+        if (!run.widthSet) run.width = kWindowWidth;
+        if (!run.heightSet) run.height = kWindowHeight;
+        test(options, run);
         return 0;
-    } catch (const std::exception &error) {
-        std::cerr << error.what() << "\n";
-        return 1;
-    }
+    });
 }

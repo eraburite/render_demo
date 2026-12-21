@@ -31,6 +31,11 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include "Camera.h"
+#include "CapabilityGate.h"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 #include "GLFWwindow.h"
 #include "ImageDump.h"
 #include "ImageReadback.h"
@@ -49,42 +54,7 @@ namespace {
 
 struct Options {
     bool selfTest = false;
-    bool verify = false;
-    bool dump = false;
-    bool stats = false;
-    uint32_t frames = 60;
-    uint32_t dumpAfter = 1;
 };
-
-Options parseOptions(int argc, char **argv)
-{
-    Options options;
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        const auto nextValue = [&](const char *name) {
-            if (i + 1 >= argc) {
-                throw std::runtime_error(std::string("missing value for ") + name);
-            }
-            return argv[++i];
-        };
-        if (arg == "--self-test") {
-            options.selfTest = true;
-        } else if (arg == "--verify") {
-            options.verify = true;
-        } else if (arg == "--dump") {
-            options.dump = true;
-        } else if (arg == "--stats") {
-            options.stats = true;
-        } else if (arg == "--frames") {
-            options.frames = static_cast<uint32_t>(std::stoul(nextValue("--frames")));
-        } else if (arg == "--dump-after") {
-            options.dumpAfter = static_cast<uint32_t>(std::stoul(nextValue("--dump-after")));
-        } else {
-            throw std::runtime_error("unknown argument: " + arg);
-        }
-    }
-    return options;
-}
 
 // Matches CameraProperties in the raygen shader (two std140 mat4).
 struct CameraProperties {
@@ -166,7 +136,7 @@ int runSelfTest()
     return failures == 0 ? 0 : 1;
 }
 
-void render(const Options &options)
+void render(const Options &options, const examples::RunOptions &run)
 {
 
     // 3.0 units back with a 45-degree vertical FOV leaves visible background
@@ -174,7 +144,7 @@ void render(const Options &options)
     // 0 and 1 (a full-frame hit would pass even if the miss shader never ran).
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 0.0f, 3.0f));
     camera->setFovDegrees(45.0f);
-    GLFWwindow window(900, 640, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
 
     DeviceRequirement requirement;
     requirement.rayTracingPipeline = true;
@@ -193,14 +163,12 @@ void render(const Options &options)
 
     const rt::Capabilities caps = rt::Capabilities::Query(physicalDevice);
     std::cerr << "[rt] " << caps.Describe() << std::endl;
-    if (!caps.canTraceRays()) {
-        throw std::runtime_error("raytracing_basic: device does not expose the ray tracing pipeline chain");
-    }
+    examples::CapabilityGate::require(caps.canTraceRays(),
+                                     "device does not expose the ray tracing pipeline chain: " + caps.Describe());
     rt::Dispatch dispatch;
     dispatch.Load(device);
-    if (!dispatch.valid()) {
-        throw std::runtime_error("raytracing_basic: missing entry points: " + dispatch.missing());
-    }
+    examples::CapabilityGate::require(dispatch.valid(),
+                                     "missing ray tracing entry points: " + dispatch.missing());
 
     // ---- geometry buffers the acceleration structure reads ----------------
     const vk::BufferUsageFlags inputUsage = vk::BufferUsageFlagBits::eAccelerationStructureBuildInputReadOnlyKHR
@@ -378,15 +346,17 @@ void render(const Options &options)
 
     // ---- frame loop --------------------------------------------------------
     auto sequence = mgr->DrawFrameSequence();
-    uint32_t framesRendered = 0;
-    bool dumpDone = false;
+    uint32_t dumpsWritten = 0;
     bool verifyDone = false;
     float hitRatio = 0.0f;
+    examples::FrameRunner runner(run);
 
-    while (!window.shouldClose()) {
+    while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
+        currentTime = runner.frameTime(currentTime);
         if (!sequence->prepareFrame()) {
             continue;
         }
@@ -411,12 +381,11 @@ void render(const Options &options)
         });
         sequence->endRecording();
         sequence->submitFrame();
-        ++framesRendered;
 
         ImageReadback readback(mgr->getLogicalDevice(), memProps, mgr->getMemoryAllocator(), mgr->getGraphicsQueue(),
                                queueFamily);
 
-        if (options.verify && !verifyDone) {
+        if (run.verify && !verifyDone) {
             const ImageReadback::Capture capture =
                 readback.capture(storage.image(), swapFormat, frameExtent, vk::ImageLayout::eGeneral);
             // imageStore writes the linear payload verbatim -- a 0.05 channel
@@ -443,20 +412,18 @@ void render(const Options &options)
                 }
             }
             hitRatio = pixelCount == 0 ? 0.0f : static_cast<float>(hits) / static_cast<float>(pixelCount);
-            std::cout << "[verify] storage image " << frameExtent.width << "x" << frameExtent.height
-                      << " hit " << hits << " px, ratio=" << hitRatio << " ("
-                      << vk::to_string(swapFormat) << ", background " << int(expected[0]) << ","
-                      << int(expected[1]) << "," << int(expected[2]) << ")\n";
-            verifyDone = true;
             // Both bounds matter: too few hits means the acceleration structure
             // or trace is broken, too many means the camera is so close the
             // background never appears and the miss shader is not exercised.
-            if (hitRatio < 0.2f || hitRatio > 0.9f) {
-                throw std::runtime_error("raytracing_basic: hit ratio outside the expected band");
-            }
+            examples::CurrentVerify().checkRange(
+                "storage image hit ratio", hitRatio, 0.2, 0.9,
+                std::to_string(frameExtent.width) + "x" + std::to_string(frameExtent.height) + " hits=" +
+                    std::to_string(hits) + " ratio=" + std::to_string(hitRatio) + " format=" +
+                    vk::to_string(swapFormat));
+            verifyDone = true;
         }
 
-        if (options.dump && !dumpDone && framesRendered >= options.dumpAfter) {
+        if (runner.dumpDue(runner.rendered())) {
             DumpRequest request;
             request.label = "raytracing-basic";
             request.image = mgr->getSwapChain()->getImages()[sequence->getImageIndex()];
@@ -464,27 +431,31 @@ void render(const Options &options)
             request.extent = frameExtent;
             request.layout = vk::ImageLayout::ePresentSrcKHR;
             request.encoding = DumpEncoding::eColor;
-            for (const DumpResult &result : DumpImages(readback, {request}, "dump", 0)) {
+            for (const DumpResult &result : DumpImages(readback, {request}, run.dumpDir, 0)) {
                 std::cout << "[dump] " << result.path.string() << " mean=(" << result.meanColor.r << ","
                           << result.meanColor.g << "," << result.meanColor.b << ")\n";
             }
-            dumpDone = true;
-            if (!sequence->presentFrame()) {
-                continue;
-            }
-            break;
+            ++dumpsWritten;
         }
 
         if (!sequence->presentFrame()) {
             continue;
         }
-        if (framesRendered >= options.frames) {
-            break;
-        }
+        runner.onFramePresented();
     }
 
-    if (options.stats) {
-        std::cout << "[stats] frames=" << framesRendered << " vertices=" << kVertices.size()
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.dump) {
+        verify.check("capture written", dumpsWritten > 0, "batches=" + std::to_string(dumpsWritten));
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << " vertices=" << kVertices.size()
                   << " triangles=" << kIndices.size() / 3 << " handleSize=" << caps.shaderGroupHandleSize()
                   << " hitRatio=" << hitRatio << "\n";
     }
@@ -506,15 +477,14 @@ void render(const Options &options)
 
 int main(int argc, char **argv)
 {
-    try {
-        const Options options = parseOptions(argc, argv);
+    return examples::RunMain(argc, argv, "raytracing_basic", [](examples::CommandLine &cli) {
+        Options options;
+        cli.onFlag("--self-test", [&]() { options.selfTest = true; }, "运行纯 CPU 自检后退出");
+        const examples::RunOptions &run = cli.parse();
         if (options.selfTest) {
             return runSelfTest();
         }
-        render(options);
+        render(options, run);
         return 0;
-    } catch (const std::exception &e) {
-        std::cerr << "raytracing_basic: " << e.what() << "\n";
-        return 1;
-    }
+    });
 }

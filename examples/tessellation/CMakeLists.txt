@@ -9,3 +9,4 @@ add_render_example(tessellation test8.cpp
     shader/tess_vert.hpp shader/tess_frag.hpp
     shader/passthrough_tesc.hpp shader/passthrough_tese.hpp
     shader/pntriangles_tesc.hpp shader/pntriangles_tese.hpp)
+add_render_test(tessellation LABELS "smoke;gpu")

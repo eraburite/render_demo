@@ -52,6 +52,10 @@
 #include "shader/gbuffer_vert.hpp"
 #include "shader/transparent_frag.hpp"
 #include "shader/transparent_vert.hpp"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 
 namespace {
 
@@ -150,29 +154,14 @@ void randomizeLights(SubpassLights &lights, uint32_t seed, const glm::vec3 &eye)
 
 } // namespace
 
-void test(int argc, char **argv)
+void test(const examples::RunOptions &run)
 {
-    bool dumpOnce = false;
-    uint32_t seed = 20240521u;
-    // Frame number at which the window is resized; 0 disables it.  The resize
-    // destroys and recreates the G-Buffer attachments, so it is the only way to
-    // exercise the input-attachment descriptor refresh from a script.
-    uint32_t resizeAfter = 0;
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        if (arg == "--dump") {
-            dumpOnce = true;
-        } else if (arg == "--seed" && i + 1 < argc) {
-            seed = static_cast<uint32_t>(std::stoul(argv[i + 1]));
-        } else if (arg == "--resize-after" && i + 1 < argc) {
-            resizeAfter = static_cast<uint32_t>(std::stoul(argv[i + 1]));
-        }
-    }
+    uint32_t seed = run.seed;
 
     // A slightly downward pitch keeps the building centred in a 16:9 window.
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 1.0f, 6.2f), glm::vec3(0.0f, 1.0f, 0.0f),
                                           -90.0f, -6.0f);
-    GLFWwindow window(1280, 720, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
     auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
 
     // ---- geometry ---------------------------------------------------------
@@ -373,20 +362,15 @@ void test(int argc, char **argv)
     // generation counter when that happens; rebuild the resources and rewrite
     // the affected descriptor sets exactly once per generation.
     uint64_t attachmentGeneration = renderPass->attachmentGeneration();
-    bool dumpPending = dumpOnce;
-    uint32_t renderedFrames = 0;
-    bool resizeRequested = false;
+    uint32_t dumpsWritten = 0;
+    examples::FrameRunner runner(run);
 
-    while (!window.shouldClose()) {
+    while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
-
-        if (resizeAfter != 0 && !resizeRequested && renderedFrames >= resizeAfter) {
-            resizeRequested = true;
-            window.resize(1024, 600);
-            std::cout << "[subpasses] requested resize to 1024x600" << std::endl;
-        }
+        currentTime = runner.frameTime(currentTime);
 
         if (window.keyPressed(GLFW_KEY_R)) {
             seed = seed * 1664525u + 1013904223u;
@@ -437,7 +421,7 @@ void test(int argc, char **argv)
         sequence->endRecording();
         sequence->submitFrame();
 
-        if (dumpPending) {
+        if (runner.dumpDue(runner.rendered())) {
             // Capture the G-Buffer of this very frame, before it is overwritten.
             ImageReadback readback(mgr->getLogicalDevice(), mgr->memoryProperties(),
                                    mgr->getMemoryAllocator(), mgr->getGraphicsQueue(),
@@ -491,32 +475,45 @@ void test(int argc, char **argv)
             // The normal target is RGBA16F, which the readback path does not
             // support (it copies through a 4x8-bit staging image), so it is the
             // one G-Buffer channel that stays on-screen only.
-            const auto results = DumpImages(readback, requests, "dump", 0);
+            const auto results = DumpImages(readback, requests, run.dumpDir, 0);
             for (const auto &result : results) {
                 std::cout << "[dump] " << result.path.string() << " coverage=" << result.alphaCoverage
                           << " mean=(" << result.meanColor.r << "," << result.meanColor.g << ","
                           << result.meanColor.b << ") |n|=" << result.meanNormalLength << std::endl;
             }
-            dumpPending = false;
+            ++dumpsWritten;
         }
 
         if (!sequence->presentFrame()) {
             continue;
         }
-        ++renderedFrames;
-        if (dumpOnce && !dumpPending) {
-            break;
-        }
+        runner.onFramePresented();
+    }
+
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.dump) {
+        verify.check("capture written", dumpsWritten > 0, "batches=" + std::to_string(dumpsWritten));
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << "\n";
     }
 }
 
 int main(int argc, char **argv)
 {
-    try {
-        test(argc, argv);
+    return examples::RunMain(argc, argv, "subpasses", [](examples::CommandLine &cli) {
+        examples::RunOptions run = cli.parse();
+        if (!run.widthSet) run.width = 1280;
+        if (!run.heightSet) run.height = 720;
+        if (!run.seedSet) run.seed = 20240521u;
+        if (run.dump && !run.dumpAfterSet) run.dumpAfter = 1;
+        test(run);
         return 0;
-    } catch (const std::exception &e) {
-        std::cerr << e.what() << "\n";
-        return 1;
-    }
+    });
 }

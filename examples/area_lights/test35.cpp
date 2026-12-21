@@ -61,6 +61,10 @@
 #include "shader/light_vert.hpp"
 #include "shader/plane_frag.hpp"
 #include "shader/plane_vert.hpp"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 
 namespace {
 
@@ -114,43 +118,7 @@ struct Options {
     bool diffuseOnly = false;
     bool twoSided = true;
     bool noQuads = false;
-    bool dump = false;
-    uint32_t dumpAfter = 3;
 };
-
-Options parseOptions(int argc, char **argv)
-{
-    Options options;
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        const bool hasValue = i + 1 < argc;
-        if (arg == "--lights" && hasValue) {
-            options.lights = static_cast<uint32_t>(std::stoul(argv[++i]));
-        } else if (arg == "--intensity" && hasValue) {
-            options.intensity = std::stof(argv[++i]);
-        } else if (arg == "--roughness" && hasValue) {
-            options.roughness = std::stof(argv[++i]);
-        } else if (arg == "--diffuse-only") {
-            options.diffuseOnly = true;
-        } else if (arg == "--one-sided") {
-            options.twoSided = false;
-        } else if (arg == "--no-quads") {
-            options.noQuads = true;
-        } else if (arg == "--dump") {
-            options.dump = true;
-        } else if (arg == "--dump-after" && hasValue) {
-            options.dumpAfter = static_cast<uint32_t>(std::stoul(argv[++i]));
-        } else {
-            throw std::runtime_error("area_lights: unknown argument " + arg);
-        }
-    }
-    if (options.lights == 0 || options.lights > kMaxLights) {
-        throw std::runtime_error("area_lights: --lights must be in 1..32");
-    }
-    options.intensity = std::clamp(options.intensity, 0.0f, 100.0f);
-    options.roughness = std::clamp(options.roughness, 0.02f, 1.0f);
-    return options;
-}
 
 std::vector<uint8_t> readBinary(const std::filesystem::path &path)
 {
@@ -248,13 +216,11 @@ std::vector<GpuAreaLight> makeLights(uint32_t count, float intensity, bool twoSi
 
 } // namespace
 
-void test(int argc, char **argv)
+void test(const Options &options, const examples::RunOptions &run)
 {
-    const Options options = parseOptions(argc, argv);
-
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 12.0f, 19.0f), glm::vec3(0.0f, 1.0f, 0.0f), -90.0f,
                                            -34.0f);
-    GLFWwindow window(1280, 720, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
     auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
 
     const std::filesystem::path assetRoot = std::filesystem::path(std::string(PROJECT_ROOT_PATH)) / "assets" / "ltc";
@@ -356,13 +322,15 @@ void test(int argc, char **argv)
     auto lightDraw = std::make_shared<CmdOpDrawFrame>(lightPipeline);
     auto frameSync = std::make_shared<CmdSyncDevice>(asset);
 
-    uint32_t framesRendered = 0;
-    bool dumpDone = false;
+    uint32_t dumpsWritten = 0;
 
-    while (!window.shouldClose()) {
+    examples::FrameRunner runner(run);
+    while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
+        currentTime = runner.frameTime(currentTime);
 
         if (!sequence->prepareFrame()) {
             continue;
@@ -395,8 +363,7 @@ void test(int argc, char **argv)
         sequence->endRecording();
         sequence->submitFrame();
 
-        ++framesRendered;
-        if (options.dump && !dumpDone && framesRendered >= options.dumpAfter) {
+        if (runner.dumpDue(runner.rendered())) {
             auto readback = ImageReadback(mgr->getLogicalDevice(), mgr->memoryProperties(),
                                           mgr->getMemoryAllocator(), mgr->getGraphicsQueue(),
                                           *mgr->getQueueFamilyIndices().graphicsFamily);
@@ -408,29 +375,55 @@ void test(int argc, char **argv)
             frameRequest.layout = vk::ImageLayout::ePresentSrcKHR;
             frameRequest.encoding = DumpEncoding::eColor;
 
-            const auto results = DumpImages(readback, {frameRequest}, "dump", 0);
+            const auto results = DumpImages(readback, {frameRequest}, run.dumpDir, 0);
             for (const DumpResult &result : results) {
                 std::cout << "[dump] " << result.path.string() << " mean=(" << result.meanColor.r << ","
                           << result.meanColor.g << "," << result.meanColor.b << ")\n";
             }
-            dumpDone = true;
-            (void)sequence->presentFrame();
-            break;
+            ++dumpsWritten;
         }
 
         if (!sequence->presentFrame()) {
             continue;
         }
+        runner.onFramePresented();
+    }
+
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.dump) {
+        verify.check("capture written", dumpsWritten > 0, "batches=" + std::to_string(dumpsWritten));
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << "\n";
     }
 }
 
 int main(int argc, char **argv)
 {
-    try {
-        test(argc, argv);
+    return examples::RunMain(argc, argv, "area_lights", [](examples::CommandLine &cli) {
+        Options options;
+        cli.onOption("--lights", [&](const std::string &value) {
+            options.lights = examples::ParseU32("--lights", value, 1, kMaxLights);
+        }, "LTC 面光源数量 1..32（默认 16）", "N");
+        cli.onOption("--intensity", [&](const std::string &value) {
+            options.intensity = std::clamp(examples::ParseFloat("--intensity", value), 0.0f, 100.0f);
+        }, "光源强度（clamp 0..100，默认 4）", "F");
+        cli.onOption("--roughness", [&](const std::string &value) {
+            options.roughness = std::clamp(examples::ParseFloat("--roughness", value), 0.02f, 1.0f);
+        }, "表面粗糙度（clamp 0.02..1，默认 0.5）", "F");
+        cli.onFlag("--diffuse-only", [&]() { options.diffuseOnly = true; }, "只保留漫反射项");
+        cli.onFlag("--one-sided", [&]() { options.twoSided = false; }, "面光源单面发光");
+        cli.onFlag("--no-quads", [&]() { options.noQuads = true; }, "隐藏光源可视化面片");
+        examples::RunOptions run = cli.parse();
+        if (!run.widthSet) run.width = 1280;
+        if (!run.heightSet) run.height = 720;
+        test(options, run);
         return 0;
-    } catch (const std::exception &error) {
-        std::cerr << error.what() << "\n";
-        return 1;
-    }
+    });
 }

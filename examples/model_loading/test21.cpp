@@ -59,6 +59,10 @@
 
 #include "shader/model_frag.hpp"
 #include "shader/model_vert.hpp"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 
 namespace {
 
@@ -82,33 +86,8 @@ static_assert(sizeof(ModelViewBlock) == 192, "std140 block must be 3 mat4");
 struct Options {
     std::string modelPath = PROJECT_ROOT_PATH "/assets/models/backpack/backpack.obj";
     std::string loader; // "" = extension dispatch
-    bool dump = false;
-    uint32_t dumpAfter = 0;
-    uint32_t resizeAfter = 0;
     float yawDegrees = 0.0f;
 };
-
-Options parseOptions(int argc, char **argv)
-{
-    Options options;
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        if (arg == "--dump") {
-            options.dump = true;
-        } else if (arg == "--model" && i + 1 < argc) {
-            options.modelPath = argv[++i];
-        } else if (arg == "--loader" && i + 1 < argc) {
-            options.loader = argv[++i];
-        } else if (arg == "--yaw" && i + 1 < argc) {
-            options.yawDegrees = std::stof(argv[++i]);
-        } else if (arg == "--dump-after" && i + 1 < argc) {
-            options.dumpAfter = static_cast<uint32_t>(std::stoul(argv[++i]));
-        } else if (arg == "--resize-after" && i + 1 < argc) {
-            options.resizeAfter = static_cast<uint32_t>(std::stoul(argv[++i]));
-        }
-    }
-    return options;
-}
 
 // Camera placement derived from the model's bounds.
 //
@@ -323,10 +302,8 @@ void analyseFrame(const std::vector<uint8_t> &rgb, float &coverage, size_t &uniq
 
 } // namespace
 
-void test(int argc, char **argv)
+void test(const Options &options, const examples::RunOptions &run)
 {
-    const Options options = parseOptions(argc, argv);
-
     // ----- Load ------------------------------------------------------------
     // Before the window: the camera is framed from the loaded bounds, and the
     // loader needs nothing but the file path.
@@ -349,7 +326,7 @@ void test(int argc, char **argv)
 
     auto camera =
         std::make_shared<Camera>(framing.eye, glm::vec3(0.0f, 1.0f, 0.0f), -90.0f, framing.pitchDegrees);
-    GLFWwindow window(1280, 720, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
     auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
 
     std::cout << "[model_loading] " << options.modelPath << ": " << geometry.vertices.size() << " vertices, "
@@ -436,20 +413,15 @@ void test(int argc, char **argv)
 
 
     bool dumpPending = false;
-    bool dumpDone = false;
-    uint32_t renderedFrames = 0;
-    bool resizeRequested = false;
+    uint32_t dumpsWritten = 0;
+    examples::FrameRunner runner(run);
 
-    while (!window.shouldClose()) {
+    while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
-
-        if (options.resizeAfter != 0 && !resizeRequested && renderedFrames >= options.resizeAfter) {
-            resizeRequested = true;
-            window.resize(1024, 600);
-            std::cout << "[model_loading] requested resize to 1024x600" << std::endl;
-        }
+        currentTime = runner.frameTime(currentTime);
 
         if (!sequence->prepareFrame()) {
             continue;
@@ -457,7 +429,7 @@ void test(int argc, char **argv)
         const uint32_t frame = sequence->getFrameInFlight();
         const vk::Extent2D extent = *mgr->getSwapChain()->getExtent2D();
 
-        if (options.dump && !dumpDone && !dumpPending && renderedFrames >= options.dumpAfter) {
+        if (runner.dumpDue(runner.rendered())) {
             dumpPending = true;
         }
 
@@ -498,7 +470,7 @@ void test(int argc, char **argv)
             request.extent = extent;
             request.layout = vk::ImageLayout::ePresentSrcKHR;
             request.encoding = DumpEncoding::eColor;
-            const auto results = DumpImages(readback, {request}, "dump", 0);
+            const auto results = DumpImages(readback, {request}, run.dumpDir, 0);
 
             float coverage = 0.0f;
             size_t uniqueColors = 0;
@@ -508,26 +480,52 @@ void test(int argc, char **argv)
                       << results[0].meanColor.g << "," << results[0].meanColor.b << ")" << std::endl;
 
             dumpPending = false;
-            dumpDone = true;
+            ++dumpsWritten;
         }
 
         if (!sequence->presentFrame()) {
             continue;
         }
-        ++renderedFrames;
-        if (options.dump && dumpDone) {
-            break;
-        }
+        runner.onFramePresented();
+    }
+
+    auto &verify = examples::CurrentVerify();
+    verify.check("model has triangle geometry", model.valid() && !geometry.batches.empty(),
+                 std::to_string(geometry.vertices.size()) + " vertices, " +
+                     std::to_string(geometry.batches.size()) + " batch(es)");
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.dump) {
+        verify.check("capture written", dumpsWritten > 0, "batches=" + std::to_string(dumpsWritten));
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << " vertices=" << geometry.vertices.size()
+                  << " indices=" << geometry.indices.size() << " draws=" << draws.size() << "\n";
     }
 }
 
 int main(int argc, char **argv)
 {
-    try {
-        test(argc, argv);
+    return examples::RunMain(argc, argv, "model_loading", [](examples::CommandLine &cli) {
+        Options options;
+        cli.setDescription("加载模型并渲染（默认 backpack）");
+        cli.onOption("--model", [&](const std::string &value) {
+            if (value.empty()) {
+                throw std::runtime_error("--model needs a non-empty path");
+            }
+            options.modelPath = value;
+        }, "模型文件路径", "PATH");
+        cli.onOption("--loader", [&](const std::string &value) { options.loader = value; },
+                     "指定加载器（默认按扩展名分派）", "NAME");
+        cli.onOption("--yaw", [&](const std::string &value) {
+            options.yawDegrees = examples::ParseFloat("--yaw", value, -3600.0f, 3600.0f);
+        }, "绕 Y 轴旋转角度", "DEG");
+        const examples::RunOptions &run = cli.parse();
+        test(options, run);
         return 0;
-    } catch (const std::exception &e) {
-        std::cerr << e.what() << "\n";
-        return 1;
-    }
+    });
 }

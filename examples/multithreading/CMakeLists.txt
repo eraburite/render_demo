@@ -3,3 +3,4 @@ vulkan_compile_shader(INFILE shader/cube.frag OUTFILE shader/cube_frag.hpp NAMES
 
 add_render_example(multithreading test12.cpp
     shader/cube_vert.hpp shader/cube_frag.hpp)
+add_render_test(multithreading LABELS "smoke;gpu")

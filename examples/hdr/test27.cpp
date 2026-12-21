@@ -46,6 +46,10 @@
 #include "shader/scene_vert.hpp"
 #include "shader/screen_vert.hpp"
 #include "shader/tonemap_frag.hpp"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 
 namespace {
 
@@ -93,35 +97,10 @@ inline constexpr auto ToneComponentTable = std::make_tuple(
                vk::ShaderStageFlagBits::eFragment});
 
 struct Options {
-    bool dump = false;
-    uint32_t dumpAfter = 3;
     float exposure = 1.0f;
     bool noHdr = false;
     bool debugRaw = false;
 };
-
-Options parseOptions(int argc, char **argv)
-{
-    Options options;
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        if (arg == "--dump") {
-            options.dump = true;
-        } else if (arg == "--dump-after" && i + 1 < argc) {
-            options.dumpAfter = static_cast<uint32_t>(std::stoul(argv[++i]));
-        } else if (arg == "--exposure" && i + 1 < argc) {
-            options.exposure = std::stof(argv[++i]);
-        } else if (arg == "--no-hdr") {
-            options.noHdr = true;
-        } else if (arg == "--debug-raw") {
-            options.debugRaw = true;
-        } else {
-            throw std::runtime_error("hdr: unknown argument " + arg);
-        }
-    }
-    options.exposure = std::clamp(options.exposure, 0.0f, 100.0f);
-    return options;
-}
 
 // Same cube winding as examples/csm: 36 vertices, CCW from outside.  The
 // tunnel is this cube seen from inside with culling disabled, so normals also
@@ -208,13 +187,11 @@ std::shared_ptr<vk::Sampler> makeLinearSampler(const std::shared_ptr<vk::Device>
 
 } // namespace
 
-void test(int argc, char **argv)
+void test(const Options &options, const examples::RunOptions &run)
 {
-    const Options options = parseOptions(argc, argv);
-
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 0.0f, 12.0f));
     camera->setMovementSpeed(6.0f);
-    GLFWwindow window(1280, 720, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
     auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
 
     const vk::Format depthFormat = mgr->DefaultDepthFormat();
@@ -321,12 +298,14 @@ void test(int argc, char **argv)
     auto sceneFrameSync = std::make_shared<CmdSyncDevice>(sceneAsset);
     auto toneFrameSync = std::make_shared<CmdSyncDevice>(toneAsset);
 
-    uint32_t framesRendered = 0;
-    bool dumpDone = false;
-    while (!window.shouldClose()) {
+    uint32_t dumpsWritten = 0;
+    examples::FrameRunner runner(run);
+    while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
+        currentTime = runner.frameTime(currentTime);
 
         if (!sequence->prepareFrame()) {
             continue;
@@ -359,8 +338,7 @@ void test(int argc, char **argv)
         sequence->endRecording();
         sequence->submitFrame();
 
-        ++framesRendered;
-        if (options.dump && !dumpDone && framesRendered >= options.dumpAfter) {
+        if (runner.dumpDue(runner.rendered())) {
             auto readback = ImageReadback(mgr->getLogicalDevice(), mgr->memoryProperties(),
                                           mgr->getMemoryAllocator(), mgr->getGraphicsQueue(),
                                           *mgr->getQueueFamilyIndices().graphicsFamily);
@@ -382,31 +360,48 @@ void test(int argc, char **argv)
             // HDR capture is directly comparable across runs.
             hdrRequest.encoding = DumpEncoding::eToneMap;
 
-            const auto results = DumpImages(readback, {frameRequest, hdrRequest}, "dump", 0);
+            const auto results = DumpImages(readback, {frameRequest, hdrRequest}, run.dumpDir, 0);
             for (const DumpResult &result : results) {
                 std::cout << "[dump] " << result.path.string() << " mean=(" << result.meanColor.r << ","
                           << result.meanColor.g << "," << result.meanColor.b << ")\n";
             }
-            dumpDone = true;
-            if (!sequence->presentFrame()) {
-                continue;
-            }
-            break;
+            ++dumpsWritten;
         }
 
         if (!sequence->presentFrame()) {
             continue;
         }
+        runner.onFramePresented();
+    }
+
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.dump) {
+        verify.check("capture written", dumpsWritten > 0, "batches=" + std::to_string(dumpsWritten));
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << "\n";
     }
 }
 
 int main(int argc, char **argv)
 {
-    try {
-        test(argc, argv);
+    return examples::RunMain(argc, argv, "hdr", [](examples::CommandLine &cli) {
+        Options options;
+        cli.onOption("--exposure", [&](const std::string &value) {
+            options.exposure = std::clamp(examples::ParseFloat("--exposure", value), 0.0f, 100.0f);
+        }, "曝光（clamp 0..100，默认 1）", "F");
+        cli.onFlag("--no-hdr", [&]() { options.noHdr = true; }, "关闭 HDR 管线");
+        cli.onFlag("--debug-raw", [&]() { options.debugRaw = true; }, "输出原始 HDR 视图");
+        examples::RunOptions run = cli.parse();
+        if (!run.widthSet) run.width = 1280;
+        if (!run.heightSet) run.height = 720;
+        test(options, run);
         return 0;
-    } catch (const std::exception &error) {
-        std::cerr << error.what() << "\n";
-        return 1;
-    }
+    });
 }

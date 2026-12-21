@@ -36,6 +36,10 @@
 
 #include "shader/scene_frag.hpp"
 #include "shader/scene_vert.hpp"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 
 namespace {
 
@@ -44,43 +48,8 @@ constexpr uint32_t kHeight = 600;
 constexpr uint32_t kQueryCount = 2;
 
 struct Options {
-    bool dump = false;
-    bool stats = false;
-    bool verify = false;
     bool noOccluder = false;
-    uint32_t frames = 120;
-    uint32_t dumpAfter = 120;
 };
-
-Options parseOptions(int argc, char **argv)
-{
-    Options options;
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        const auto next = [&]() -> std::string {
-            if (i + 1 >= argc) {
-                throw std::runtime_error("occlusion_query: " + arg + " needs a value");
-            }
-            return argv[++i];
-        };
-        if (arg == "--dump") {
-            options.dump = true;
-        } else if (arg == "--stats") {
-            options.stats = true;
-        } else if (arg == "--verify") {
-            options.verify = true;
-        } else if (arg == "--no-occluder") {
-            options.noOccluder = true;
-        } else if (arg == "--frames") {
-            options.frames = static_cast<uint32_t>(std::stoul(next()));
-        } else if (arg == "--dump-after") {
-            options.dumpAfter = static_cast<uint32_t>(std::stoul(next()));
-        } else {
-            throw std::runtime_error("occlusion_query: unknown argument " + arg);
-        }
-    }
-    return options;
-}
 
 // The three objects are laid out so object 0 is completely behind the occluder
 // and object 1 is completely beside it.  Coordinates are in world space; the
@@ -156,11 +125,10 @@ std::shared_ptr<Drawable> makeDrawable(const std::shared_ptr<RenderManager> &mgr
 
 } // namespace
 
-void test(int argc, char **argv)
+void test(const Options &options, const examples::RunOptions &run)
 {
-    const Options options = parseOptions(argc, argv);
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 0.0f, 6.0f));
-    GLFWwindow window(kWidth, kHeight, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
     auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
 
     const vk::Format swapFormat = *mgr->getSwapChain()->getImageFormat();
@@ -184,13 +152,16 @@ void test(int argc, char **argv)
 
     auto sequence = mgr->DrawFrameSequence();
     std::vector<uint64_t> lastSamples(kQueryCount, 0);
-    uint32_t framesRendered = 0;
-    bool dumpDone = false;
+    bool dumpPending = false;
+    uint32_t dumpsWritten = 0;
+    examples::FrameRunner runner(run);
 
-    while (!window.shouldClose()) {
+    while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
+        currentTime = runner.frameTime(currentTime);
         if (!sequence->prepareFrame()) {
             continue;
         }
@@ -229,13 +200,13 @@ void test(int argc, char **argv)
         // The reference waits for the results right after submission; doing the
         // same here also guarantees the next frame's reset cannot race the GPU.
         lastSamples = queryPool->fetchBlocking(0, kQueryCount);
-        ++framesRendered;
-        if (options.stats && (framesRendered == 1 || framesRendered % 30 == 0)) {
-            std::cout << "[stats] frame=" << framesRendered << " hiddenSamples=" << lastSamples[0]
+        const uint32_t frameOrdinal = runner.rendered() + 1;
+        if (run.stats && (frameOrdinal == 1 || frameOrdinal % 30 == 0)) {
+            std::cout << "[stats] frame=" << frameOrdinal << " hiddenSamples=" << lastSamples[0]
                       << " visibleSamples=" << lastSamples[1] << "\n";
         }
 
-        if (options.dump && !dumpDone && framesRendered >= options.dumpAfter) {
+        if (runner.dumpDue(runner.rendered())) {
             auto readback = ImageReadback(mgr->getLogicalDevice(), mgr->memoryProperties(),
                                           mgr->getMemoryAllocator(), mgr->getGraphicsQueue(),
                                           *mgr->getQueueFamilyIndices().graphicsFamily);
@@ -246,49 +217,48 @@ void test(int argc, char **argv)
             request.extent = extent;
             request.layout = vk::ImageLayout::ePresentSrcKHR;
             request.encoding = DumpEncoding::eColor;
-            for (const DumpResult &result : DumpImages(readback, {request}, "dump", 0)) {
+            for (const DumpResult &result : DumpImages(readback, {request}, run.dumpDir, 0)) {
                 std::cout << "[dump] " << result.path.string() << " mean=(" << result.meanColor.r << ","
                           << result.meanColor.g << "," << result.meanColor.b << ")\n";
             }
-            dumpDone = true;
-            if (!sequence->presentFrame()) {
-                continue;
-            }
-            break;
+            ++dumpsWritten;
         }
         if (!sequence->presentFrame()) {
             continue;
         }
-        if (!options.dump && framesRendered >= options.frames) {
-            break;
-        }
+        runner.onFramePresented();
     }
 
-    if (options.verify) {
-        // With the occluder in place the first object is fully hidden, while
-        // the second one is fully visible.  Without it both must be visible.
-        const bool hiddenOk = options.noOccluder ? lastSamples[0] > 0 : lastSamples[0] == 0;
-        const bool visibleOk = lastSamples[1] > 0;
-        std::cout << "[verify] hiddenSamples=" << lastSamples[0] << " visibleSamples=" << lastSamples[1]
-                  << " occluder=" << (options.noOccluder ? "off" : "on") << " -> "
-                  << (hiddenOk && visibleOk ? "yes" : "NO") << "\n";
-        if (!hiddenOk || !visibleOk) {
-            throw std::runtime_error("occlusion_query: query results do not match the scene layout");
-        }
+    auto &verify = examples::CurrentVerify();
+    // With the occluder in place the first object is fully hidden, while
+    // the second one is fully visible.  Without it both must be visible.
+    const bool hiddenOk = options.noOccluder ? lastSamples[0] > 0 : lastSamples[0] == 0;
+    const bool visibleOk = lastSamples[1] > 0;
+    verify.check("hidden samples " + std::string(options.noOccluder ? "> 0 (no occluder)" : "== 0"),
+                 hiddenOk, "hiddenSamples=" + std::to_string(lastSamples[0]));
+    verify.check("visible samples > 0", visibleOk, "visibleSamples=" + std::to_string(lastSamples[1]));
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
     }
-    if (options.stats) {
-        std::cout << "[stats] frames=" << framesRendered << " finalHidden=" << lastSamples[0]
+    if (run.dump) {
+        verify.check("capture written", dumpsWritten > 0, "batches=" + std::to_string(dumpsWritten));
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << " finalHidden=" << lastSamples[0]
                   << " finalVisible=" << lastSamples[1] << "\n";
     }
 }
 
 int main(int argc, char **argv)
 {
-    try {
-        test(argc, argv);
+    return examples::RunMain(argc, argv, "occlusion_query", [](examples::CommandLine &cli) {
+        Options options;
+        cli.onFlag("--no-occluder", [&]() { options.noOccluder = true; }, "移除遮挡物");
+        const examples::RunOptions &run = cli.parse();
+        test(options, run);
         return 0;
-    } catch (const std::exception &e) {
-        std::cerr << e.what() << "\n";
-        return 1;
-    }
+    });
 }

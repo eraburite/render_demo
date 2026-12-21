@@ -56,6 +56,10 @@
 #include "shader/quad_vert.hpp"
 #include "shader/scene_frag.hpp"
 #include "shader/scene_vert.hpp"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 
 namespace {
 
@@ -107,8 +111,6 @@ inline constexpr auto QuadComponentTable = std::make_tuple(QuadConfig{
     QuadComponent::eDepthMap, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment});
 
 struct Options {
-    bool dump = false;
-    uint32_t dumpAfter = 2;
     uint32_t resolution = 1024;
     // 0 = lit, 1 = shadow term, 2 = stored depth, 3 = fragment/map diff,
     // 4 = fragment depth.  Matches flags.x in scene.frag.
@@ -119,47 +121,6 @@ struct Options {
     bool noShadow = false;
     glm::vec3 lightPosition = glm::vec3(-2.0f, 4.0f, -1.0f);
 };
-
-Options parseOptions(int argc, char **argv)
-{
-    Options options;
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        if (arg == "--dump") {
-            options.dump = true;
-        } else if (arg == "--dump-after" && i + 1 < argc) {
-            options.dumpAfter = static_cast<uint32_t>(std::stoul(argv[++i]));
-        } else if (arg == "--shadow-res" && i + 1 < argc) {
-            options.resolution = static_cast<uint32_t>(std::stoul(argv[++i]));
-        } else if (arg == "--debug-shadow") {
-            options.debugView = 1;
-        } else if (arg == "--debug-map") {
-            options.debugView = 2;
-        } else if (arg == "--debug-diff") {
-            options.debugView = 3;
-        } else if (arg == "--debug-depth") {
-            options.debugView = 4;
-        } else if (arg == "--debug-quad") {
-            options.debugQuad = true;
-        } else if (arg == "--no-bias") {
-            options.noBias = true;
-        } else if (arg == "--no-pcf") {
-            options.noPcf = true;
-        } else if (arg == "--no-shadow") {
-            options.noShadow = true;
-        } else if (arg == "--light" && i + 3 < argc) {
-            options.lightPosition = glm::vec3(std::stof(argv[i + 1]), std::stof(argv[i + 2]),
-                                              std::stof(argv[i + 3]));
-            i += 3;
-        } else {
-            throw std::runtime_error("shadow_mapping: unknown argument " + arg);
-        }
-    }
-    if (options.resolution == 0) {
-        options.resolution = 1;
-    }
-    return options;
-}
 
 // Fixed ortho light frustum from 3.1.3: [-10,10] in x/y, near=1, far=7.5.
 // The GL reference uses glm::ortho, whose z is [-1,1].  Rescale z into Vulkan's
@@ -378,12 +339,10 @@ MapStats analyseMap(const std::vector<uint8_t> &rgb)
 
 } // namespace
 
-void test(int argc, char **argv)
+void test(const Options &options, const examples::RunOptions &run)
 {
-    const Options options = parseOptions(argc, argv);
-
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 1.2f, 8.0f), glm::vec3(0.0f, 1.0f, 0.0f), -90.0f, -8.0f);
-    GLFWwindow window(1280, 720, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
     auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
 
     const vk::Format depthFormat = mgr->DefaultDepthFormat();
@@ -407,7 +366,7 @@ void test(int argc, char **argv)
     if (shadowPass->depthStencilLayers() != 1) {
         throw std::runtime_error("shadow_mapping: expected a single 2D depth attachment");
     }
-    if (options.dump && depthFormat != vk::Format::eD32Sfloat) {
+    if (run.dump && depthFormat != vk::Format::eD32Sfloat) {
         throw std::runtime_error("shadow_mapping: --dump needs a D32Sfloat depth format (got " +
                                  vk::to_string(depthFormat) + ")");
     }
@@ -544,13 +503,15 @@ void test(int argc, char **argv)
     auto mainFrameSync = std::make_shared<CmdSyncDevice>(mainAsset);
 
     static const char *kDebugNames[] = {"frame", "frame-shadow", "frame-map", "frame-diff", "frame-depth"};
-    uint32_t framesRendered = 0;
-    bool dumpDone = false;
 
-    while (!window.shouldClose()) {
+    uint32_t dumpsWritten = 0;
+    examples::FrameRunner runner(run);
+    while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
+        currentTime = runner.frameTime(currentTime);
         if (!sequence->prepareFrame()) {
             continue;
         }
@@ -588,8 +549,7 @@ void test(int argc, char **argv)
         sequence->endRecording();
         sequence->submitFrame();
 
-        ++framesRendered;
-        if (options.dump && !dumpDone && framesRendered >= options.dumpAfter) {
+        if (runner.dumpDue(runner.rendered())) {
             ImageReadback readback(mgr->getLogicalDevice(), mgr->memoryProperties(), mgr->getMemoryAllocator(),
                                    mgr->getGraphicsQueue(), *mgr->getQueueFamilyIndices().graphicsFamily);
 
@@ -614,32 +574,60 @@ void test(int argc, char **argv)
             mapRequest.encoding = DumpEncoding::eColor;
             requests.push_back(mapRequest);
 
-            const auto results = DumpImages(readback, requests, "dump", 0);
+            const auto results = DumpImages(readback, requests, run.dumpDir, 0);
             const MapStats stats = analyseMap(results[1].rgb8);
             std::cout << "[dump] " << results[0].path.string() << " view="
                       << (options.debugQuad ? "quad" : kDebugNames[options.debugView]) << "\n"
                       << "[dump] " << results[1].path.string() << " covered=" << stats.covered
                       << " meanDepth=" << stats.meanDepth << "\n";
-            dumpDone = true;
-            if (!sequence->presentFrame()) {
-                continue;
-            }
-            break;
+            ++dumpsWritten;
         }
 
         if (!sequence->presentFrame()) {
             continue;
         }
+        runner.onFramePresented();
+    }
+
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.dump) {
+        verify.check("capture written", dumpsWritten > 0, "batches=" + std::to_string(dumpsWritten));
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << "\n";
     }
 }
 
 int main(int argc, char **argv)
 {
-    try {
-        test(argc, argv);
+    return examples::RunMain(argc, argv, "shadow_mapping", [](examples::CommandLine &cli) {
+        Options options;
+        cli.onOption("--shadow-res", [&](const std::string &value) {
+            options.resolution = examples::ParseU32("--shadow-res", value, 1);
+        }, "阴影贴图分辨率（默认 1024）", "N");
+        cli.onFlag("--debug-shadow", [&]() { options.debugView = 1; }, "调试视图：阴影项");
+        cli.onFlag("--debug-map", [&]() { options.debugView = 2; }, "调试视图：阴影贴图深度");
+        cli.onFlag("--debug-diff", [&]() { options.debugView = 3; }, "调试视图：片元/贴图差值");
+        cli.onFlag("--debug-depth", [&]() { options.debugView = 4; }, "调试视图：片元深度");
+        cli.onFlag("--debug-quad", [&]() { options.debugQuad = true; }, "以四边形显示深度贴图");
+        cli.onFlag("--no-bias", [&]() { options.noBias = true; }, "关闭斜率和常量偏移");
+        cli.onFlag("--no-pcf", [&]() { options.noPcf = true; }, "关闭 PCF");
+        cli.onFlag("--no-shadow", [&]() { options.noShadow = true; }, "关闭阴影采样");
+        cli.onValues("--light", 3, [&](const std::vector<std::string> &values) {
+            options.lightPosition = glm::vec3(examples::ParseFloat("--light x", values[0], -1.0e30f, 1.0e30f),
+                                              examples::ParseFloat("--light y", values[1], -1.0e30f, 1.0e30f),
+                                              examples::ParseFloat("--light z", values[2], -1.0e30f, 1.0e30f));
+        }, "光源位置 x y z（默认 -2 4 -1）", "X Y Z");
+        examples::RunOptions run = cli.parse();
+        if (!run.widthSet) run.width = 1280;
+        if (!run.heightSet) run.height = 720;
+        test(options, run);
         return 0;
-    } catch (const std::exception &error) {
-        std::cerr << error.what() << "\n";
-        return 1;
-    }
+    });
 }

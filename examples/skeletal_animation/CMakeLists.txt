@@ -12,3 +12,4 @@ if(RENDER_DEMO_ASSIMP_DLL)
             "${RENDER_DEMO_ASSIMP_DLL}" "$<TARGET_FILE_DIR:skeletal_animation>/assimp-vc140-mt.dll"
         COMMENT "Copying assimp runtime next to skeletal_animation")
 endif()
+add_render_test(skeletal_animation LABELS "smoke;gpu")

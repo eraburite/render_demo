@@ -6,3 +6,4 @@ add_render_example(raytracing_basic test42.cpp
     shader/raygen_rgen.hpp
     shader/miss_rmiss.hpp
     shader/closesthit_rchit.hpp)
+add_render_test(raytracing_basic LABELS "smoke;gpu;raytracing")

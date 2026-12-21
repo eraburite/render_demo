@@ -3,3 +3,4 @@ vulkan_compile_shader(INFILE shader/instancing.frag OUTFILE shader/instancing_fr
 
 add_render_example(texturearray test16.cpp
     shader/instancing_vert.hpp shader/instancing_frag.hpp)
+add_render_test(texturearray LABELS "smoke;gpu")

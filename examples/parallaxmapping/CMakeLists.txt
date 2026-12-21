@@ -3,3 +3,4 @@ vulkan_compile_shader(INFILE shader/parallax.frag OUTFILE shader/parallax_frag.h
 
 add_render_example(parallaxmapping test17.cpp
     shader/parallax_vert.hpp shader/parallax_frag.hpp)
+add_render_test(parallaxmapping LABELS "smoke;gpu")

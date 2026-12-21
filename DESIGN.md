@@ -51,6 +51,7 @@
 
 **第六篇　状态与附录**
 - **32. 已知限制** — 一张诚实的能力边界清单
+- **33. 示例测试框架** — 统一宿主/CLI、断言、`--json`、金图与测试清单（P0–P3）
 - **附录 A. 重构改动点全表** — 按时间累积的改动史
 
 ---
@@ -109,6 +110,7 @@ render_demo/
 │   ├── vulkan_shader_compiler.cmake    # glslangValidator -> .spv -> .hpp
 │   ├── bin_file_to_header.cmake        # 内联 bin2h.cmake：.spv -> .hpp 字节数组
 │   ├── check_vulkan_version.cmake
+│   ├── render_test.cmake               # add_render_test / add_render_golden_test（见 33）
 │   └── ...
 ├── configuration/root_directory.h.in   # 生成 PROJECT_ROOT_PATH 宏
 ├── assets/                         # ===== 资源根（单一根，见 30；diagrams/ 供文档用，不参与运行）=====
@@ -127,7 +129,7 @@ render_demo/
 │   ├── ui/                         # ImGui 1.65 覆盖层、UIInputAdapter、FontAtlas（见 23 / 26.2 / 26.7）
 │   ├── model/                      # 模型加载：加载器中立数据层 / 注册表 / 插件 / 后处理流水线 / 7 种格式加载器 / 骨骼动画
 │   ├── texture/                    # 纹理加载：stb_image 通用解码 + KTX 1.0 解析
-│   ├── debug/                      # PPM dump：基于核心 ImageReadback 的离线调试存盘
+│   ├── debug/                      # PPM dump：ImageDump / ImageCompare / TestReport（JSON/JUnit 报告，见 33）
 │   └── raytracing/                 # 硬件光追：能力探测 / 动态入口 / AS 构建 / SBT 布局 / RT 管线（见 27）
 ├── src/                            # ===== 引擎核心（静态库 myEngine）=====
 │   ├── RenderManager.h/.cpp        # 对外唯一入口：设备、交换链、工厂方法
@@ -171,6 +173,12 @@ render_demo/
 ├── examples/
 │   ├── CMakeLists.txt              # add_render_example() 统一示例配置
 │   ├── common/                     # 仅示例侧胶水；窗口/相机在 extensions/interaction/（见附录 A）
+│   │   ├── CommandLine.h/.cpp      # 共享 CLI（--frames/--verify/--golden/--json/...）+ RunOptions（见 33）
+│   │   ├── ExampleHarness.h/.cpp   # RunMain：退出码 0/1/77、--json/JUnit、strict-validation 汇总
+│   │   ├── FrameRunner.h/.cpp      # 帧数上限、确定性时钟、脚本化 resize、dump/capture/golden 触发
+│   │   ├── VerifyContext.h/.cpp    # [verify] 断言收集与汇总
+│   │   ├── CapabilityGate.h/.cpp   # SkipError(77) + 资产解析
+│   │   ├── GoldenCheck.h/.cpp      # L4 金图基线比较/更新（ImageCompare）
 │   │   ├── Frustum.h / Geometry.h / RenderCommon.h
 │   │   ├── DescriptorLayoutConfig.h    # set0~set4 组件枚举与配置表 + subpass 输入附件表 + OIT 组件（见 12.4 / 17）
 │   │   ├── ComputeLayoutConfig.h       # compute set0 组件表 + 单层 layout 模板
@@ -217,6 +225,10 @@ render_demo/
 │   ├── raytracing_reflections/{test46.cpp,shader/}         # 递归反射：payload 结构 + spec 常量控制弹射数（见 27.3）
 │   ├── ray_query/{test47.cpp,shader/}                      # rayQueryEXT：无需 RT 管线的查询式追踪（见 27.3）
 │   └── compute_raytracing/{test48.cpp,shader/}             # SDF raymarching：不依赖任何 RT 扩展的降级路径（见 27.3）
+├── tests/
+│   ├── manifest.json               # 48 个示例的标签/参数/资产/能力/金图清单（见 33）
+│   ├── check_manifest.cmake        # 清单校验脚本（CTest manifest_check，标签 cpu）
+│   └── golden/<example>/*.ppm      # L4 金图基线（simplest/offscreen/deferred/compute_shader/pipeline_statistics）
 ├── tools/gltf2obj.py               # glTF -> OBJ 导出，用于生成往返验证资源（见 14.5）
 ├── tools/gen_model_formats.py      # 生成 29 的四个合成模型（可复现、无版权、见 16.5）
 └── build_vs/                       # Visual Studio 构建目录（含各示例可执行程序）
@@ -4595,6 +4607,62 @@ grep -rn "data/\(models\|textures\|fonts\|levels\|heightmaps\)" --exclude-dir={b
 | 加速结构描述符 | ✅ 已实现（2026-12-12）：`RayTracingComponent` 组件表 + `rt::AccelerationStructureView`（`IDeviceResource`），`GraphicsPipeline` / `ComputePipeline` 均可直接绑定 TLAS；`ray_query` 已回到 fragment 阶段，见 27.7 |
 | 交换链图像回读 | ✅ 已实现（见 12.2 / 13）：swapchain 申请了 `eTransferSrc`，`LoopSequence::getImageIndex()` 定位当前帧，`--dump` 可抓合成后的交换链帧；S8 平面回读见 13.4 |
 
+## 33. 示例测试框架（P0–P3）：统一宿主、CLI、断言与金图
+
+> 设计书见 `examples-test-framework-analysis.md`；本章只记录**落地后的形态与实测结果**。
+
+### 33.1 分层落点
+
+| 层 | 文件 | 职责 |
+| --- | --- | --- |
+| `examples/common` | `CommandLine.h/.cpp` | 共享 CLI（`RunOptions` + `onFlag/onOption/onValues`）；`--frames/--width/--height/--hidden/--fixed-dt/--seed/--resize-after/--resize/--dump/--dump-after/--dump-dir/--capture/--view/--verify/--stats/--golden/--tolerance/--update-golden/--strict-validation/--no-strict-validation/--json` |
+| `examples/common` | `ExampleHarness.h/.cpp` | `RunMain(argc, argv, name, body)`：异常→stderr+1，`SkipError`→77，`HelpRequested`→0；`strict-validation` 默认在测试模式开启；`--json` 输出 JSON 或 `.xml` JUnit |
+| `examples/common` | `FrameRunner.h/.cpp` | `frameLimit()` 取 `--frames/--capture/--dump/--golden` 最严者；`frameTime()` 固定步长时钟；`applyScriptedResize()`；`dumpDue/captureDue/goldenDue` |
+| `examples/common` | `VerifyContext.h/.cpp` | `[verify] <name> ... PASS\|FAIL (detail)` 断言收集，线程局部 `CurrentVerify()`；未开 `--verify/--golden` 时静默 |
+| `examples/common` | `CapabilityGate.h/.cpp` | `require(cond, reason)` 抛 `SkipError`（77）；资产解析/存在性前置检查 |
+| `examples/common` | `GoldenCheck.h/.cpp` | 金图暂存目录、基线 `<goldenDir>/<example>/<label>.ppm`、`--update-golden` 安装、`ComparePpmFiles(tolerance)` 判等 |
+| `extensions/debug` | `ImageCompare.h/.cpp` | 纯 CPU PPM 加载/逐像素比较/哈希（`mismatchedPixels/maxAbsDiff/meanAbsDiff/rmsDiff`） |
+| `extensions/debug` | `TestReport.h/.cpp` | `TestReport` 序列化为 JSON 或 JUnit XML（按扩展名 `.xml` 选择） |
+| `src/GraphicsDebugger` | 静态计数 API | `resetValidationCounts()/validationErrorCount()/validationWarningCount()`，供宿主汇总 |
+| `cmake` | `render_test.cmake` | `add_render_test`（默认 `--frames 3 --verify --strict-validation`，标签 `smoke`+自定义，`SKIP_RETURN_CODE 77`，`RESOURCE_LOCK gpu`）；`add_render_golden_test`（`--golden <dir>`，标签 `golden`） |
+
+### 33.2 统一语义
+
+- **48 个示例**全部改为 `RunMain` + `FrameRunner`：内置标志由宿主解析，示例只注册自己的开关；旧式 `parseOptions(int,char**)` 已全部移除。
+- **退出码**：0 通过；1 断言失败 / strict validation 有错误 / 参数错误；77 skip（缺能力或资产）；`--help` 为 0。
+- **确定性**：`--fixed-dt S` 以 `frameIndex * fixedDt` 覆盖墙钟；`--width/--height` 固定尺寸；`--resize-after/--resize` 脚本化 resize；随机数种子保留（breakout 默认 20221127）。
+- **参数默认值**：`RunOptions` 显式记录 `widthSet/heightSet/seedSet/dumpAfterSet`，示例原有默认（breakout 1280×720 / seed / dumpAfter 120、skeletal_animation / stencil / subpasses 等）不被共享默认值覆盖。
+
+### 33.3 L4 金图
+
+- 基线位置：`tests/golden/<example>/<label>.ppm`（P6 PPM，12 张，约 2.3 MB）。
+- 已接入 5 个确定性示例（各注册 `add_render_golden_test`，标签 `golden;gpu`）：
+  - `simplest`：`frame`（320×240，`--fixed-dt 0.016 --tolerance 2`）
+  - `offscreen`：`offscreen-color`（固定 512×512）
+  - `deferred`：`deferred-albedo/normal/position`（320×240）
+  - `compute_shader`：`frame` + `storage-image`（320×240，`--size 260`）
+  - `pipeline_statistics`：`frame`（320×240，`--no-ui`，避免字体/UI 跨驱动差异）
+- **gbuffer 未入库基线**：其 G-Buffer 固定 2048×2048，4 张基线约 50 MB，不适合入库；示例仍实现 `--golden/--update-golden`，可在本地生成与比较。
+- 缺少基线一律判失败并提示 `--update-golden`，不会静默通过；`--tolerance T` 为逐通道容差。
+
+### 33.4 清单与 CTest
+
+- `tests/manifest.json`（schema `render_demo.example-manifest/1`）：48 个示例的 `labels/args/golden/golden_args/assets/capabilities`。
+- `tests/check_manifest.cmake`：检查 schema、示例目录覆盖、声明资产存在、金图基线存在且非空；注册为 CTest `manifest_check`（标签 `cpu`）。
+- 实测（2026-12-21，Windows / Debug / RTX 驱动）：
+  - `ctest -L smoke`：**48/48 通过**（gpu 100.00 s、raytracing 8.57 s，real 100.23 s）
+  - `ctest -L golden`：**5/5 通过**（real 5.63 s）
+  - `ctest -R manifest_check`：**1/1 通过**（0.13 s；48 examples / 58 assets / 8 golden baselines OK）
+  - `--json` 实测：`simplest --frames 2 --verify --json out.json` → `passed=true`，`checks:[presented frames]`；`.xml` 产出 JUnit `<testsuite>`；缺少金图基线时返回 1 且 `passed=false`。
+
+### 33.5 限制
+
+- 金图基线是本机驱动产物：不同 GPU/驱动需重新 `--update-golden` 或按厂商分目录（当前未建分厂商基线）。
+- 需要 surface 的示例在无 GPU/显示环境仍会失败或 skip；raytracing 示例无扩展时通过 `CapabilityGate` 返回 77。
+- 仅验证「渲染结果 + 断言 + validation」，不覆盖交互输入（除脚本化 resize）。
+
+---
+
 ## 附录 A：重构改动点全表
 
 > 这是全书唯一按**时间顺序**组织的部分：从单 exe demo 到分层框架、再到 48 个示例，每一次改动改了哪些文件、为什么改。正文（第 3、4 章）描述的是"现在长什么样"，这里回答"怎么变成这样的"。
@@ -4740,3 +4808,5 @@ grep -rn "data/\(models\|textures\|fonts\|levels\|heightmaps\)" --exclude-dir={b
 | 验证 | `examples/ssao/{test32.cpp,shader/*}` + `DESIGN.md` | **SSAO 回归（2026-12-12，旧实现）**：现象/目标：确认四段式延迟管线（G-Buffer → SSAO → blur → composite）在 Debug + Validation 下的稳定性、帧槽位一致性与文档数值。修改文件：仅 `DESIGN.md`（无代码改动）。验证：Debug 构建 `ssao` 目标 0 error；`--dump --dump-after 1/2/3/4` 四次的 5 张 PPM MD5 逐字节一致（frame `47acc70b…`、raw AO `cdf929eb…`、blur `8225b35b…`、position `9859e6cc…`、normal `df5e9595…`），全部 `rc=0` 且 0 VUID / Validation Error；AO 缓冲统计 mean=0.99724、min=0.502（byte 128）、AO<0.99 占比 4.52%，与 21.11 / 21.14 记录一致；`--no-ssao` 帧均值 0.448524 vs 默认 0.448060、`--debug-ao` 帧均值 0.998884，两变体均 `rc=0`、0 VUID。无新增脚本或资源。该 LearnOpenGL 简化版随后被同日完成的 Vulkan-Samples 完整迁移替换，见下一条记录。 |
 | 重构 | `examples/ssao/{test32.cpp,shader/gbuffer.vert,shader/gbuffer.frag,shader/ssao.frag,shader/blur.frag,shader/composite.frag}` + `extensions/model/GltfModelLoader.cpp` + `assets/models/sponza/{sponza.gltf,sponza.bin,*.ktx,source_attribution.txt}` + `DESIGN.md` | **ssao 完整迁移（2026-12-12）**：现象/目标：用户要求把 `D:/Vulkan-samples/examples/ssao` 完整迁移；现有 `examples/ssao` 是 LearnOpenGL 简化版（盒子场景、RGBA16F MRT、SSBO kernel、无材质），与参考的 Sponza + 三张固定格式 MRT + R8 AO + 特化常量不一致；参考模型 49 张贴图全为 KTX，现有 `GltfModelLoader` 的 stb 通路会整包加载失败。根因：旧示例为规避大资源/KTX 做了降级；tinygltf 外部图片解码只认 stb 格式。修复：按参考重写四段——`SsaoAttachmentDetail`（RGBA32F position+depth / RGBA8 normal / RGBA8 albedo）→ 全分辨率 R8 SSAO（64 样本 UBO + 4×4 噪声 + kernel/radius 特化常量）→ 4×4 box blur → 参考合成语义（`NdotL = max(0.5, dot)`，AO 乘整项，ssaoOnly/ssaoBlur）；`GltfModelLoader` 定义 `TINYGLTF_NO_EXTERNAL_IMAGE`，在 `decodeImage()` 中按扩展名把 `.ktx` 交给 `loadKtx`（只取基础 mip，GPU 生成 mip 链）；25 张 baseColor 去重成 `sampler2DArray`，逐 primitive 用 DrawRange push constant 选层；模型按 `PreTransformVertices` 加载、不去重/不生成法线切线；交换链 `B8G8R8A8_UNORM`，相机 60°/0.1/64，初始 eye `(1,0.75,0)`、yaw 180°（与参考截图同向）；UIOverlay 复刻三个 ImGui 复选框，CLI `--no-ssao/--no-blur/--ssao-only/--no-ui/--frames/--dump/--dump-after`；kernel/noise 固定种子 12345/98765，dump 六张 PPM。新增资源 `assets/models/sponza`（sponza.gltf 85,622 B、sponza.bin 11,887,940 B、49 张 KTX，约 268 MB；KTX 与 sponza.bin 和 `D:/Vulkan-samples/data/models/sponza` 逐字节一致，sponza.gltf 内容相同、入库时按 `.gitattributes` 统一为 LF）与 `source_attribution.txt`（Crytek / Frank Meinl，CC BY 3.0）。验证：Debug 构建 0 error、0 warning；`--no-ui --dump --dump-after 1/2/3/4` 六张 PPM MD5 逐字节一致（frame `3765b7fa…`、raw AO `3b935b5b…`、blur `54e24a5d…`、position `1adae107…`、normal `c7f772f0…`、albedo `52c94bb2…`），rc=0 且 0 VUID / Validation Error / Warning；AO 均值 0.968157、最暗 0.051、35.15% <0.99、9.19% <0.90；模糊前后 meanAbsDiff 3.116/255；`--no-ssao` meanAbsDiff 2.401/255（max 101）、`--no-blur` 0.863/255；UI 路径 `--frames 30` 0 VUID；`src/` 零改动。 |
 | 恢复 | `src/Event.h` + `src/RenderManager.cpp` + `src/QueryPool.cpp` + `src/LoopSequence.cpp` + `src/GraphicsPipeline.h` + `examples/pipeline_statistics/test39.cpp` | **基线大更新回退的本地修复恢复（2026-12-21）**：① `EventManager` 恢复为 `(type, subtype)` 复合键 + `add/remove/notify` 的通用总线，`WindowEvent` 恢复纯信号，`RenderManager` 恢复 typed `addListener/notify` 并删除 `reCreateSwapChain()`/`checkAndResetResize()` 中未使用的 `getFramebufferSize()` 与 ≤0 clamp 死代码；② `QueryPool::fetchBlocking()` 恢复 Intel ICD 对 `VK_QUERY_RESULT_WAIT_BIT` 返回 `VK_NOT_READY` 时的 `waitIdle()` 回退；③ `LoopSequence::beginRecording()` 恢复 compute → graphics 的 acquire 屏障。保留基线新增的 `SwapChain` preferredFormat、交换链 `TRANSFER_DST` 等特性。验证：`myEngine` 与全量可构建示例 Debug 0 error；`pipeline_statistics --frames 3 --verify --no-ui` 计数精确匹配；`particle --frames 3 --verify` untouched 0/8192；无 Validation Error/VUID；④ `GraphicsPipelineConfig::addTessellationStage` 恢复，`test39` 细分路径改回调用它（patch-list 拓扑与 3 控制点由 helper 统一设置），`--tessellation --frames 3 --verify` 输出 patches=282582/evaluations=1130328 |
+
+| 重构 | `examples/common/{CommandLine,ExampleHarness,FrameRunner,VerifyContext,CapabilityGate,GoldenCheck}.{h,cpp}` + `extensions/debug/{ImageCompare,TestReport}.{h,cpp}` + `src/GraphicsDebugger.{h,cpp}` + `cmake/render_test.cmake` + `CMakeLists.txt` + 48 个 `examples/*/{test*.cpp,CMakeLists.txt}` + `extensions/interaction/platform/GLFWwindow.{h,cpp}` + `tests/{manifest.json,check_manifest.cmake,golden/**}` | **示例测试框架 P0–P3（2026-12-21）**：现象/目标：48 个示例各自重复 main/参数解析/帧循环/退出语义，`--frames/--verify` 行为不一致，缺金图与机器可读报告。修复：新增 `examples/common` 宿主层（`RunMain` 统一退出码 0/1/77、`CommandLine` 共享 19 个测试标志、`FrameRunner` 统一帧数/确定性时钟/脚本化 resize、`VerifyContext` 统一断言、`CapabilityGate`、`GoldenCheck`）；`extensions/debug` 新增纯 CPU `ImageCompare`（PPM 比较/哈希）与 `TestReport`（JSON / `.xml` JUnit）；`GraphicsDebugger` 增加 validation 错误/警告静态计数；`cmake/render_test.cmake` 提供 `add_render_test`（48 个 smoke，标签 `smoke/gpu/raytracing`，`SKIP_RETURN_CODE 77`、`RESOURCE_LOCK gpu`）与 `add_render_golden_test`（`golden`）；全部 48 个示例迁移为新式 `RunMain` + `FrameRunner`（旧 `parseOptions` 清零），保留各示例原默认（`widthSet/heightSet/seedSet/dumpAfterSet`）与私有开关；5 个确定性强示例入库 L4 金图基线（simplest/offscreen/deferred/compute_shader/pipeline_statistics，12 张 PPM 约 2.3 MB，gbuffer 因 2048² 基线约 50 MB 仅保留本地 `--golden` 能力）；新增 `tests/manifest.json`（48 示例 / 58 资产 / 8 金图）与 `tests/check_manifest.cmake`（CTest `manifest_check`）。验证：Debug 全量构建 0 error；`ctest -L smoke` 48/48（100.23 s）、`-L golden` 5/5（5.63 s）、`manifest_check` 1/1（0.13 s）；`--json`/`.xml` 报告实测正常，缺基线返回 1 并给出提示。无新增 Python 脚本或三方依赖 |

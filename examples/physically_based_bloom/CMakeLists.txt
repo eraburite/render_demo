@@ -10,3 +10,4 @@ add_render_example(physically_based_bloom test34.cpp
     shader/scene_vert.hpp shader/scene_frag.hpp
     shader/screen_vert.hpp shader/downsample_frag.hpp shader/upsample_frag.hpp
     shader/blur_frag.hpp shader/composite_frag.hpp)
+add_render_test(physically_based_bloom LABELS "smoke;gpu")

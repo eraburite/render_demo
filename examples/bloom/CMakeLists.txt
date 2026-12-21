@@ -9,3 +9,4 @@ add_render_example(bloom test28.cpp
     shader/scene_vert.hpp shader/scene_frag.hpp
     shader/blur_h_frag.hpp shader/blur_v_frag.hpp
     shader/screen_vert.hpp shader/composite_frag.hpp)
+add_render_test(bloom LABELS "smoke;gpu")

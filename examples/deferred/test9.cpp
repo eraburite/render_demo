@@ -34,6 +34,11 @@
 #include "shader/deferred_vert.hpp"
 #include "shader/mrt_frag.hpp"
 #include "shader/mrt_vert.hpp"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
+#include "GoldenCheck.h"
 
 namespace {
 
@@ -136,13 +141,10 @@ std::vector<glm::mat4> makeCubeModels(uint32_t count)
 
 } // namespace
 
-void test(int argc, char **argv)
+void test(const examples::RunOptions &run)
 {
-    (void)argc;
-    (void)argv;
-
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 0.0f, 3.5f));
-    GLFWwindow window(1280, 720, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
     auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
 
     // ---- geometry: prefer armor, fall back to cubes ------------------------
@@ -279,23 +281,21 @@ void test(int argc, char **argv)
 
     std::cout << "[deferred] MRT G-Buffer + 6 point lights; close the window to exit\n";
 
-    // Optional `--dump` captures the G-Buffer channels of the first frame into
-    // dump/*.ppm, which is handy for verifying geometry without a visible window.
-    bool dumpOnce = false;
-    for (int i = 1; i < argc; ++i) {
-        if (std::string(argv[i]) == "--dump") {
-            dumpOnce = true;
-        }
-    }
+    // Optional `--dump` captures the G-Buffer channels into dump/*.ppm, which
+    // is handy for verifying geometry without a visible window.
     ImageReadback readback(mgr->getLogicalDevice(), mgr->memoryProperties(), mgr->getMemoryAllocator(),
                            mgr->getGraphicsQueue(), *mgr->getQueueFamilyIndices().graphicsFamily);
-    uint32_t framesRendered = 0;
+    uint32_t dumpsWritten = 0;
+    examples::FrameRunner runner(run);
+    examples::GoldenCheck golden(run, "deferred");
 
-    while (!window.shouldClose()) {
+    while (!window.shouldClose() && runner.shouldContinue()) {
         // Poll so resize/close events actually reach the window state.
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
+        currentTime = runner.frameTime(currentTime);
 
         if (!sequence->prepareFrame()) {
             continue;
@@ -315,9 +315,8 @@ void test(int argc, char **argv)
         sequence->endRecording();
         sequence->submitFrame();
 
-        if (dumpOnce && framesRendered == 0) {
+        const auto makeGbufferRequests = [&](uint32_t set) {
             const auto &images = gbufferPass->offscreenImages();
-            const uint32_t set = frame % setCount;
             const vk::Extent2D gbufferExtent = gbufferPass->extent();
             const auto request = [&](std::string label, uint32_t slot, DumpEncoding encoding) {
                 DumpRequest r;
@@ -337,30 +336,52 @@ void test(int argc, char **argv)
             requests.push_back(request("deferred-albedo", 2, DumpEncoding::eColor));
             requests.push_back(request("deferred-normal", 1, DumpEncoding::eNormal));
             requests.push_back(request("deferred-position", 0, DumpEncoding::ePosition));
-            const auto results = DumpImages(readback, requests, "dump", 0);
+            return requests;
+        };
+
+        if (run.dump && runner.dumpDue(runner.rendered())) {
+            const std::vector<DumpRequest> requests = makeGbufferRequests(frame % setCount);
+            const auto results = DumpImages(readback, requests, run.dumpDir, 0);
             for (const auto &r : results) {
                 std::cout << "[dump] " << r.path.string() << " coverage=" << r.alphaCoverage
                           << " mean=(" << r.meanColor.r << "," << r.meanColor.g << "," << r.meanColor.b << ")"
                           << " |n|=" << r.meanNormalLength << "\n";
             }
+            ++dumpsWritten;
+        }
+        if (runner.goldenDue(runner.rendered())) {
+            const std::vector<DumpRequest> requests = makeGbufferRequests(frame % setCount);
+            const auto results = DumpImages(readback, requests, golden.stagingDir(), 0);
+            for (size_t i = 0; i < results.size() && i < requests.size(); ++i) {
+                golden.evaluate(requests[i].label, results[i].path, examples::CurrentVerify());
+            }
         }
         if (!sequence->presentFrame()) {
             continue;
         }
-        ++framesRendered;
-        if (dumpOnce && framesRendered >= 2) {
-            break;
-        }
+        runner.onFramePresented();
+    }
+
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.dump) {
+        verify.check("capture written", dumpsWritten > 0, "batches=" + std::to_string(dumpsWritten));
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << " dumps=" << dumpsWritten << "\n";
     }
 }
 
 int main(int argc, char **argv)
 {
-    try {
-        test(argc, argv);
+    return examples::RunMain(argc, argv, "deferred", [](examples::CommandLine &cli) {
+        const examples::RunOptions &run = cli.parse();
+        test(run);
         return 0;
-    } catch (const std::exception &e) {
-        std::cerr << e.what() << "\n";
-        return 1;
-    }
+    });
 }

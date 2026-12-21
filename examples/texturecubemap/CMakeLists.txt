@@ -6,3 +6,4 @@ vulkan_compile_shader(INFILE shader/reflect.frag OUTFILE shader/reflect_frag.hpp
 add_render_example(texturecubemap test15.cpp
     shader/skybox_vert.hpp shader/skybox_frag.hpp
     shader/reflect_vert.hpp shader/reflect_frag.hpp)
+add_render_test(texturecubemap LABELS "smoke;gpu")

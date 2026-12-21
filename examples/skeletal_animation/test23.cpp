@@ -60,6 +60,10 @@
 
 #include "shader/skeletal_frag.hpp"
 #include "shader/skeletal_vert.hpp"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 
 namespace {
 
@@ -173,39 +177,7 @@ struct Options {
     float time = 0.0f;
     bool staticPose = false;
     bool bindMesh = false;
-    bool dump = false;
-    uint32_t dumpAfter = 0;
-    uint32_t resizeAfter = 0;
 };
-
-Options parseOptions(int argc, char **argv)
-{
-    Options options;
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        if (arg == "--dump") {
-            options.dump = true;
-        } else if (arg == "--static") {
-            options.staticPose = true;
-        } else if (arg == "--bind-mesh") {
-            options.bindMesh = true;
-        } else if (arg == "--model" && i + 1 < argc) {
-            options.modelPath = argv[++i];
-        } else if (arg == "--loader" && i + 1 < argc) {
-            options.loader = argv[++i];
-        } else if (arg == "--clip" && i + 1 < argc) {
-            options.clip = std::stoi(argv[++i]);
-        } else if (arg == "--time" && i + 1 < argc) {
-            options.hasTime = true;
-            options.time = std::stof(argv[++i]);
-        } else if (arg == "--dump-after" && i + 1 < argc) {
-            options.dumpAfter = static_cast<uint32_t>(std::stoul(argv[++i]));
-        } else if (arg == "--resize-after" && i + 1 < argc) {
-            options.resizeAfter = static_cast<uint32_t>(std::stoul(argv[++i]));
-        }
-    }
-    return options;
-}
 
 // Camera framing, same idea as model_loading's: derive the eye from the bounds
 // instead of hard-coding an asset-specific position.
@@ -407,10 +379,8 @@ double jointFingerprint(const std::vector<glm::mat4> &joints)
 
 } // namespace
 
-void test(int argc, char **argv)
+void test(const Options &options, const examples::RunOptions &run)
 {
-    const Options options = parseOptions(argc, argv);
-
     // ----- Load ------------------------------------------------------------
     ModelLoadOptions loadOptions;
     loadOptions.preferredLoader = options.loader;
@@ -533,7 +503,7 @@ void test(int argc, char **argv)
 
     auto camera =
         std::make_shared<Camera>(framing.eye, glm::vec3(0.0f, 1.0f, 0.0f), -90.0f, framing.pitchDegrees);
-    GLFWwindow window(1280, 720, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
     auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
 
     std::cout << "[skeletal] " << options.modelPath << ": " << geometry.vertices.size() << " vertices, "
@@ -603,26 +573,20 @@ void test(int argc, char **argv)
     // ----- Frame loop ------------------------------------------------------
     auto sequence = mgr->DrawFrameSequence();
 
-    bool dumpPending = false;
-    bool dumpDone = false;
-    uint32_t renderedFrames = 0;
-    bool resizeRequested = false;
     float lastTime = 0.0f;
 
-    while (!window.shouldClose()) {
+    uint32_t dumpsWritten = 0;
+    examples::FrameRunner runner(run);
+    while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
+        currentTime = runner.frameTime(currentTime);
         if (!options.hasTime && !options.staticPose) {
             animator.update(currentTime - lastTime);
         }
         lastTime = currentTime;
-
-        if (options.resizeAfter != 0 && !resizeRequested && renderedFrames >= options.resizeAfter) {
-            resizeRequested = true;
-            window.resize(1024, 600);
-            std::cout << "[skeletal] requested resize to 1024x600" << std::endl;
-        }
 
         if (!sequence->prepareFrame()) {
             continue;
@@ -630,10 +594,7 @@ void test(int argc, char **argv)
         const uint32_t frame = sequence->getFrameInFlight();
         const vk::Extent2D extent = *mgr->getSwapChain()->getExtent2D();
 
-        if (options.dump && !dumpDone && !dumpPending && renderedFrames >= options.dumpAfter) {
-            dumpPending = true;
-        }
-
+        
         const CameraMatrix cameraMatrix = MakeCameraMatrix(*camera, extent);
         SkeletonBlock block{};
         block.view = cameraMatrix.view;
@@ -660,7 +621,7 @@ void test(int argc, char **argv)
         sequence->endRecording();
         sequence->submitFrame();
 
-        if (dumpPending) {
+        if (runner.dumpDue(runner.rendered())) {
             ImageReadback readback(mgr->getLogicalDevice(), mgr->memoryProperties(), mgr->getMemoryAllocator(),
                                    mgr->getGraphicsQueue(), *mgr->getQueueFamilyIndices().graphicsFamily);
 
@@ -676,7 +637,7 @@ void test(int argc, char **argv)
             request.extent = extent;
             request.layout = vk::ImageLayout::ePresentSrcKHR;
             request.encoding = DumpEncoding::eColor;
-            const auto results = DumpImages(readback, {request}, "dump", 0);
+            const auto results = DumpImages(readback, {request}, run.dumpDir, 0);
 
             float coverage = 0.0f;
             size_t uniqueColors = 0;
@@ -686,27 +647,52 @@ void test(int argc, char **argv)
                       << results[0].meanColor.g << "," << results[0].meanColor.b << ")"
                       << " t=" << animator.time() << " jointFingerprint=" << jointFingerprint(joints) << std::endl;
 
-            dumpPending = false;
-            dumpDone = true;
+            ++dumpsWritten;
         }
 
         if (!sequence->presentFrame()) {
             continue;
         }
-        ++renderedFrames;
-        if (options.dump && dumpDone) {
-            break;
-        }
+        runner.onFramePresented();
+    }
+
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.dump) {
+        verify.check("capture written", dumpsWritten > 0, "batches=" + std::to_string(dumpsWritten));
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << "\n";
     }
 }
 
 int main(int argc, char **argv)
 {
-    try {
-        test(argc, argv);
+    return examples::RunMain(argc, argv, "skeletal_animation", [](examples::CommandLine &cli) {
+        Options options;
+        cli.onFlag("--static", [&]() { options.staticPose = true; }, "冻结在静态姿势");
+        cli.onFlag("--bind-mesh", [&]() { options.bindMesh = true; }, "绑定网格对照渲染");
+        cli.onOption("--model", [&](const std::string &value) { options.modelPath = value; },
+                     "蒙皮模型路径（默认 assets/models/vampire/dancing_vampire.dae）", "PATH");
+        cli.onOption("--loader", [&](const std::string &value) { options.loader = value; },
+                     "首选加载器名（空=自动）", "NAME");
+        cli.onOption("--clip", [&](const std::string &value) {
+            options.clip = examples::ParseI32("--clip", value);
+        }, "动画片段索引（默认 0）", "N");
+        cli.onOption("--time", [&](const std::string &value) {
+            options.hasTime = true;
+            options.time = examples::ParseFloat("--time", value, -1.0e30f, 1.0e30f);
+        }, "固定动画时间（秒）", "S");
+        examples::RunOptions run = cli.parse();
+        if (!run.widthSet) run.width = 1280;
+        if (!run.heightSet) run.height = 720;
+        if (run.dump && !run.dumpAfterSet) run.dumpAfter = 1;
+        test(options, run);
         return 0;
-    } catch (const std::exception &e) {
-        std::cerr << e.what() << "\n";
-        return 1;
-    }
+    });
 }

@@ -32,6 +32,10 @@
 #include "shader/light_cube_vert.hpp"
 #include "shader/lighting_frag.hpp"
 #include "shader/lighting_vert.hpp"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 
 namespace {
 
@@ -70,37 +74,7 @@ struct Options {
     bool blinn = false;
     float phongExponent = 32.0f;
     float blinnExponent = 64.0f;
-    bool dump = false;
-    uint32_t dumpAfter = 3;
 };
-
-Options parseOptions(int argc, char **argv)
-{
-    Options options;
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        if (arg == "--blinn") {
-            options.blinn = true;
-        } else if (arg == "--phong-exp" && i + 1 < argc) {
-            options.phongExponent = std::stof(argv[++i]);
-        } else if (arg == "--blinn-exp" && i + 1 < argc) {
-            options.blinnExponent = std::stof(argv[++i]);
-        } else if (arg == "--dump") {
-            options.dump = true;
-        } else if (arg == "--dump-after" && i + 1 < argc) {
-            options.dumpAfter = static_cast<uint32_t>(std::stoul(argv[++i]));
-        } else {
-            throw std::runtime_error("multi-lighting: unknown argument " + arg);
-        }
-    }
-    if (options.phongExponent <= 0.0f) {
-        options.phongExponent = 1.0f;
-    }
-    if (options.blinnExponent <= 0.0f) {
-        options.blinnExponent = 1.0f;
-    }
-    return options;
-}
 
 LoadedTexture loadTextureAuto(const std::string &primary, const std::string &fallback)
 {
@@ -143,15 +117,13 @@ std::vector<glm::mat4> makeLightModels()
 
 } // namespace
 
-void test(int argc, char **argv)
+void test(const Options &options, const examples::RunOptions &run)
 {
-    const Options options = parseOptions(argc, argv);
-
     // Slightly elevated, pitched 8 degrees down so the whole 5 x 2 cube board and
     // the point lights are framed: the view ray from (0, 1.2, 8.5) hits y = 0 at
     // the origin, which keeps the board centred.
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 1.2f, 8.5f), glm::vec3(0.0f, 1.0f, 0.0f), -90.0f, -8.0f);
-    GLFWwindow window(800, 600, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
     auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
 
     auto vertices = CubeVertices(glm::vec3(1.0f));
@@ -297,16 +269,18 @@ void test(int argc, char **argv)
     auto lightingFrameSync = std::make_shared<CmdSyncDevice>(lightingAsset);
     auto lightFrameSync = std::make_shared<CmdSyncDevice>(lightAsset);
 
-    uint32_t framesRendered = 0;
-    bool dumpDone = false;
+    uint32_t dumpsWritten = 0;
 
-    while (!window.shouldClose()) {
+    examples::FrameRunner runner(run);
+    while (!window.shouldClose() && runner.shouldContinue()) {
         // Pump the GLFW message queue first: processInputEvents() only reads the
         // cached key state, so without polling the resize callback never fires
         // (no swapchain rebuild) and the close button / ESC are ignored.
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
+        currentTime = runner.frameTime(currentTime);
         if (!sequence->prepareFrame()) {
             continue;
         }
@@ -350,8 +324,7 @@ void test(int argc, char **argv)
         sequence->endRecording();
         sequence->submitFrame();
 
-        ++framesRendered;
-        if (options.dump && !dumpDone && framesRendered >= options.dumpAfter) {
+        if (runner.dumpDue(runner.rendered())) {
             ImageReadback readback(mgr->getLogicalDevice(), mgr->memoryProperties(), mgr->getMemoryAllocator(),
                                    mgr->getGraphicsQueue(), *mgr->getQueueFamilyIndices().graphicsFamily);
             DumpRequest request;
@@ -361,30 +334,49 @@ void test(int argc, char **argv)
             request.extent = extent;
             request.layout = vk::ImageLayout::ePresentSrcKHR;
             request.encoding = DumpEncoding::eColor;
-            const auto results = DumpImages(readback, {request}, "dump", 0);
+            const auto results = DumpImages(readback, {request}, run.dumpDir, 0);
             std::cout << "[dump] " << results[0].path.string() << " mode="
                       << (options.blinn ? "Blinn-Phong" : "Phong") << " phongExp=" << options.phongExponent
                       << " blinnExp=" << options.blinnExponent << "\n";
-            dumpDone = true;
-            if (!sequence->presentFrame()) {
-                continue;
-            }
-            break;
+            ++dumpsWritten;
         }
 
         if (!sequence->presentFrame()) {
             continue;
         }
+        runner.onFramePresented();
+    }
+
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.dump) {
+        verify.check("capture written", dumpsWritten > 0, "batches=" + std::to_string(dumpsWritten));
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << "\n";
     }
 }
 
 int main(int argc, char **argv)
 {
-    try {
-        test(argc, argv);
+    return examples::RunMain(argc, argv, "multi-lighting", [](examples::CommandLine &cli) {
+        Options options;
+        cli.onFlag("--blinn", [&]() { options.blinn = true; }, "使用 Blinn-Phong 高光");
+        cli.onOption("--phong-exp", [&](const std::string &value) {
+            options.phongExponent = std::max(1.0f, examples::ParseFloat("--phong-exp", value, -1.0e30f, 1.0e30f));
+        }, "Phong 指数（>0，默认 32）", "F");
+        cli.onOption("--blinn-exp", [&](const std::string &value) {
+            options.blinnExponent = std::max(1.0f, examples::ParseFloat("--blinn-exp", value, -1.0e30f, 1.0e30f));
+        }, "Blinn 指数（>0，默认 64）", "F");
+        examples::RunOptions run = cli.parse();
+        if (!run.widthSet) run.width = 800;
+        if (!run.heightSet) run.height = 600;
+        test(options, run);
         return 0;
-    } catch (const std::exception &e) {
-        std::cerr << e.what() << "\n";
-        return 1;
-    }
+    });
 }

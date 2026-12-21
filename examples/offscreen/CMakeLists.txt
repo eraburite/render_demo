@@ -5,3 +5,5 @@ vulkan_compile_shader(INFILE shader/quad.frag OUTFILE shader/quad_frag.hpp NAMES
 add_render_example(offscreen test3.cpp
     shader/phong_vert.hpp shader/phong_frag.hpp
     shader/quad_vert.hpp shader/quad_frag.hpp)
+add_render_test(offscreen LABELS "smoke;gpu")
+add_render_golden_test(offscreen FRAMES 3 ARGS --fixed-dt 0.016 --tolerance 2 LABELS "gpu")

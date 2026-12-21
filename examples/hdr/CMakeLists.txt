@@ -6,3 +6,4 @@ vulkan_compile_shader(INFILE shader/tonemap.frag OUTFILE shader/tonemap_frag.hpp
 add_render_example(hdr test27.cpp
     shader/scene_vert.hpp shader/scene_frag.hpp
     shader/screen_vert.hpp shader/tonemap_frag.hpp)
+add_render_test(hdr LABELS "smoke;gpu")

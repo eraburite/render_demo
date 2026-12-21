@@ -5,3 +5,5 @@ vulkan_compile_shader(INFILE shader/scene.tese OUTFILE shader/scene_tese.hpp NAM
 
 add_render_example(pipeline_statistics test39.cpp
     shader/scene_vert.hpp shader/scene_frag.hpp shader/scene_tesc.hpp shader/scene_tese.hpp)
+add_render_test(pipeline_statistics ARGS --no-ui LABELS "smoke;gpu")
+add_render_golden_test(pipeline_statistics FRAMES 3 ARGS --width 320 --height 240 --no-ui --fixed-dt 0.016 --tolerance 2 LABELS "gpu")

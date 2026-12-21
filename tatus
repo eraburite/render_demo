@@ -1,0 +1,1534 @@
+[33mcommit 8b78d2ffe2eec9ac4bf5b8d410350df81e9964be[m[33m ([m[1;36mHEAD[m[33m -> [m[1;32mmain[m[33m)[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Mon Dec 21 21:36:41 2026 +0800
+
+    fix(event): 恢复通用事件总线、查询就绪回退、compute屏障与细分stage辅助并同步更新DESIGN.md调试记录
+
+[33mcommit caeeef6338d7fe57c2b91953dfcc1c4c08152801[m[33m ([m[1;31morigin/main[m[33m, [m[1;31morigin/HEAD[m[33m)[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Sat Dec 12 21:12:23 2026 +0800
+
+    refactor(ssao): 完整迁移Vulkan-Samples Sponza场景与四段式SSAO并同步更新DESIGN.md调试记录
+    
+    - 用 Vulkan-Samples 版替换 LearnOpenGL 简化实现：RGBA32F 位置+深度 / RGBA8 法线 / RGBA8 反照率三 MRT，全分辨率 R8 SSAO（64 样本 UBO + 4×4 噪声 + 特化常量），4×4 box blur 与参考合成语义
+    - 新增 assets/models/sponza 原始资源（sponza.gltf/bin + 49 张 KTX，约 268 MB）与署名文件
+    - GltfModelLoader 支持外部 KTX：TINYGLTF_NO_EXTERNAL_IMAGE + decodeImage 分派，模型贴图去重为 sampler2DArray
+    - UIOverlay 复刻三个开关，补充 --no-ssao/--no-blur/--ssao-only/--no-ui/--frames/--dump 与六张 PPM 回读
+    - Debug 全量构建 0 error/0 warning；--dump-after 1..4 逐字节一致；全部路径 0 VUID/Validation Error
+    
+    Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+[33mcommit 8814915a94bec6b13927d6a78ca602fbdd298b4d[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Sat Dec 12 20:21:39 2026 +0800
+
+    docs(ssao): 记录Debug构建与Validation回归结果并同步更新DESIGN.md调试记录
+    
+    Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+[33mcommit ca0bc729887ede21146de66c0beb715afc431481[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Sat Dec 12 20:11:26 2026 +0800
+
+    refactor(raytracing): 补齐加速结构描述符能力并修复存储图格式、屏障与收尾并同步更新DESIGN.md调试记录
+    
+    Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+[33mcommit ec56406313711f9e176d75c00c97b7463f08f6ef[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Sat Dec 12 19:26:48 2026 +0800
+
+    refactor(terraintessellation): 完整迁移KTX地形/纹理数组/天空球与管线统计并同步更新DESIGN.md调试记录
+    
+    Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+[33mcommit 05a15aafb52d263a1bc546edad0e4847a751c614[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Sat Dec 12 17:44:32 2026 +0800
+
+    refactor(camera): 封装Camera状态并下沉输入解释到控制器并同步更新DESIGN.md调试记录
+    
+    Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+[33mcommit ffbe9159b9ea138f852e2d239e724b50b053378d[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Sat Dec 12 17:31:44 2026 +0800
+
+    refactor(ui): 将FontAtlas与FreeType链接迁入拓展层并同步更新DESIGN.md调试记录
+    
+    - FontAtlas.h/.cpp 从 examples/common 迁入 extensions/ui
+    - FreeType include/宏改挂 frameworkExtensions（PRIVATE），链接 PUBLIC
+    - example_common 转为 INTERFACE，仅转发 globalConfig + frameworkExtensions
+    - 缺失 FreeType 时跳过 text_rendering 与 breakout，避免运行期抛异常
+    
+    Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+[33mcommit d0cb3f43a123cd18adf4229517e7c7c88dfe9ed1[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Sat Dec 12 17:21:16 2026 +0800
+
+    refactor(breakout): 接入通用状态机并迁移菜单/活动/胜利状态并同步更新DESIGN.md调试记录
+    
+    - 新增 StateMachine<Context,Input> + IState，transition 幂等
+    - breakout 改为 MenuState/ActiveState/WinState 多态分发
+    - 保留 Game::state 渲染镜像，MenuState 复刻切换帧内的 active input+update
+    - self-test 增至 23 项，新增菜单/选关/胜利返回路径
+    
+    Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+[33mcommit d887edf691fefbe07fc8b493ab283d883963c441[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Sat Dec 12 17:17:57 2026 +0800
+
+    refactor(interaction): 接入语义ActionMap并支持相机改键并同步更新DESIGN.md调试记录
+    
+    - 新增 ActionMap，一个动作可绑定多个键并保持整体边沿语义
+    - InputSnapshot 增加指针版 anyPressed，供动态键集合使用
+    - FirstPersonCameraController 改为持有 ActionMap，Bindings 作为兼容入口
+    - 运行期可通过 actionMap() 改键
+    
+    Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+[33mcommit 7fd5434d03d859469e22367b1895fed75a9448ca[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Sat Dec 12 17:05:59 2026 +0800
+
+    refactor(interaction): 迁移GLFW窗口适配器并统一UI输入并同步更新DESIGN.md调试记录
+    
+    - GLFWwindow 移入 extensions/interaction/platform，三方窗口依赖收口到拓展层
+    - 新增 header-only UIInputAdapter，InputSnapshot 直接转换为 UIInputState
+    - pipeline_statistics 不再手工拼装鼠标/滚轮/deltaTime
+    - example_common 保留 FontAtlas 与 FreeType 策略不变
+    
+    Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+[33mcommit b6d2a5f614709e4875f201eab29e3babbef405f1[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Sat Dec 12 16:53:36 2026 +0800
+
+    refactor(interaction): 抽取相机控制器并解耦窗口输入驱动并同步更新DESIGN.md调试记录
+    
+    - Camera.h 迁入 extensions/interaction，48 个示例的 include 与字段访问不变
+    - 新增 ICameraController/FirstPersonCameraController，复刻 WASD/鼠标/滚轮/UI 模式行为
+    - GLFWwindow 只采集 RawInputState 并默认委托 InteractionSystem 更新相机
+    - GLFWwindow 允许空相机，breakout 改为传 nullptr
+    
+    Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+[33mcommit 5afdccc3b365770928945c971e1128221e661c43[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Sat Dec 12 16:45:10 2026 +0800
+
+    refactor(interaction): 新增输入快照并收敛按键边沿检测并同步更新DESIGN.md调试记录
+    
+    - 新增 InputSnapshot/RawInputState/InteractionSystem，GLFWwindow 每帧构建一次不可变快照
+    - 迁移 8 处重复 justPressed 与 DebugView/F1/stencil/subpasses/breakout 调用点
+    - 复合键使用 anyPressed 保持 EQUAL||KP_ADD 的整体边沿语义
+    - isKeyDown 保持直接查询，避免改变 47 个示例的读取时序
+    
+    Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+[33mcommit c3c7b25f102368266bf06da7e2a0cdab59a731e5[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Sat Dec 12 15:40:58 2026 +0800
+
+    refactor(deps): 三方依赖改为脚本下载编译并取消external入库
+    
+    - .gitignore 整体忽略 /external/，git rm --cached 取消 583 个库文件跟踪
+    - 新增 setup_external.ps1 一键入口与 setup_common.ps1，固定版本/SHA256 下载缓存
+    - GLFW 3.4.0、FreeType 2.10.2、assimp 5.4.3 由源码编译，产出 Debug/Release 库
+    - ImGui 1.65、tinygltf v2.4.2、tinyobjloader v1.0.6、stb_image v2.21 下载安装
+    - CMake 固定使用 external/ 脚本产物，移除 RENDER_DEMO_FREETYPE_DIR / RENDER_DEMO_ASSIMP_DIR 本机路径探测
+    - 修复 assimp POST_BUILD 变量作用域，按配置链接 FreeType/GLFW 消除 LNK4098
+    - 同步更新 DESIGN.md 第 1/15/23/26/28/32 节与附录 A
+    
+    Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+[33mcommit 96dd74b59f74635990d689589a6e85913c536819[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Sat Dec 12 11:08:04 2026 +0800
+
+    refactor(pipeline_statistics): 迁移参考模型网格场景并复刻ImGui统计面板，修复上传顺序导致的空输入缓冲并同步更新DESIGN.md调试记录
+    
+    Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+[33mcommit c4c57a42ba51aac38eab13386dacce5282f1cb41[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Sat Dec 12 10:24:43 2026 +0800
+
+    refactor(particle): 修复参数UBO上传晚于compute派发导致的跨队列竞态并同步更新DESIGN.md调试记录
+    
+    Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+[33mcommit b1479f12eb5dde42d8797e37e9e9bd714e7b3a51[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Sat Dec 12 00:40:18 2026 +0800
+
+    refactor(oit): 补全离屏附件跨帧与合成读取的subpass依赖并同步更新DESIGN.md调试记录
+    
+    Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+[33mcommit fecdfe0d9a41168e73838b5757bbe9e2f05db458[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Fri Dec 11 23:52:56 2026 +0800
+
+    refactor(common): 同步验证全部空输入管线示例并更新DESIGN.md回归记录
+    
+    Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+[33mcommit f139963b8689da9e12d5662ea76023a92958e1b1[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Fri Dec 11 23:41:42 2026 +0800
+
+    refactor(breakout): 修复空输入管线仍声明顶点binding并同步更新DESIGN.md调试记录
+    
+    Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+[33mcommit 18ecdc7acfb28af599bd617affab1818537954b8[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Fri Dec 11 23:34:01 2026 +0800
+
+    refactor(breakout): 修复采样器未销毁导致的 VUID 并同步更新DESIGN.md调试记录
+    
+    Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+[33mcommit 91e101d67479f566fe7b44339fdcd4d83db26ab2[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Fri Dec 11 23:05:16 2026 +0800
+
+    chore: 新增 .gitattributes，统一文本文件换行为 LF
+    
+    Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+[33mcommit e279dabb4c88398e2fa4d5076028367c26afe4a2[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Fri Dec 11 22:59:22 2026 +0800
+
+    docs: 新增 CLAUDE.md 与 .claudeignore 项目配置
+    
+    Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+[33mcommit b32929088f8bba687b8b2ef3c0b80236f788cae9[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Sat Nov 28 16:19:55 2026 +0800
+
+    docs: 插图改为预渲染 SVG，绕开 GitHub 的 mermaid 渲染失败
+    
+    现象
+    DESIGN 里 8 张 mermaid 图，在 GitHub 上 4 张 flowchart / classDiagram 位置显示
+    "Unable to render rich display" + 源码，4 张 sequenceDiagram 正常。
+    
+    诊断（先证伪再动手）
+    - GitHub 不自己画 mermaid：每个代码块交给 viewscreen.githubusercontent.com 的
+      跨域 iframe 渲染。flowchart / classDiagram 走 dagre，渲染前要用 getBBox() 量
+      文字宽度；iframe 未拿到正常尺寸时抛 "svg element not in render tree"，整张失败，
+      GitHub 只能回退成「错误 + 源码」。sequenceDiagram 不用这套测量，所以同文档
+      一半能看一半报错。
+    - 本地 mermaid 10.9.1 解析 8/8 通过；11.17.2 解析+渲染 8/8 通过。
+    - 反证：连 flowchart TD A-->B 这种最小样例在同一环境也失败；同浏览器打开
+      mermaid 官方仓库 README，10 张里 7 张同样失败。
+    结论：语法没问题，改语法不会有效。
+    
+    处置
+    - 8 张图预渲染成 SVG 提交到 assets/diagrams/，源码在 assets/diagrams/src/*.mmd；
+    - DESIGN 里 8 处 mermaid 块改为 [![alt](x.svg)](x.svg) + 图号题注（图 3-1 … 图 6-1）；
+      外层链接是必要的：分层架构 3010 px 宽，正文按容器缩放后字偏小，点开看原尺寸；
+    - 渲染配置 assets/diagrams/mermaid.config.json（htmlLabels 开，标签走 foreignObject，
+      mermaid 才能按真实字体宽度算框）；两处后处理：根节点后插白底矩形、把 foreignObject
+      里未闭合的 <br> 改成 <br/>（否则 SVG 不是合法 XML，浏览器整张拒渲染）；
+    - assets/diagrams/README.md 记录原因、目录、重生成命令与文件对照；
+    - DESIGN 同步：第 2 章目录树加 diagrams/，文档约定加「插图一律 SVG、不再写
+      mermaid 块」，30.2 的子目录计数说明，新增 31.6 记录完整诊断与处置。
+    
+    验证
+    - 8 个 SVG 全部通过 XML 解析（ElementTree），无 foreignObject 之外的非法结构；
+    - 以 <img src="data:image/svg+xml;base64,..."> 方式在 880 px 容器宽度下渲染，
+      四张抽查截图确认：节点文字在框内、边标签（创建 / build）正常、中文无缺字；
+    - DESIGN 结构：32 章 / 196 节（新增 31.6）、代码围栏 116 行（成对）、
+      mermaid 围栏 0 处、8 个图片路径全部存在。
+
+[33mcommit 105e1c4c280d553083c8d1c284587897a88c7568[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Sat Nov 28 15:09:57 2026 +0800
+
+    docs: 设计书按「六篇 + 附录」重新编排，章号整体重编
+    
+    背景：原文是 4710 行 / 32 章、无目录、按时间顺序堆叠。三个具体问题：
+    - 32 章标题是"资源根统一"，但 32.6-32.9 讲的是路径复查、补贴图、
+      raw2rgb 输出目录、资源清理——五个不同主题挤在一个标题下
+    - 第 5 章 116 行改动表是施工日志，夹在框架篇中间打断阅读
+    - 第 8 章 61 行限制表混了框架级限制、示例级取舍、"已删除 src/legacy"
+      这类历史记录，读者分不清哪些是真做不了
+    
+    新结构（32 章 + 附录 A，六篇）
+    - 框架本体 1-4：概览 / 目录 / 框图 / 核心设计
+    - 框架能力 5-8：配置 / 同步 / 错误 / 调试
+    - 示例迁移·基础与资源 9-16：示例总览 + 7 批迁移 + 多格式模型
+    - 示例迁移·进阶渲染 17-27：OIT 起到光追止
+    - 工程实践 28-31：构建 / 扩展指引 / 资源根 / 资源治理
+    - 状态与附录 32 + 附录 A：限制清单 + 改动全表
+    
+    结构调整
+    - 原 32 章拆为两章：32.1-32.5 → 第 30 章（资源根统一），
+      32.6-32.9 → 第 31 章（资源治理），后者节号重编为 31.1-31.5
+    - 原第 5 章下沉为「附录 A 重构改动点全表」，正文位置留一段指向说明
+    - 原第 8 章按「框架层 / 示例层 / 已完成与历史」拆成 32.1-32.3 三张表
+    - 新增：目录（32 章逐条摘要）、「怎么读这本书」（三类读者路径）、
+      「文档约定」（引用格式 / 资源口径 / 数字口径 / ✅ 语义）、六篇导语
+    
+    引用改写
+    - 336 处交叉引用按旧→新映射重写，覆盖 5 种写法：见 X.Y / 见 X /
+      第 X 章 / （X.Y）/ 裸节号+"的/中/里/表/节"。另处理了
+      第 A、B–C 章、第 A / B 章、见 A.B / C.D 链式三种变体
+    - 替换用占位符隔离，每处只映射一次——避免 fix_see → fix_paren
+      串联造成 29.1→16.1→12.1 这类二次映射
+    - 判断依据是"该节号是否真实存在"，因此（1.0）（68.06）（107.72）
+      这类数值、KTX 1.0、stb v2.21、LearnOpenGL 3.1.1/3.2.1 全部未被误伤
+    
+    刻意保留旧编号的两处
+    - 31.2 里"提交说明把那批修复称为第 14 章的命令行"一段：它记录的是
+      当年提交说明的原话，改成新号反而对不上，段后加了一句新旧对照
+    - 历史路径说明里的"第 5、14–29 章"改为"附录 A 与第 10–16 章"
+    
+    验证
+    - 章节守恒：32 章 + 1 附录；节 192 → 195（第 32 章新增 3 个分组节）
+    - 章号 1..32 连续、无重复节号；失效节号引用 0 处
+    - 逐章归一化 diff（把所有数字替换成 # 后比对）：仅 3 处预期差异
+      （32 拆两章的行数差、32.6.1→31.2、5→附录 A）
+    - 内容零丢失：去数字去空白后的字符多重集，删除项只有 2 个字符
+      （附录标题「汇总→全表」的"汇"、重写段"上一轮→那批"的"轮"）
+    - 表格 1557 → 1566 行（第 32 章拆 3 组 +4、新增"怎么读"表 +5），
+      代码围栏 134 不变
+    - 目录 32 条与正文章号逐条对应
+
+[33mcommit 2c91926d8e020deed4265224b0a3c138b4085387[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Sat Nov 28 14:58:51 2026 +0800
+
+    chore(cleanup): 清理死资源、Kompute 遗留与 1.3 GB 陈旧 Debug 产物
+    
+    做法：引用性审计，不靠"看目录"。对 63 个资源逐个查两件事——代码里有没有
+    字面量加载它、资源内部有没有被 .mtl / .dae / .gltf 引用。
+    
+    删除的死资源（2 个，96 KB）
+    - assets/models/torusknot.gltf（93 KB）：代码 0 引用；15.6 自己写明
+      texturecubemap 只用 sphere + teapot，torusknot 早已裁掉
+    - assets/models/deferred_floor.gltf（2.9 KB）：deferred 改用 armor 后无人引用
+    
+    删除的 Kompute 遗留（7 个，从未参与构建）
+    - cmake/set_package_info.cmake + cpack-configs/{archive,deb,nsis}.cmake：
+      主 CMakeLists 从未 include，GLOB 只有被 include 才生效
+    - cmake/{code_coverage,deprecation_warnings}.cmake + komputeConfig.cmake.in：
+      全仓 0 引用
+    - 保留 bin2h.cmake（被 bin_file_to_header 引用）与 vulkan_shader_compiler.cmake
+    
+    删除的磁盘产物（不入库）
+    - build_vs/examples/*/Debug 25 个目标 1.3 GB（11-26 产物，指向已删的 data/）
+    - dump/0000_model.ppm 2.7 MB、external/stb_image.h.bak 255 KB、空目录 dist/
+    
+    审计中的两个假阳性（写进 32.9 以免后人误删）
+    - vampire 的 4 张 png（10.8 MB）代码 0 命中，但 .dae 的 init_from 引用它们
+    - backpack 的三张图只由 .mtl 的 map_* 引用
+    
+    验证
+    - cmake -S . -B build_vs 重配置 0 error；--target simplest 构建通过
+    - 全仓 grep torusknot / deferred_floor / set_package_info 只剩 DESIGN 历史叙述
+    - 版本库 1221 -> 1212 文件、115.2 -> 115.1 MB；assets 65 -> 63；
+      build_vs 3.2 GB -> 1.9 GB；git status 干净
+    
+    刻意保留：入库的 169 个 shader/*.hpp（构建输入而非产物）、跨示例重复的
+    shader（自包含是设计）、breakout 与共享目录的 awesomeface 重复副本（44 KB）
+
+[33mcommit 7a646bba3951beada6bc6594009a730ec9cb4e43[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Sat Nov 28 14:50:32 2026 +0800
+
+    feat(raw2rgb): 输出默认改到系统临时目录，不再往 assets/ 里落运行产物
+    
+    问题
+    - 默认 --out 是 <PROJECT_ROOT_PATH>/assets/images，每跑一次就在唯一资源根里
+      落 input_raw12_* / output_unpack_raw16_* / output_rgb_* 三个文件
+    - 32.6 靠 .gitignore 把这三个名字藏起来，但"被忽略"不等于"不在工程目录里"；
+      资源根里混运行产物，分不清哪些是资源
+    - 连带副作用：7 章 --input assets/images/input_raw12_64x64.raw 这条示例
+      在干净 clone 下必然先失败一次
+    
+    改法（examples/raw2rgb/test6.cpp）
+    - 新增 defaultOutputDir()：temp_directory_path()/render_demo/raw2rgb；
+      取不到临时目录时退回 <cwd>/dump（dump/ 本就在 .gitignore 里）
+    - 启动打印 [raw2rgb] output dir: <绝对路径>，结束仍逐条打印写入路径
+    - --out 语义不变（相对路径按 cwd），留档用 --out dump/raw2rgb
+    - 顺带删掉因此不再需要的 #include "root_directory.h"
+    
+    连带清理
+    - .gitignore 删掉三条 /assets/images/... 规则，留一行说明为什么不再需要
+    - 删除仓库里的 assets/images/（只含上述三类产物；该目录从未入库）
+    - 第 2 章目录树去掉 images/，32.2 与 32.5 的"7 个子目录"改为 6
+    - 6.7 输出说明、7 章示例、32.6 的止血段与 32.6.1 的例外、30.5 提交卫生行
+      同步改写；新增 32.8 记录动机、改法、验证
+    
+    验证（Release，单目标重建）
+    - 默认运行 rc=0，产物全在 <temp>/render_demo/raw2rgb，工程目录零新增
+    - 三个文件与旧 assets/images 里的同名文件 MD5 逐个相同
+      （5eebd737 / a8a2b128 / b41f9314）——只换位置，字节未变
+    - 自校验未退化：unpack 0/2048 words differ，demosaic max gpu-cpu = 5.960e-08
+    - --out dump/raw2rgb 覆盖有效；--input 回灌 128x96 得 0/6144 words differ
+    - 从 /tmp 运行同样落在临时目录，证实与 cwd 无关
+
+[33mcommit 7deb17b64cdae6cff4797b1042398cb7c1403d62[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Sat Nov 28 14:40:39 2026 +0800
+
+    docs(14.6): 验证口径改为 Release，Debug 批不再作为复现依据
+    
+    14.6 的「配置 / 产物」两行仍写着 build_vs --config Debug 与
+    build_vs/examples/<name>/Debug/<name>.exe，而这批 Debug 产物是 11-26 的，
+    早于 assets/ 合并，二进制里仍是 data/models 字符串——读者照抄会去找已不存在
+    的 data/。
+    
+    改法（不改历史事实，只改可复现口径）
+    - 配置：cmake --build build_vs --config Release
+    - 产物：build_vs/examples/<name>/Release/<name>.exe × 13
+    - 注里保留事实：迁移当时跑的是 Debug；Debug 那 25 个是过期产物，不再作为依据
+    - 32.6 末段补一句结论：Debug 侧按"视为废弃"处理，不重建
+    
+    核对
+    - 13 个 Release 产物逐一 stat，时间均为 11-28 14:0x（迁移后构建）
+    - 二进制度量：gltfloading Debug 内含 data/models 1 处，
+      Release 内含 assets/models 1 处 —— 与文档新口径一致
+
+[33mcommit a1b6a4e7191c4504337784919b7742df41f5f45f[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Sat Nov 28 14:38:15 2026 +0800
+
+    docs: 命令级复核第三轮——修掉 4 处失效命令，纠正 13 处的章节归属
+    
+    背景：上一轮（e4ff991）的提交说明把那批路径修复写成"第 14 章的命令行"，
+    但 13 处里 14 章只占 2 处，其余在 7 章命令块（9 处）、15.2 与 19 章。
+    这轮不再只审路径字符串，而是把 DESIGN 里全部 135 条
+    `./build/examples/<name>/<name> ...` 命令抽出来逐条核对：exe 名与目录名、
+    每个 --flag 在实际解析它的代码里是否有匹配、参数里的 assets/ 路径是否 stat 得到。
+    
+    修掉 4 处
+    - 7 章：`multithreading --threads N` —— 该示例 test() 就是 (void)argc/(void)argv，
+      线程数固定取 hardware_concurrency() 钳 2..8，凭空多的开关会被静默忽略
+    - 14.5 差异表：同样的 --threads，改列真实存在的 --model / --wireframe / --toggle-node
+    - 29 章：`--format x --model my.x` 的占位符没换，my.x 不存在；
+      改为入库的 assets/models/formats/sample.x，实测 vertices=8 indices=36 triangles=12、rc=0
+    - 14.3："`data/models/` 只放…" 属"资源在哪"类注释，改 assets/models/
+    
+    复核结论
+    - exe 名 ↔ 目录名 0 不符（48 个示例目录，文档引用到的 41 个全部对得上）
+    - 源码里不存在的 flag 仅 --threads 一类；--view/--capture 由
+      extensions/debug/ImageDump.cpp 解析，不算缺
+    - assets/ 路径不存在 0 处
+    - cmake/git/grep 自身的开关（--build/--config/--follow 等）人工确认无误
+    
+    顺带
+    - 14.6 加一条注：该表是迁移当时记录，Debug/*.exe 是 11-26 的陈旧产物、
+      内部仍是 data/ 字符串，复现请以 Release 全量重建为准（32.6 末段）
+    - 新增 32.6.1 记录本轮方法与结论，并写明"第 14 章那 13 处"是提交说明的笔误
+
+[33mcommit e4ff991c393b6cae1c316cc2814e089fc078c3e4[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Sat Nov 28 14:31:40 2026 +0800
+
+    feat(assets): 补齐 backpack 的 normal / specular 贴图，修正文档中 13 处失效命令路径
+    
+    背景：32.6 全仓扫描留下的 2 条断链——backpack.mtl 引用 map_Bump normal.png 与
+    map_Ks specular.jpg，这两个文件自 e10a05e 迁移起就没入库。同一份上游资源的
+    成员缺失，修法是补文件而不是改引用。
+    
+    来源与一致性
+    - 从 D:/LearnOpenGL/resources/objects/backpack/ 取，与仓库已有三份文件做 MD5
+      比对全部一致（mtl 9b0ec611 / obj eb074e4e / diffuse 140d002e），证明是同一
+      上游副本，贴图与材质槽位天然匹配
+    - normal.png 4096x4096 8-bit RGB，15.2 MB，MD5 3c42db79
+    - specular.jpg 4096x4096，5.4 MB，MD5 ca92f1bf
+    - roughness.jpg / ao.jpg 未复制：backpack.mtl 只声明 map_Kd / map_Bump / map_Ks
+      三个槽位，那两张是 PBR 工作流残留，搬进来只是无人读取的死重量
+    - 目录 13 MB -> 33 MB；assets 总计 86 MB -> 106 MB
+    
+    完整性校验（不只是"文件存在"）
+    - PNG 逐 chunk 校验 CRC32：1858 个 chunk 全通过，末 chunk 为 IEND 且偏移正好
+      等于文件长度，排除截断
+    - JPEG 校验 SOI=ffd8 / EOI=ffd9，排除半包
+    - 全仓 .mtl 贴图引用 4 条，断链 0
+    
+    效果验证（model_loading 的 image(s) 计数，A/B 用 /tmp 缺图副本，不动仓库文件）
+    - obj（tinyobj 默认）：1 image -> 2 image（diffuse + specular）
+    - assimp（--loader assimp）：1 image -> 3 image（三张全拿到）
+    
+    顺带查清的加载器差异
+    - 补图后 tiny_obj 只到 2 image，少的正是 normal.png：external/tiny_obj_loader.h
+      只匹配小写 map_bump / bump，而 backpack.mtl 写的是 map_Bump（大写 B），于是
+      bump_texname 为空，ObjModelLoader 的 normal_texname.empty() ? bump_texname
+      也拿不到。assimp 的 MTL 解析大小写不敏感，所以 3 张齐全
+    - 刻意不修：改 mtl 大小写会让 MD5 偏离上游（失去原样入库的可核对性），改
+      vendored 头则引入本地补丁；且 19.6 已写明示例只用 texture(diffuseMap, uv)
+    
+    "不改画面"是实测的
+    - 缺图副本（1 image）与仓库原路径（2 image）各跑一次 --dump，0000_model.ppm
+      的 MD5 同为 96832267b39de748df4a6dd0cbf70fb6，coverage=0.119404
+      uniqueColors=996 也逐位相同，并与 19.5 的历史基线一致
+    
+    文档
+    - 新增 32.7（来源、体积表、完整性校验、A/B 表、map_Bump 大小写差异、画面不变）
+    - 第 2 章目录树 backpack 清单补上两张图；19.6 资源行改为新事实
+    - 32.6 那条"未修项"改为已修并指向 32.7
+    - 顺带修掉 13 处失效的可复制内容：第 14 章的命令行（--model / --probe /
+      tools/gltf2obj.py）、代码片段（PROJECT_ROOT_PATH "/data/..."）、参数默认值
+      说明、以及"KTX 资源在 data/textures/"这类位置注释——它们指向已删除的
+      data/，复制必失败。32.5 的说明同步澄清：历史叙述保留原文，可执行内容已改
+
+[33mcommit 51105093542b98ae3bd566ae608ea90eedbc56cc[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Sat Nov 28 14:10:47 2026 +0800
+
+    chore(assets): 全仓路径复查——raw2rgb 输出取消跟踪，补齐生成头一致性验证
+    
+    背景：data/ 并入 assets/ 后的第二轮静态扫描（不依赖运行），四个维度逐条比对。
+    
+    修掉的一处（文档与事实矛盾）
+    - 30.5 表格写 output_rgb_64x64.ppm / output_unpack_raw16_64x64.raw“已 git
+      restore，不入库”，但 git ls-files 显示两者自 8b505e5 起一直在版本库里：
+      git restore 对已跟踪文件只恢复内容、不取消跟踪，所以每跑一次 raw2rgb 都
+      产生 diff，连续两轮提交都要手工 restore
+    - 处理：git rm --cached 两个文件 + .gitignore 补 output_unpack_raw16_*.raw
+      与 output_rgb_*.ppm；安全性来自 test6.cpp:435 的 create_directories()，
+      目录由示例自建；产物是确定性派生物（固定尺寸+固定合成图案+固定去马赛克），
+      无基线价值
+    - 连带：DESIGN 14 章那条 --input assets/images/input_raw12_64x64.raw 在干净
+      clone 首次会找不到文件，已在原行注明“由上一次合成模式写出”
+    
+    扫描结论（写入 DESIGN 32.6）
+    - 旧根残留：data/{models,textures,fonts,levels,heightmaps} 全文 0 处；仅
+      parallax.*.frag/vert 注释保留 data/shaders/glsl/...（参考仓库路径）
+    - 字面量可达性：43 条 assets/... 中 42 条存在，唯一缺失 does-not-exist.lvl
+      是 breakout --self-test 的负向用例
+    - 资源内部引用：glTF buffers/images uri 与 .mtl map_* 共 4 条，2 条断链
+      （backpack.mtl 的 normal.png / specular.jpg）——e10a05e 起就未入库，
+      model_loading 只取 map_Kd，非本轮迁移造成
+    - 构建链可达性：169 条 vulkan_compile_shader(INFILE) 输入全部存在，OUTFILE
+      父目录全部存在；48 个示例目录与 examples/CMakeLists.txt 一一对应
+    
+    生成头一致性（新增验证手段）
+    - 删掉 169 个入库的 examples/*/shader/*.hpp 后全量重建，重新生成的头与入库
+      版本 git diff 为空：生成物与 shader 源码完全同步，干净 clone 不会编译出
+      旧画面
+    - 全量构建 0 error，48 exe
+    
+    未修项（性质不同，已记入 32.6）
+    - .clangd 的 5 条 -I 与 workspace 的 clangd.path 是本机绝对路径：仓库未导出
+      compile_commands.json，这 5 条是 clangd 唯一头文件来源，删掉索引就废；
+      正确解是导出编译数据库后收缩为 CompilationDatabase: build_vs，属独立改造
+    - cmake/cpack-configs/nsis.cmake 的 docs/images/kompute.ico 不存在，且主
+      CMakeLists 从未 include set_package_info.cmake —— 死文件，不影响构建
+    - build_vs/examples/*/Debug/*.exe（2026-11-26）内部仍是 data/ 旧串，Release
+      侧已全量重建确认干净；构建目录不是真理源
+    
+    构建器备注：连续两次构建时 raytracing_callable 的 CL.read.1.tlog 会因 MSBuild
+    节点复用持有句柄而报 MSB6003，加 -- -nodeReuse:false（或清该 target 的 *.tlog）
+    即恢复 0 error
+
+[33mcommit 1f448495a05bbc3d5f16cdfcb3f1ab8b9f1dbdcf[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Sat Nov 28 13:52:19 2026 +0800
+
+    refactor(assets): 资源根统一——data/ 并入 assets/，修正 18 个示例与工具脚本的路径
+    
+    动机：仓库并存两个资源根。assets/ 是最早三个示例（simplest / texture /
+    raw2rgb + LTC 表）的资源根，data/ 是第 14 章起照参考仓库（Vulkan-Samples）
+    目录名新建的；结果同类资源两处分散（assets/textures 3 张 PNG + data/textures
+    6 个 KTX + breakout 12 张），assets/models 还是空目录，新示例要先想"放哪"。
+    
+    迁移：58 个文件全部 git mv（git status 显示为 R，--follow 可追溯）
+      data/models      -> assets/models      (31)
+      data/textures    -> assets/textures    (18，与原有 3 张 PNG 并存，无重名)
+      data/fonts       -> assets/fonts       (3)
+      data/levels      -> assets/levels      (4)
+      data/heightmaps  -> assets/heightmaps  (2)
+    
+    代码：45 处路径字面量，18 个示例 + 2 处拓展层注释 + 1 个工具脚本
+    - PROJECT_ROOT_PATH "/data/..." -> "/assets/..."（15 个示例）
+    - breakout 的 assetPath("data/...") 17 处（关卡 / 精灵 / 字体 / 粒子贴图）
+    - heightmap_terrain 高度图、text_rendering 字体（裸相对路径 + PROJECT_ROOT 回退）
+    - tools/gen_model_formats.py 的 OUT 用 Path 分段拼接，整串替换命不中，手工改
+    - 刻意不动：shader 注释里的 data/shaders/glsl/...（那是参考仓库的路径）
+    
+    文档：DESIGN 第 2 章目录树合并为单一 assets/ 根；新增第 32 章（32.1 两个根的
+    由来、32.2 映射表、32.3 三种解析口径、32.4 验证、32.5 约定 + 历史路径说明）
+    
+    验证：全量 Release 0 error；10 个有 --dump 的资源示例 rc=0 并产出 PPM；8 个无
+    --dump 的 5s 冒烟日志确认实读 assets/ 路径且无异常；model_loading 49060 顶点 /
+    67907 三角形、texture 512x512/10 mips/1398100 B 与历史基线逐位一致；model_formats
+    --self-test 65/65、--verify VBO/IBO 与 CPU 一致、probe pmx=100；breakout --verify
+    99 实例一致；text_rendering --verify 1632 B 版式一致
+
+[33mcommit 0c4359153ca037a3d0b425202e775fc196ccbef7[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Sat Nov 28 13:36:22 2026 +0800
+
+    feat(raytracing): 迁移 Vulkan-Samples raytracing 为框架能力（新增 extensions/raytracing 与 7 个示例）
+    
+    设备协商（src/ 仅 4 处）
+    - DeviceRequirement 新增 rayTracingPipeline / rayQuery 两个独立开关，默认 false，
+      41 个既有示例拿到的设备与迁移前一致
+    - RenderManager::rayTracingExtensionChain() 按开关拼 KHR 扩展链并 appendUnique
+    - createDevice() 改为合并调用方 req.extensions（原为常量覆盖，示例扩展被静默丢弃）
+    - checkDeviceSuitable() 反向查 VkPhysicalDeviceFeatures2 链并与进候选判定
+    - LoopSequence::recordRaw()：光追没有 render pass，提供直接录命令的出口，
+      并把 image-available 等待阶段放宽到 eAllCommands
+    
+    拓展层（extensions/raytracing/，8 文件 1257 行）
+    - RayTracingCommon：Capabilities 查询 / Dispatch 动态 PFN / RunOnce /
+      StorageImage / DeviceAddressBuffer / RecordCopyToSwapchain / StorageByte
+    - RayTracingAccelerationStructure：BLAS/TLAS + scratch 一次性构建
+    - ShaderBindingTable：纯 CPU 布局算术（stride = align(handle + recordData)，
+      整表按 baseAlignment 收尾），可在无光追硬件的机器上 --self-test
+    - RayTracingPipeline：shader group / recordData / vkCmdTraceRaysKHR
+    
+    构建
+    - vulkan_shader_compiler.cmake 增 TARGET_ENV；RT 阶段自动 vulkan1.2（SPIR-V 1.4）
+    
+    示例（41 → 48）
+    - raytracing_basic / shadows / callable / sbtdata / reflections / ray_query /
+      compute_raytracing（最后为零光追扩展的 SDF 步进降级样板），共 20 个 RT 阶段
+      shader + 2 个 ray query/raymarch compute shader
+    
+    收尾缺陷修复
+    - 示例在销毁光追管线/SBT 前显式 waitIdle（sbtdata / ray_query / compute_raytracing）
+    - ~LoopSequence() 改用 C 入口 vkDeviceWaitIdle，失败只打 [teardown] 不抛：
+      原 hpp waitIdle() 抛出的 vk::SystemError 逃出析构会变成 std::terminate，
+      表现为 0xC0000409 静默崩溃
+    
+    验证：全量 Release 0 error（48 exe + 3 库）；7 示例 --verify/--self-test 全过，
+    PPM MD5 两次运行一致；48/48 启动冒烟无 VUID / Validation Error；DESIGN 新增第 31 章
+
+[33mcommit 5d99773df39a711163a0bcb389543ea38b47d28a[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Sat Nov 28 00:39:42 2026 +0800
+
+    抽离模型/纹理/dump 为 extensions 框架拓展层，全量入库 external 三方依赖（DESIGN 30）
+
+[33mcommit 475fdabf63965ecb32b129d4565a0817a3f196b4[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Sat Nov 28 00:01:56 2026 +0800
+
+    迁移 Saba Model/ 四种模型格式并重构模型加载框架（test41）
+    
+    参考 D:/saba/src/Saba/Model，重构 examples/common 的加载框架并新增
+    PMX / PMD / DirectX X 文本 / VMD 四种格式，示例数 40 -> 41。
+    
+    框架重构（三个设计模式，14 个既有 loadModel 调用点零改动）：
+    - 插件式工厂：ModelLoaderDescriptor + ModelLoaderRegistrar(RAII 自注册)
+      + BuiltinModelLoaders.cpp 工厂表；ModelLoader.cpp 不再 include 任何具体
+      loader，新增格式只改一行表。内置格式用表驱动作链接锚点，避免 MSVC
+      静态库把未被引用 TU 里的纯静态 registrar 丢弃
+    - 责任链内容嗅探：IModelLoader::probe(header) 让 magic 优先于扩展名，
+      错扩展名/无扩展名也能分派；resolve() 输出完整投票轨迹
+    - 后处理流水线：8 个硬编码 if -> 10 个可查询可插拔 PostProcessStep，
+      末尾接 IModelLoader::postProcess() 模板方法钩子（Phong->PBR）
+    - 所有新增虚函数带默认实现；assimp 的 runtimeDiagnostic 改为虚 diagnostic()
+    
+    共享基础设施：
+    - ModelBuilder（Builder）：自包含 primitive 索引窗口 + skin 并行数组校验
+    - ModelBinaryReader：小端边界检查、PMX 变长索引、UTF-16LE / Shift-JIS
+    - ModelFormatsCommon：Phong 材质语义、side-car 贴图、动画名字绑定
+    - ModelAsset 增加向后兼容的 Material::shininess / AnimationChannel::nodeName
+    
+    新格式：
+    - PmxModelLoader：PMX 2.0/2.1，BDEF1/2/4/SDEF/QDEF -> skins/boneWeights
+    - PmdModelLoader：定长 SJIS 字段 + 双骨骼权重
+    - XFileModelLoader：文本 .x 的 Frame 层级 / Mesh / MaterialList -> nodes
+    - VmdAnimationLoader：动画专用格式 -> AnimationClip（按骨骼名，可绑定）
+    
+    资源与验证：
+    - tools/gen_model_formats.py 生成四个无版权、可复现、精确可对的合成模型
+      入库 data/models/formats/；真实 PMX 只做本地冒烟（不入库）
+    - test41 model_formats：--list/--probe/--self-test/--verify/--stats/--dump
+    - 验证：--self-test 65/65；三格式 VBO/IBO 逐字节回读一致；两次 dump MD5
+      相同；真实 PMX 19123 顶点/25675 三角形/26 材质/284 骨骼渲染 0 VUID；
+      全量 41 个目标 0 error；41 个示例回归 0 VUID
+    - DESIGN.md 新增第 29 章（29.1-29.7），概览/目录树/§5/§7/§8 同步
+
+[33mcommit ddfa1b09043aa58f6615c85b4bb0cfc079f50982[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Fri Nov 27 23:01:23 2026 +0800
+
+    盘点 Vulkan-Samples 82 个示例并补齐查询池与多 vertex binding（test38-40）
+    
+    - 逐个检查 D:/Vulkan-samples/base 与 examples：DESIGN.md 新增 28.1 覆盖度表
+      （直接迁移 16 / 间接覆盖 28 / 本轮新增 3 / 未迁移 35 = 82），并给出 base
+      25 个文件与框架能力的逐项对照
+    - 框架能力一：通用 QueryPool（occlusion / pipeline-statistics，非阻塞
+      WITH_AVAILABILITY 与阻塞 WAIT 回读）+ CmdOpQuery 三阶段 op +
+      DeviceRequirement::pipelineStatisticsQuery（选设备校验 + 建设备启用）
+    - 框架能力二：多 vertex binding（eInstanceVertex 绑定 1、eInstance 输入率），
+      VertexInputAtlas 逐实例属性与容量/绘制数分离，CreatePipeline 自动多建缓冲；
+      全部默认关闭，旧示例零改动
+    - 框架能力三：输入资源回读（OnceSequence::ReadBack 支持 ResourceTypes），
+      逐实例 VBO 可与 CPU 数组逐字节对拍
+    - 新示例：test38 occlusion_query / test39 pipeline_statistics / test40 instancing
+    - 示例数 37 -> 40；DESIGN.md 新增第 28 章，15.7 历史 TODO 状态同步
+    - 验证：全量 40 个示例 0 error；三个 --verify 全通过；确定性 dump MD5 一致；
+      40 个示例全量回归 0 VUID
+
+[33mcommit 86438ca0ed6ddba956b6ef0dba13eb0d6aeeed3d[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Fri Nov 27 22:00:08 2026 +0800
+
+    迁移 Breakout 2D 游戏示例（离屏 MSAA + 实例化精灵 + 后处理）
+    
+    - 新增 examples/breakout/test37.cpp 与 8 个 shader（sprite/particle/post/text2d），
+      游戏状态机（关卡/碰撞/道具/粒子/球）整段移植，不含任何 Vulkan 类型
+    - 示例侧 SceneAttachmentDetail：非交换链颜色目标 4x MSAA + subpass resolve；
+      resolve 附件必须单独给一份 OffscreenTargetSpec（默认 extraUsage=eSampled），
+      否则能 dump 但被后处理采样是全黑
+    - 正交投影用 ortho(0,w,0,h) 对齐参考 GL 的 ortho(0,w,h,0)（Vulkan NDC +y 向下），
+      精灵/文字 UV 不翻；采样器 wrap 对齐参考 GL_REPEAT（eRepeat）
+    - 资源入库：data/levels/ 四张关卡、data/textures/breakout/ 12 张贴图
+    - 开关：--demo/--dump/--verify/--self-test/--stats/--effect/--msaa/--no-blend/
+      --frames/--level/--seed；固定 std::mt19937 种子保证 dump 可复现
+    - DESIGN.md 新增第 27 章，示例数 36 -> 37
+    - 验证：全量构建 37 个 0 error；--self-test 20/20；--verify 实例缓冲逐字节相同；
+      两次同种子 dump MD5 一致；37 个示例回归 0 VUID
+
+[33mcommit 09dae11ef132fe4bd08e855ca6c84e4541566dfe[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Fri Nov 27 21:09:51 2026 +0800
+
+    迁移文字渲染示例并接入 FreeType 字形图集
+    
+    框架：
+    - 新增 examples/common/FontAtlas：FreeType 逐字光栅化到单张 R8 图集，
+      shelf 装箱、1px 间隔、逐行按 bitmap.pitch 拷贝（pitch 是 4 字节对齐的
+      行字节数，按 width 直接读会斜切），空格只贡献 advance
+    - ImageReadback/ImageDump 支持 R8Unorm（texelSize / layoutOf / 单通道
+      readTexel 复制成灰度），新增 DumpEncoding::eCoverage
+    - 顶层 CMake 增加 RENDER_DEMO_FREETYPE_DIR（默认探测 D:/LearnOpenGL），
+      FreeType 头文件 vendor 到 external/freetype，缺库时只跳过该示例
+    
+    示例 test36：
+    - 参考里 95 张 GL 纹理 + 每字一次 draw 无法照搬（描述符集建管线时一次
+      写完），改为一张图集 + 实例 SSBO：gl_VertexIndex 展开 6 个顶点，
+      gl_InstanceIndex 索引 48 字节记录，整段文本一次 draw
+    - 布局复刻参考的 RenderText()（bearing/size/advance 全按像素），
+      --text/--size/--scale/--x/--y/--color/--no-copyright/--no-blend/
+      --atlas-width/--stats/--verify/--dump/--dump-after
+    
+    踩坑记录：
+    - 正交投影只取反 m11 会把常数项留在 -1，y_ndc = -2y/h - 1 把整幅画面
+      推出裁剪空间（无 validation 报错、实例缓冲回读完全正确）；改为
+      glm::ortho(0, w, h, 0) 交换 bottom/top
+    - ImageDump 把 alpha<0.5 写黑（G-Buffer 覆盖率约定），关混合时字形框内
+      的透明部分因此在 PPM 里是黑的，屏幕上不是
+    
+    验证：36 示例全量构建 0 error；全示例回归 0 VUID；实例缓冲回读 1632 B
+    与 CPU 布局逐字节相同；帧 dump 的 ink box 与布局预测逐边 0 px 偏差
+    （48/24/96 px 三种字号）；两次 dump SHA-256 相同。DESIGN.md 新增第 26 章。
+
+[33mcommit e5d4316dbbb94e2dbf62c52c806ce7e9663825bf[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Fri Nov 27 09:07:28 2026 +0800
+
+    迁移 guest2022 三个示例并补齐存储图像能力
+    
+    框架：
+    - TextureImageSpec 新增 storageImage：加 eStorage 用法、最终布局 eGeneral、
+      描述符按 eStorageImage 写且不带采样器（image2D 只能这样绑）
+    - 补 bytesPerTexel() 缺失的全浮点格式（RGBA32F 只分到 1/4 staging，
+      copyBufferToImage 越界读导致进程静默退出）
+    - transitionImageLayout 补 TransferDst->General 与 ShaderReadOnly->General
+    
+    示例：
+    - test33 compute_shader：compute 写 rgba32f 存储图像 + 全屏采样，
+      宽度由 gl_NumWorkGroups*gl_WorkGroupSize 推出，参数走 UBO 并在
+      dispatch 前单独上传；6 个探针 texel 的 CPU 参考 max|gpu-cpu|=5.96e-08
+    - test34 physically_based_bloom：13-tap 降采样 + Karis 平均 + 3x3 tent
+      升采样 mip 链，与 2017 版 10-pass 高斯并列；每级 mip 用示例侧的
+      SizedOffscreenAttachmentDetail 显式给尺寸；--strength 0 与关 bloom
+      逐字节相同
+    - test35 area_lights：LTC 面光源，64x64 RGBA32F 查找表入库
+      (assets/ltc)，最多 32 盏灯的 std430 SSBO，固定种子 20221127 保证
+      dump 可复现
+    
+    验证：35 个示例全量构建 0 error；全示例回归 0 VUID；三个新示例两次
+    dump 逐字节相同。DESIGN.md 新增第 25 章并同步目录树/命令/限制表。
+
+[33mcommit d91538eb122fcf4246862304407c189f0ba9c2f0[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Fri Nov 27 07:57:40 2026 +0800
+
+    修正 SSAO 开关差值并补充点阴影/SSAO 遮挡对照
+    
+    复核发现 DESIGN.md 里记的 SSAO 开/关 14.689/255 有误：按当前二进制
+    重测为 0.122/255（逐像素最大差 16，0.26% 通道 ≥8），与 AO 均值 0.9972
+    在量级上自洽。原数值来自一次混入了旧抓帧的对比。
+    
+    - 24.6 表：改正 SSAO 行，新增「两种遮挡的均值对照」行
+    - 24.13：SSAO 强度改为 0.9972/中位 1.0/最暗 0.502、4.52% 像素 <0.99，
+      并记录 radius 0.5/1.0/2.0 对应平均遮挡 0.28%/0.75%/2.08%（近似线性）
+    - 新增 24.14：统一按几何像素可见度口径对照点阴影硬/软与 SSAO，
+      说明软阴影平均遮挡反比硬阴影高 39%（圆盘 PCF 外扩 penumbra）
+
+[33mcommit 0d0cf22afeb79f302c3b822004c3ed95599945fe[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Fri Nov 27 07:08:52 2026 +0800
+
+    迁移点光源阴影与 SSAO，并修复帧槽位共享标志
+    
+    新增两个示例，补上 5.advanced_lighting 最后两个缺口：
+    - point_shadow (test31)：3.2.1/3.2.2，6 层 2D 深度数组 + gl_Layer 一次写全，
+      手算方向到面号/面内 UV 以 sampler2DArray 代替 cubemap；深度存径向距离，
+      软阴影 20 抽头圆盘 PCF，bias 改在世界距离上比较
+    - ssao (test32)：9.ssao 四段式 G-Buffer -> 64 样本 kernel -> box blur -> 合成，
+      AO 只调制环境项，固定随机种子保证 dump 可复现
+    
+    同时修复一个只在奇数帧出现的空白画面问题：静态但非共享的描述符集合
+    （实例矩阵/调色板 SSBO）只上传了 frame 0，其余槽位是零填充缓冲，导致
+    模型矩阵为零、GPU 什么都没画且无 validation 报错。bloom/hdr/gamma 的
+    实例 SSBO 同为此写法，一并改为 eStatic+shared，并在 makeSet 上写明约定。
+    
+    DESIGN.md 更新到 32 个示例，新增 24.10/24.11/24.12 与对应验证数据。
+
+[33mcommit 1086cbf0b1f409f46728c288e06ded93bc425086[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Fri Nov 27 01:04:22 2026 +0800
+
+    补齐 Blinn 开关与单张 2D 阴影图迁移
+
+[33mcommit 3e51b36e8cabc65120c5e40f99446e6fbaf71b17[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Fri Nov 27 00:43:07 2026 +0800
+
+    迁移 5.advanced_lighting：HDR、Bloom 与 Gamma 校正
+
+[33mcommit b215efd34c9cfa22cfdd97785ae31a5ffda304d9[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Fri Nov 27 00:21:50 2026 +0800
+
+    迁移 guest/2021 2.csm：级联阴影与分层深度附件
+
+[33mcommit 7f4383152813c1f50678aa6d5a4252badcec4e2a[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Thu Nov 26 23:33:24 2026 +0800
+
+    迁移 guest/2021 3.tessellation：高度图地形的两条位移路
+    
+    参考实现是两个独立程序（terrain_cpu_src / terrain_gpu_dist），它们差的
+    不止"谁来位移"：网格密度、索引结构、是否自适应细分全都不同。合并成
+    examples/heightmap_terrain 的 --mode cpu|gpu，两路各自保真。
+    
+    - --mode cpu：主机逐 texel 建格点（--step 控制抽稀），triangle strip
+      逐行绘制，无细分阶段。step=2 时 115 万顶点 / 2.3M 三角形；step=1 时
+      460 万顶点 / 9.2M 三角形。
+    - --mode gpu：32x32 平四边面片（4096 个控制点，224 KB），TCS 按边到相机
+      的距离定级别（4..64），TES 采样高度图位移并重建法线。
+    - 两路输出完全相同的三个 varying、跑同一个 fragment shader，所以 dump
+      差异只可能来自几何：实测 gpu vs cpu(step1) 平均差 1.54/255，
+      gpu vs cpu(step2) 1.99/255，20~25% 的 texel 逐位相同。
+    
+    修掉参考实现两处：
+    - 高度归一化不一致（CPU 除 32 / GPU 除 64），CPU 路灰度峰值到 2.0 被截白。
+      两路统一 span=64 shift=16，--grayscale 严格落在 [0,1]。
+    - 面片角点非周长顺序，与四边形细分器的 (u,v) 约定冲突，结果是一个镜像
+      面片（高度图 UV 也被同样镜像，所以看起来"能用"）。改按周长发点。
+    
+    主机侧 sample() 复刻 CLAMP_TO_EDGE + linear + LOD0：-0.5 偏移、单级 mip、
+    UNORM 格式（sRGB 会给高度解一次 gamma）三处都必须一致，否则两路永远对不上。
+    
+    顺带修 examples/terraintessellation 的旧缺陷：帧循环从未录制
+    CmdSyncDevice，per-frame UBO 的 staging->device 拷贝只在一次性上传时
+    发生过，相机一动 viewProj 就永远停在首帧。
+    
+    4.dsa 不迁移，理由记在 DESIGN.md 22.7：DSA 解决的是 GL 的状态机绑定，
+    而 Vulkan 没有隐式绑定状态，这个前提不存在。
+    
+    DESIGN.md 第 22 章同时补记 1.scene（场景图 + 视锥剔除，commit 01370cc）
+    的设计与验证数据。
+
+[33mcommit 01370ccd09418bfd0be9e1e2488b242ddee43a17[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Thu Nov 26 23:13:34 2026 +0800
+
+    迁移 guest/2021 1.scene：场景图与视锥剔除
+    
+    - 引擎：draw 的实例数变成运行期状态。IVertexInputStateGroup 新增
+      setDrawInstanceCount()，sharedClone() 改为返回非 const 指针（管线持有克隆并
+      改它）；GraphicsPipeline 新增 setInstanceCount()/instanceCount()。剔除的产物
+      本就是"这一帧画几个实例"，之前 CreatePipeline 克隆顶点输入后再也改不动。
+      drawInstanceCount() 不再把 0 折成 1：0 实例是合法的"什么都不画"。
+    - 示例公共：新增 examples/common/Frustum.h，从 view-projection 矩阵按行组合
+      提取 6 个平面（参考实现按相机基向量推导，隐含对称投影且无 roll 的假设），
+      配 AABB 投影半径测试与 |M|·extent 的变换包围盒。近平面按 [-1,1] 裁剪空间取，
+      比 Vulkan 实际裁的 [0,1] 更宽松，因此只会多剔不会误剔。
+    - 示例：examples/scene_graph（test24）把 Model 的节点树当场景图——扁平数组存
+      父子关系，每帧一次前向遍历合成世界矩阵（父在子前的约束在装载期校验）；
+      存活实体压紧到实例矩阵表前部，一次实例化绘制画完整个场景。
+      --mode chain（11 级嵌套行星链、根节点自转）/ --mode grid（20x20 共 400 个）。
+    - 资源：data/models/planet（planet.obj + planet.mtl + mars.png）入库。
+    
+    验证：grid 模式剔除掉 307/400 个实体后画面与 --no-cull **逐字节相同**
+    （921600 像素零差异）；chain 模式 t=9 时 2/11 存活，同样逐字节相同；同一
+    --time 两次运行结果一致；resize 到 1024x600 后可见数 93→89（横向视野变窄）
+    且 0 校验错误；24 个示例全量构建 0 error / 0 warning，逐个冒烟 VUID=0 / ERR=0。
+
+[33mcommit 76b226c9fa400dbc84754b4557ac7b3e79b8c6e5[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Thu Nov 26 22:55:10 2026 +0800
+
+    用第二段动画交叉验证骨骼动画路径
+    
+    vampire.dae 一个样本会把几条路径掩盖成"恰好成立"：Collada、tick 率 1.0
+    （秒与 tick 1:1）、每通道关键帧齐全、单顶点最多 5 个影响。补跑 assimp 官方
+    测试集里的 FBX/animation_with_skeleton.fbx（24 tick/s、14 骨骼、单顶点 6 影响、
+    通道密度不均、无贴图），把四条原本空转的路径真正跑起来：
+    
+    - 秒↔tick 换算是 24 倍，漏乘会让整段动画快 24 倍
+    - 四影响截断实际生效：3783 个影响被丢，最坏顶点只剩 76.99% 权重，
+      重新归一化在这里是必需的（vampire 只有 6 对、最坏 94.53%）
+    - 通道密度不均：只有 Bone.005 有 14 帧，其余 14 个通道仅首尾两帧，
+      形变在 tick 12 = 0.5 s 完成后保持到 tick 20，故 0.56/0.70/0.83 的 dump
+      逐字节相同（钳到末帧），而 0.56 与 0.28 不同
+    - 无贴图材质走 1x1 白回退，便于纯几何核对
+    
+    验证数据：0 VUID / 0 ERR；9 个时刻全部在框内、最小边距 104 px；两端 x 恒为
+    104/1175（只有链中段骨骼在转），弯曲幅度 27 px 单调增到 93 px 后停在 0.5 s；
+    同一 --time 两次运行指纹一致；resize 到 1024x600 正常；spider.fbx / duck.dae
+    报 is not a skinned model，--clip 2 报 out of range。
+    
+    顺带把四影响截断的告警改成可判读的——原来只报个数，读不出截断是否无害，
+    现在补上"最坏顶点保留了多少权重"。
+    
+    DESIGN.md 新增 21.6，原 21.6/21.7 顺延为 21.7/21.8 并同步交叉引用、
+    改动汇总与验证状态表。全量 23 个示例 0 error / 0 warning，逐个冒烟
+    VUID=0 / ERR=0。
+
+[33mcommit 3da8b249eda32b9444ec55bf4316730be5be6c9c[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Thu Nov 26 22:42:09 2026 +0800
+
+    迁移 guest/2020/skeletal_animation：骨骼动画与蒙皮
+    
+    - 数据层：ModelAsset 新增 Joint/Skin/AnimationChannel/AnimationClip 与
+      Model::skins/clips/boneIndices/boneWeights、isSkinned()；新增
+      computeNodeWorldMatrices(model, locals)（动画用外部局部矩阵重建世界矩阵）
+      与 computeWorldBounds()（按节点世界矩阵求渲染空间包围盒）
+    - 加载器：AssimpModelLoader 读 aiMesh::mBones 生成 Skin（joint→nodeIndex 在
+      节点树建完后按名字解析），逐顶点写 uvec4 索引/vec4 权重并按截断后权重重新
+      归一化（参考实现丢弃第 5 个影响却不归一化，顶点会收缩）；读
+      scene->mAnimations 生成 AnimationClip，tick 率 0 时取 25
+    - 框架守卫：deduplicateVertices 与 flattenScene 对蒙皮模型直接返回——去重会
+      把绑在不同骨骼上的同位置顶点合并且不置换骨骼数组，扁平化会摧毁关节层级
+    - 新增 examples/common/SkeletonAnimator：TRS 分轨插值（旋转 slerp 走短弧）、
+      未驱动节点保留静态变换、finalJoint = world(jointNode) * inverseBind、
+      computeSkinnedBounds()（CPU 蒙皮包围盒）
+    - 示例：examples/skeletal_animation（test23）局部 SkinnedVertex + 顶点输入组，
+      set1 UBO 含 64 个关节矩阵；归一化走 model 矩阵而非烘进顶点（平移烘进顶点
+      对多关节形变是错的）；按整段剪辑包络逐轴取景；--time/--static/--bind-mesh
+    - 资源：data/models/vampire（dancing_vampire.dae + 4 张贴图）入库
+    - 文档：DESIGN.md 新增第 21 章，同步 §1/§2/§5/§7/§8/§9.1
+    
+    验证：23 个示例全量构建 0 error / 0 warning，逐个冒烟 VUID=0 / ERR=0；
+    --bind-mesh 与 model_loading 渲染同一 dae 的 921600 像素仅 12 个差 1/255；
+    6 个时间点 jointFingerprint 各异且同 --time 两次运行完全一致。
+
+[33mcommit 2f55f62b90ea0393c4fc1a96e282b9093a6a76b6[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Thu Nov 26 20:57:29 2026 +0800
+
+    迁移 guest/2020/oit：加权混合顺序无关透明
+    
+    - 引擎：GraphicsPipelineConfig 新增 blendAttachments（ColorBlendAttachment +
+      alphaBlend/additive/revealage 三个预设），支持逐颜色附件不同的 blend factor；
+      空列表保持原 blendEnable 路径逐字节不变
+    - 引擎：DeviceRequirement 新增 independentBlend（默认 true）——逐附件混合必须
+      显式启用该特性，否则建管线报 VUID-00605
+    - 引擎：TextureSamplerCombine 补 setImageView()，配合 attachmentGeneration()
+      与 RefreshDescriptors() 处理 resize 后附件重建导致的描述符失效
+    - 示例：OitAttachmentDetail 四附件（opaque RGBA16F / depth / accum RGBA16F /
+      reveal R8）两 subpass 共用 depth，颜色附件集不相交且双向 preserveAttachments
+    - 示例：examples/oit（test22）solid/transparent 两 subpass + screen pass 一步
+      合成；composite 从"两步 alpha 混合 + blit"化简为 mix(opaque, avg, 1-reveal)，
+      与参考实现严格等价（推导见 DESIGN.md 20.3）
+    - 验证：--no-depth-test / --reversed 交换绘制顺序后 dump 逐字节一致
+      （hash 0x756bb90821cd8703），resize 到 1024x600 后仍一致，证明顺序无关性
+    - 文档：DESIGN.md 新增第 20 章，同步 §1/§2/§5/§7/§8/§9.1
+    
+    验证：22 个示例全量构建 0 error / 0 warning；逐个冒烟 VUID=0 / ERR=0。
+
+[33mcommit e10a05e175c6a04060a44ee06608408b53e73632[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Thu Nov 26 06:56:41 2026 +0800
+
+    迁移 model_loading 示例并吸纳 assimp 加载方法
+    
+    - 引擎：GraphicsPipeline 新增 DrawRange 与多区间索引绘制重载，绑定逻辑
+      抽成 bindForDraw() 与单区间路径共用；CmdOpDrawFrame 支持 setDrawRanges()
+    - 加载器：新增 AssimpModelLoader，运行期 LoadLibraryW + GetProcAddress 绑定
+      assimp，避免链接期依赖污染全部 21 个示例；只请求 Triangulate|SortByPType，
+      属性生成仍交给共享后处理链
+    - 数据层：ModelLoadOptions 新增 preferredLoader 与 flattenScene，
+      defaultPlan(path) 按路径区分 V 轴约定，注册表新增 findByName；
+      Material 新增 specularTexture 保留 Phong 高光槽
+    - 框架修复：model_post::flattenScene 把节点世界矩阵烘进顶点，修复
+      recomputeBounds 忽略节点变换导致归一化作用在错误坐标空间（.dae 渲染空白）
+    - 示例：examples/model_loading（test21）按包围盒自动取景，取代参考实现
+      硬编码的 scale(0.25) 与相机 (0,3,5)；整模型一条 VBO/IBO 按材质分桶
+    - 资源：data/models/backpack 入库，external/assimp 头文件入库
+      （.gitignore 显式例外，锁定 ABI 版本）
+    - 文档：DESIGN.md 新增第 19 章，同步目录树、改动汇总、运行命令与限制表
+    
+    验证：21 个示例全量构建 0 error / 0 warning，逐个冒烟 VUID=0 / ERR=0；
+    assimp 与 tinyobj 加载同一 obj 拓扑完全一致（49060/203721/67907），
+    921600 像素 dump 仅 24 个差 1/255。
+
+[33mcommit 5d8a40b15888e56060992ea1d4979a7c6f6115b0[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Thu Nov 26 05:17:09 2026 +0800
+
+    模型加载重构：加载器中立数据层 + 可插拔格式（glTF / OBJ）
+    
+    数据层
+    - GlTFVertex/GlTFMaterial/GlTFPrimitive/GlTFMesh/GlTFNode/GlTFImage/GlTFModel
+      改为中立的 MeshVertex/Material/Primitive/Mesh/ModelNode/TextureImage/Model
+    - Primitive::attributes 位掩码如实声明文件里提供了哪些属性，后处理据此只补缺失项
+      （统一顶点格式后，"没有法线"与"法线恰好是默认值"无法从数据区分）
+    - computeNodeWorldMatrices() 改显式栈；新增 forEachMeshInstance()，test19/test20
+      改用它，消掉两处手写节点递归
+    
+    加载器
+    - IModelLoader + ModelLoaderRegistry + 共享后处理链：去重/法线/切线/V 翻转/
+      缩放居中统一在注册表外层执行一次，格式数 N 与修复项 M 从 N×M 降为 N+M
+    - ModelLoadOptions 用三态 Toggle{eAuto,eOn,eOff}，格式经 defaultPlan() 推荐
+      （OBJ 需翻 V，glTF 不需要）；顺序写死：去重 -> 翻 V -> 法线 -> 切线 -> 变换
+    - GltfModelLoader 改为 IModelLoader 实现，顺带修正贴图相对路径按工作目录解析的旧缺陷
+    - 新增 ObjModelLoader（tiny_obj_loader）：索引三元组精确去重、按连续材质段切
+      primitive、MTL 映射到 Material、V 轴翻转与 mtl/贴图相对路径解析
+    
+    去重的三个约束
+    - 必须在属性生成之前（否则生成的法线让本应合并的顶点变不同）
+    - 必须逐 primitive 独立（否则 A 生成的法线污染同时被 B 引用且自带法线的顶点）
+    - 必须比较量化值而非位模式（-0.0f 与 +0.0f 位不同但相等；矩阵往返末位会抖）
+    
+    验证
+    - 20 示例全量构建 0 error / 0 warning；逐个冒烟 VUID=0 / Validation Error=0
+    - suzanne 两条通路顶点/索引数完全一致（7958 / 47232），bounds 与首顶点数值一致
+    - stencil --dump 对比：S8 平面逐字节一致，最终帧 921600 像素中仅 1 个边缘像素不同
+    - 新增 tools/gltf2obj.py 生成往返验证资源；plane.obj/plane.mtl（303 B）入库
+    
+    文档
+    - DESIGN.md 新增第 18 章；同步目录树、改动汇总、运行命令、已知限制
+
+[33mcommit c95bf3b691d3afa521448adaba5c4d9a4f2ad75b[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Thu Nov 26 04:55:14 2026 +0800
+
+    迁移 stencil 描边示例，IAttachmentDetail 与 CmdOp 两层补齐 stencil 能力
+    
+    参照 D:/Vulkan-samples/examples/stencilbuffer（274 行）。两次 draw：toon pass 用
+    ALWAYS/REPLACE 把物体覆盖的 texel 的 stencil 写成 1，outline pass 沿法线挤出网格、
+    关深度测试、用 NOT_EQUAL 只保留外圈那道壳。用户指定的「IAttachmentDetail 和
+    CmdOp 一起改」正好对应这项技术的天然分界：附件与清值是声明，reference / mask /
+    中途清除是录制。参考实现把 reference 编译进 pipeline，本实现做成动态状态，
+    因此同一条管线不重建就能切换描边行为。
+    
+    迁移前缺的三块
+    - findDepthFormat() 候选以 eD32Sfloat 打头，几乎所有设备都支持它，于是
+      DefaultDepthFormat() 返回不含 stencil 的格式；拿它建 stencil 管线静默失效
+    - GraphicsPipelineConfig 完全没有 stencil 字段，createPipeline() 里
+      stencilTestEnable 硬编码 VK_FALSE
+    - 所有既有 config 都把 stencilLoadOp 写成 eDontCare（对纯深度附件是对的），
+      stencil 内容从 UNDEFINED 起步，NOT_EQUAL 的比较基准是垃圾值
+    - 附带：eSwapChain 依赖的 access 只有 DEPTH_STENCIL_ATTACHMENT_WRITE，没有 READ
+    
+    声明层（IAttachmentDetail -> BasicRenderPass）
+    - IAttachmentDetail.h 新增 StencilAttachmentSpec（attachmentIndex / loadOp /
+      storeOp / clearValue / finalLayout / hostReadable）与 hasStencilAspect()；
+      RenderPassBlueprint 增加 optional<StencilAttachmentSpec> stencil
+    - makeDependencies(preset, withStencil=false)：只给含 early/late fragment tests
+      阶段的作用域补 DEPTH_STENCIL_ATTACHMENT_READ。无脑全补会触发
+      VUID-VkSubpassDependency-dstAccessMask-00869；默认 false 保证 19 个旧示例
+      的依赖位模式逐位不变
+    - BasicRenderPass::applyStencilSpec() 在 createRenderPass() 之前校验附件格式确实
+      带 S8（否则抛异常）、写 stencilLoadOp/StoreOp/finalLayout、把 clearValues[index]
+      换成 ClearDepthStencilValue(1.0, clearValue)；hostReadable 强制 eStore。
+      createAttachments() 记录每套附件的 depth-stencil image，resize 后自动指向新 image
+    - IRenderPass 新增 hasStencil() / depthStencilImage(set) / depthStencilFormat()，
+      都带默认实现；GraphicsPipeline 在建管线期交叉校验：开了 stencilTestEnable 但
+      通道没有 S8 就直接抛错，而不是留到运行期才报 validation error
+    - PhysicalDeviceUtils / RenderManager 新增 findDepthStencilFormat() 与
+      DepthStencilFormat()（候选 D24UnormS8Uint / D32SfloatS8Uint / D16UnormS8Uint）
+    - examples/common/AttachmentDetailConfig.h：SimpleAttachmentDetail 构造函数末尾
+      加可选 StencilAttachmentSpec，旧调用零改动
+    
+    录制层（CmdOp -> GraphicsPipeline）
+    - GraphicsPipelineConfig 增加 stencilTestEnable / stencilFront / stencilBack 与
+      dynamicStencilReference / CompareMask / WriteMask 三个开关；dynamic states 从
+      array<...,2> 改为 vector，按需追加 eStencilReference(1.0) 与
+      eStencilCompareMask / eStencilWriteMask(1.3)
+    - 新增 CmdOpStencilState：录制三个 setStencil* 命令，三个值各自可选、互不覆盖
+    - 新增 CmdOpClearStencil：render pass 内 vkCmdClearAttachments 只清 eStencil，
+      setExtent() 每帧跟随交换链尺寸
+    - GraphicsPipeline::AfterBindHook + CmdOpDrawFrame::setStencilState()：把动态状态
+      挂到 draw 上，保证录在 vkCmdBindPipeline 之后。作为独立 op 放进 CmdOpGroup
+      时，一旦有人在它与 draw 之间插入别的 record() 就会落到错误的 pipeline 上
+    - outline 的 writeMask 设为 0，S8 平面在 dump 时只反映 toon pass 的写入
+    
+    三个真实踩过的坑
+    - VUID-VkImageMemoryBarrier-image-03320：D24UnormS8Uint 图像的 barrier 在
+      未启用 separateDepthStencilLayouts 时必须同时含 DEPTH|STENCIL
+    - VUID 00188：copyImageToBuffer 的 imageSubresource.aspectMask 反过来只能有一个
+      aspect。原 ImageReadback 用 aspectOf(format) 同时填 barrier 和 copy region，
+      对带 stencil 的格式必然违规（此前没有示例回读过这类附件，缺陷一直没暴露）。
+      capture() 拆出 aspect / barrierAspect 两个参数，texelSize(eS8Uint)=1
+    - sRGB 交换链改写颜色：outline.frag 的线性品红 (1.0,0.12,0.72) 被编码成约
+      (255,97,222)，最初 g<90 的阈值让描边像素统计恒为 0。改成「红蓝都比绿高
+      60 以上且红>150」，sRGB / UNORM 都成立。DumpResult::rgb8 暴露原始 RGB 字节，
+      示例不必解析自己刚写的文件
+    
+    示例（test20，examples/stencil/）
+    - suzanne.gltf（47232 展开顶点，归一化到高 2.0）；两条管线共享一个
+      ShaderAssetGroup，asset 里注册四组 stage key（toon_vert/frag、
+      outline_vert/frag），顶点缓冲只上传一次、UBO 只更新一次。UBO 是 224 B
+      std140 块（3xmat4 + 2xvec4），两个 vert 都完整声明整块
+    - toon: ALWAYS/REPLACE、depthFailOp=KEEP、depthTest=eLessOrEqual；
+      outline: NOT_EQUAL、depthTest=off、cullMode=eNone、writeMask=0
+    - --dump 抓 0000_stencil-frame.ppm（交换链帧）与 0001_stencil-mask.ppm（S8
+      平面），打印 marked texels / outline pixels
+    - 交互键 F（fill writeMask）/ C（中途清 S8）/ R（outline reference）/ +/-（宽度）；
+      参数 --no-fill / --clear-mid / --ref / --fill-ref / --width / --resize-after /
+      --dump-after
+    
+    验证：20 个示例全量构建 0 error / 0 warning；逐个冒烟 20 个全部 VUID=0 /
+    Validation Error=0（原 19 个无回归）。本机格式 D24UnormS8Uint。
+    五组运行期对照（管线未重建）：
+      默认          marked 77038/921600 (8.36%)  outline 11273 (1.22%)
+      --no-fill     marked 0                    outline 88311 (9.58%)
+      --clear-mid   marked 0                    outline 88311
+      --ref 2       marked 77038                outline 88311
+      --fill-ref 2  marked 77038                outline 88311
+    --ref 2 那行 marked 仍是 77038，反证 outline 的 writeMask=0 没有污染 S8 平面。
+    --dump --resize-after 20 --dump-after 45 在 1024x600 后重抓：marked
+    53501/614400 (8.71%)、outline 7838 (1.28%)，VUID 仍为 0。
+    
+    文档
+    - DESIGN.md 新增第 17 章：迁移前三块缺口、声明层/录制层改动表、三个 VUID
+      与 sRGB 陷阱、示例与五组对照、差异与限制
+    - 同步 §2 目录树、§5 改动汇总（10 行）、§7 运行命令与 dump 说明、§8 交换链
+      回读状态更正、§9.1 命令序列分组、§10.3 附件预设、§15.7（划掉 stencil 项）
+
+[33mcommit 58534dc350d9c8122a1508b77b362bbe64c1ed9a[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Thu Nov 26 01:26:28 2026 +0800
+
+    迁移 subpasses 示例，提取 VulkanExampleBase 逻辑补齐多 subpass 能力
+    
+    参照 D:/Vulkan-samples/examples/subpasses（928 行，3 subpass 自定义通道）与
+    base/VulkanExampleBase 的 setupRenderPass / setupFrameBuffer，把「多 subpass +
+    input attachment」这条能力补进声明式框架。示例仍然不搬运命令式代码：附件、subpass、
+    依赖由 SubpassDeferredAttachmentDetail 声明，录制只有 gbuffer -> 合成 -> 半透明三次
+    record + 两次 nextSubpass。
+    
+    从 VulkanExampleBase 提取的三点
+    - setupRenderPass 把「附件描述 / subpass 描述 / 依赖」一次性声明给 VkRenderPass，
+      与框架 RenderPassBlueprint 的形态一致，无需新增抽象：示例只描述数据
+    - 参考实现在 subpass 之间手动 vkCmdNextSubpass，框架侧对应 LoopSequence::recordPass
+      的回调内 nextSubpass()，录制顺序仍由调用方掌握
+    - 参考实现的 framebuffer 在主循环外重建，本框架的 BasicRenderPass 在 resize 时销毁
+      重建附件 —— 这才是本次真正需要新增机制的地方（见下）
+    
+    引擎扩展（均带默认实现，旧示例零改动）
+    - IRenderPass / BasicRenderPass：新增 colorAttachmentCount(uint32_t subpass)，返回
+      「该 subpass」的颜色附件数。管线此前按 render pass 全量附件数填
+      VkPipelineColorBlendStateCreateInfo::attachmentCount，多 subpass 下必然违反
+      VUID-VkGraphicsPipelineCreateInfo-renderPass-06055（子集 subpass 会要求更少的混合
+      状态）；BasicRenderPass 在构造时按 blueprint 逐 subpass 记录数量
+    - IRenderPass / BasicRenderPass：新增 attachmentGeneration()，createAttachments()
+      时自增。resize 会销毁并重建 framebuffer 的附件，指向旧 vk::ImageView 的
+      eInputAttachment 描述符随之失效；示例据此触发「重写描述符」路径
+    - GraphicsPipeline：新增 RefreshDescriptors()。generation 变化时先 waitIdle()，再用
+      InputAttachmentView::setImageView() 换绑定，最后重写描述符集
+    - 新增 src/InputAttachmentView：只持 view + layout 的极简 IDeviceResource，
+      写描述符时 type = eInputAttachment 且 sampler = vk::Sampler{}（无采样器，混用
+      eCombinedImageSampler 会触发 VUID）；DeviceResourceVisitor 增加对应 visit
+    - IAttachmentDetail：OffscreenTargetSpec::extraUsage 从单一位
+      vk::ImageUsageFlagBits 改为 vk::ImageUsageFlags。G-Buffer 同时要被着色器采样与
+      作为 input attachment，需要 eInputAttachment | eSampled 叠加
+    - SwapChain：imageUsage 增加 eTransferSrc（原来只有 eColorAttachment，
+      vkCmdCopyImageToBuffer 会被校验层拒绝）；新增 getImages()
+    - LoopSequence：新增 getImageIndex()，交换链图像回读需要定位当前帧那张
+    - examples/common/GLFWwindow：新增 resize(w,h)，供 --resize-after 脚本化验证
+      「附件重建 -> 描述符重写」这条链，不必手动拖窗口
+    
+    示例（test19，examples/subpasses/）
+    - 5 附件：swapchain / RGBA32F position（a 存线性深度）/ RGBA16F normal /
+      RGBA8 albedo / depth。三个 G-Buffer target 都是 fixedSize=false，
+      extraUsage = eInputAttachment | eSampled
+    - 3 subpass + 4 条自写依赖（0->1、1->2、2->EXTERNAL）。subpass 之间没有隐式依赖，
+      而附件在 subpass 边界的 layout 转换发生在**依赖的 dst 域且是一次写**，所以
+      dstAccessMask 必须含 eColorAttachmentWrite，dstStage 必须含
+      eColorAttachmentOutput；末端依赖 dstStage 还要补 eLateFragmentTests，否则
+      VUID-VkSubpassDependency-dstAccessMask-00869
+    - gbuffer.frag 输出 4 个 target（NEAR/FAR 0.1/100 与 MakeCameraMatrix 一致）；
+      composition.frag 是全屏三角形，采样 3 张 input attachment + 64 盏点光，
+      末尾 Reinhard c/(c+1) 压掉叠加过曝；transparent.frag 先 texture() 再 discard
+      （避免非一致控制流里的隐式导数）
+    - glTF 走 mergeModel()：应用节点世界矩阵并把材质 baseColorFactor 乘进顶点色，
+      索引一并展开，draw 退化为 (firstIndex, indexCount)
+    - randomization 由 --seed 固定，灯环形分布在建筑外围，6 种饱和色、半径 0.3~0.6
+    - --dump 抓 4 张：albedo(slot2) / position(slot0) / depth(slot0, eLinearDepth,
+      farPlane 单独设 12 —— 建筑在 far=100 时全落在亮度 0.93 以上，无法分辨近端面) /
+      当前交换链帧（覆盖合成结果，含半透明）；--resize-after N 在 N 帧后改窗口尺寸
+    
+    资源
+    - data/models/samplebuilding.gltf（692 KB）、samplebuilding_glass.gltf（36 KB）、
+      data/textures/colored_glass_rgba.ktx（1.4 MB）入库。仍不引入 Sponza
+    
+    文档
+    - DESIGN.md 新增第 16 章：参考实现三点、引擎扩展表、附件/subpass/依赖表、
+      描述符布局与 stage 规则、规模与 dump 验证、与参考原版的差异与限制
+    - 同步 §2 目录树、§5 改动点汇总、§7 运行命令、§9.1 设备资源分组、
+      §10.3 附件预设、§15.7（划掉 input attachment 这一条未覆盖项）
+    
+    验证：19 个示例全量构建 0 error / 0 warning；逐个冒烟运行全部 VUID = 0 /
+    Validation Error = 0（原有 18 个无回归）。subpasses 实测 building 70164 顶点 /
+    glass 624 顶点 / glass map 512x512 10 mip；4 张 dump 的 coverage 与深度单调性
+    均符合预期；--resize-after 30 日志出现 "attachments rebuilt, input descriptors
+    refreshed" 且 VUID 仍为 0。正面朝向用深度 dump 实测确认：投影翻 Y 与 NDC 的 Y
+    向下互相抵消，glTF 的 CCW 绕序在 framebuffer 空间仍是 CCW，
+    frontFace=eCounterClockwise 才看到近端面。
+
+[33mcommit 0772a45552cfe2761412de17e898e1598e2bda3a[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Thu Nov 26 00:49:41 2026 +0800
+
+    迁移纹理家族 5 个示例并打通 KTX 资源通路
+    
+    参照 D:/Vulkan-samples/examples 的 texture / texturecubemap / texturearray /
+    parallaxmapping / texture3d，在 data/ 的真实 KTX 资源上重写进框架。前一批（第 14 章）
+    刻意绕开了外置纹理，这一批补的正是资源侧能力。
+    
+    资源现状（先解析全部 41 个 KTX 头部）
+    - 只有两个格式族：GL_RGBA8（37 个，含 cube / 2D array / cube array / 完整 mip 链）与
+      GL_R16（1 个）。没有任何 BCn/DXT 压缩块，也没有 KTX2，所以不引入 libktx
+    - KTX 1.0 的 imageSize 语义随 faces / arrayElements 变化：cube 是「单面」、array 是
+      「全部元素」、cube array 是「全部元素 x 面」。按此遍历，40/41 个文件能精确消费到末尾
+    
+    引擎扩展（向后兼容，旧示例零改动）
+    - TextureImageSpec 从「2D 尺寸」升级为「图像描述」：新增 depth / layers / faces /
+      format / mipsInData / addressMode / anisotropy；视图类型由维度自动推导
+      （cube array / cube / 3D / 2D array / 2D），字段都有默认值
+    - TextureImage2D 改名并泛化为 TextureImage：cube 的 6 面就是同一张 image 的 6 个
+      array layer（arrayLayers = layers * faces + eCubeCompatible）；上传分两条路径 ——
+      mipsInData=false 仍走 GPU blit 生成 mip，mipsInData=true 按 (mip -> layer -> face)
+      逐子资源 vkCmdBufferImageCopy；staging 大小改由 uploadByteSize() 计算，不再用
+      width*height*channels 这个只对 RGBA8 单层成立的近似
+    - DeviceResourceUtils::createImageView 支持 baseArrayLayer / layerCount（原来写死 1，
+      cube/array 视图建不出来）；新增 copyBufferToImageRegion 按子资源拷贝
+    - 新增 examples/common/KtxLoader：严格解析 RGBA8 / SRGB8_ALPHA8 / R16，压缩格式、
+      大端、行需补齐都会抛可读异常而不是产出花屏；输出排布与 mipsInData 约定一致，
+      调用方无需重排
+    - GlobalComponent 新增 eNormalHeightMap（视差映射需要「颜色 + 法线/高度」两张静态贴图）
+    
+    迁移连带修复的四处缺陷
+    - cmake/vulkan_shader_compiler.cmake：自定义目标名用的是文件名，而 CMake 目标名全局
+      唯一；gltfloading 与 geometryshader 都编译 shader/mesh.vert，于是**全新 configure
+      直接失败**（CMP0002）。build_vs 能工作只是因为它在第二批示例加入前增量配置过。
+      改为对输出路径取 SHA1 前 12 位（先试过 MAKE_C_IDENTIFIER 全路径，Visual Studio 为
+      每个 custom target 生成的 .vcxproj 名字过长，反而炸出 MSB3501）
+    - examples/common/Geometry.h：CubeVertices() 的 -Z / +X / +Y 三面，按 cross(B-A, C-A)
+      算出的法线与存储法线相反。旧示例全是 cullMode=eNone 所以从未暴露，texturecubemap
+      一开背面剔除就少三个面。交换这三面两个三角形的第 2/3 顶点，位置/UV/法线不变
+    - examples/common/VertexInputStateConfig.h：eTangent 属性声明为 R32G32B32A32（16 字节）
+      但 Vertex::tangent 是 vec3（12 字节、偏移 44、stride 56），最后一个顶点越界读 4 字节。
+      切线此前无人使用，视差映射需要它才暴露
+    - 推常量超过 128 字节下限：texturecubemap 与 texture3d 原本各塞两个 mat4（144 字节）。
+      NVIDIA 给 256 所以本机无异常，但 AMD / Intel 只保证 128，管线创建会直接抛错。
+      前者把反射改到世界空间（不再需要 inverseModel，68 字节），后者在片元里
+      inverse(push.model)（80 字节）
+    
+    示例（test14..test18）
+    - texture：KTX 完整 mip 链 + texture(..., lodBias) 手动选级，+/- 调 LOD 偏差，采样器 eRepeat
+    - texturecubemap：cube map 天空盒（eFront 剔除、深度不写、eLessOrEqual）+ sphere/teapot 反射
+    - texturearray：sampler2DArray，一次 instanced draw 画 7 个球，gl_InstanceIndex 同时索引
+      矩阵表与数组层
+    - parallaxmapping：切线空间 TBN + 四种模式（纯色 / 视差 / 陡峭视差 / 视差遮挡），
+      1/2/3/4 切换、+/- 调高度
+    - texture3d：CPU 生成 64³ fBm 体积（4 个八度），sampler3D + 片元内光线步进，
+      112 步上限、单次 draw（参考实现是逐切片堆叠，需要 N 个 op）
+    
+    资源
+    - data/textures/ 入库 5 个 KTX（21 MB）：metalplate01 / cubemap_yokohama / texturearray /
+      rocks_color / rocks_normal_height；data/models/ 追加 plane / cube / sphere / teapot /
+      torusknot。仍不引入 Sponza（681 MB）与 HDR cubemap（3 x 64 MB）
+    
+    文档
+    - DESIGN.md 新增第 15 章：资源现状与 KTX 层级布局坑、六项引擎扩展、资源入库策略、
+      5 示例一览（含实测规模与交互键）、三处连带修复、与参考原版的差异、仍未覆盖的能力
+      （独立 sampler / stencil / 查询池 / 多视口 / input attachment / 多 vertex binding）、
+      构建与验证状态
+    - 同步 §2 目录树、§5 改动点汇总（新增 10 行）、§7 构建与运行、§9.1 规模表
+    
+    验证：全新 configure（空目录）通过；18 个示例 + myEngine + example_common 全量构建
+    0 error / 0 warning；18 个示例逐个冒烟运行全部 VUID = 0 / Validation Error = 0
+    （原有 13 个无回归）。数据通路：texture 512x512/10 mip、texturecubemap 512x512/6 面/
+    10 mip、texturearray 256x256/7 层、parallaxmapping 颜色 1024x1024/11 mip + 法线高度
+    1024x1024、texture3d 64x64x64 体积 116430/262144 非空体素
+
+[33mcommit c659bef3a82e8380c097a29675980a91f0f0fed6[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Wed Nov 25 23:41:23 2026 +0800
+
+    迁移 7 个 Vulkan 扩展示例并扩展引擎能力（几何/细分/MRT/glTF/多线程）
+    
+    参照 D:/Vulkan-samples（Sascha Willems Vulkan Examples，VulkanExampleBase + vks::）
+    把 7 个示例重写进声明式框架：geometryshader / tessellation / deferred /
+    terraintessellation / gltfloading / gltfscenerendering / multithreading。示例一律不搬运
+    命令式代码，只描述资源规格 + 命令操作，设备、交换链、同步与录制仍由
+    RenderManager + LoopSequence 负责。
+    
+    引擎扩展（均向后兼容，空配置等价旧行为）
+    - GraphicsPipeline：新增 GraphicsPipelineConfig —— 任意 stage（vert/geom/tesc/tese/
+      frag，addStage 按 ShaderAssetGroup 注册名取 SPIR-V）、topology + patchControlPoints
+      （>0 时才生成 VkTessellationStateCreateInfo）、polygonMode/cullMode/lineWidth、
+      depth/blend 开关、按 stage 挂接 specialization constants。shader module 与特化数据
+      在栈上保持到 createGraphicsPipelines 返回后才释放，避免悬垂指针
+    - DeviceRequirement：增加 geometryShader / tessellationShader / fillModeNonSolid /
+      samplerAnisotropy；Create(window, frames, requirement) 透传到设备筛选与
+      vkCreateDevice，checkDeviceSuitable 只校验被请求的特性，旧示例的选卡结果不变；
+      请求未满足时构造期抛错，而不是留下运行时 validation error
+    - IRenderPass / BasicRenderPass / LoopSequence::recordPass：新增可选
+      vk::SubpassContents（默认 eInline），为 secondary command buffer 提供入口
+    - 新增 src/SecondaryCommandBuffer.h：SecondaryRecorder 按线程建 command pool 与
+      secondary buffer，各自持有 DescriptorBindingState（主线程的绑定缓存对 secondary
+      无效），带 eRenderPassContinue 继承信息，并显式设置 viewport/scissor —— dynamic
+      state 不会从 primary 继承
+    
+    修复两处既有缺陷（迁移连带暴露）
+    - RenderManager::CreatePipeline 把 index buffer spec 的 elementType 硬编码为 eCustom，
+      BufferObject::bindToPipeline 无法据此推导 vk::IndexType，任何 drawIndexed 都会抛
+      "cannot infer index type from buffer spec"；改为 vertexInput->indexType()。
+      此前 6 个示例都是非索引绘制，缺陷一直没有暴露
+    - render pass 固定 eInline，secondary 内 vkCmdExecuteCommands 触发
+      VUID-vkCmdExecuteCommands-contents-09680
+    
+    公共层
+    - examples/common/GlTFLoader.h/.cpp：tinygltf 之上的纯 CPU 解析，输出 POD（顶点/
+      索引/材质/纹理/节点 TRS），computeNodeWorldMatrices() 求世界矩阵；正确处理
+      byteStride、uint8/16/32 索引、TRS 与显式 matrix、归一化整数属性；所有 primitive
+      展开进单一顶点/索引缓冲，draw 退化为 (firstIndex, indexCount)，引擎不知道 glTF 存在
+    - external/tinygltf/（tiny_gltf.h + json.hpp，MIT）与新版 stb_image.h 入库，
+      .gitignore 的 /external/* 增加这两条例外；stb 实现只保留在 GlTFLoader.cpp 一个 TU
+      —— v2.21 的实现部分位于 include guard 之外，同 TU 重复 include 会全局重定义
+    
+    示例（test7..test13）
+    - geometryshader：实体 Phong + G 键切换法线可视化，geom 每顶点生成 6 段线段
+      （起红止蓝，line_strip 输出）
+    - tessellation：左右分屏，左 pass-through、右 PN-triangles（10 控制点 B 样条），用
+      特化常量把 clip.x 压到半屏并设 tessLevel = 6
+    - deferred：MRT 三附件 G-Buffer + 全屏三角形合成 6 个点光源；--dump 存各通道
+    - terraintessellation：1024 个四边形 patch 的程序化高度场，TCS 按 patch 到相机距离
+      动态设 tess level（1..8），W 键切 eFill/eLine
+    - gltfloading：节点世界矩阵写入 set3 SSBO，单次 instanced draw 用 gl_InstanceIndex 取
+    - gltfscenerendering：递归 7 节点场景图，--toggle-node / V 键切换节点可见性
+    - multithreading：worker 线程并行视锥剔除 + 录制 secondary，primary 聚合执行，
+      每线程独立 pipeline/SSBO/push constant
+    
+    资源
+    - data/models/ 只放数据内嵌的轻量 glTF（suzanne / deer / sphere / armor /
+      deferred_floor，合计约 3 MB），不引入 Sponza（268 MB）与 FlightHelmet + KTX；
+      terraintessellation 改用程序化高度场，因此不需要 KTX 解码器与 2D 纹理数组
+    
+    文档
+    - DESIGN.md 新增第 14 章：重写原因与范式对照、四项引擎扩展、资源策略、7 示例一览 +
+      两处缺陷修复表、与参考原版的差异与限制、14.6 构建与验证状态（含交互入口一览）
+    - 同步 §5 改动点汇总、§2 目录树、§6.1 公共层、§7 构建与运行、§8 限制、§9.1 规模
+    
+    验证：13 个示例全量构建 0 error / 0 warning；逐个冒烟运行全部 VUID = 0、
+    Validation Error = 0；deferred 57651 展开顶点、tessellation 3588 patch、
+    terraintessellation 1024 patch / 4096 控制点、gltfloading 2440 源顶点 / 10764 索引 /
+    5 节点、gltfscenerendering 7 节点 / 4 实例单次 draw、multithreading 8 线程 1000 物体
+    （788 存活）、raw2rgb 去马赛克 max|gpu-cpu| = 5.96e-08
+
+[33mcommit 2aa3a88a4477d14d3ddbdb757e36342e29feca2d[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Wed Nov 25 22:48:26 2026 +0800
+
+    完善 compute 管线与 particle / raw2rgb 示例（参照 31_compute_shader）
+    
+    ComputePipeline
+    - 修复描述符集索引缺陷：m_descriptorSets 按 [frameSlot][setIndex] 布局，
+      原来用 SetLayoutDetail::setId 索引，集合编号不连续时会取错集合；
+      改为按 setIndex 索引，共享层据 details[setIndex].shared 落到 frame 0。
+      GraphicsPipeline 的同名辅助函数一并修正，并在集合为空时逐个绑定而非
+      把空句柄塞进连续绑定范围
+    - 新增特化常量：ComputePipelineOptions / addSpecializationConstant() /
+      makeSpecializationConstant<T>()，值以 4/8 字节原始数据传入
+    - 新增间接派发：IndirectDispatch{buffer, offset} -> vkCmdDispatchIndirect
+    - 新增组数校验：构造时接收 vk::PhysicalDeviceLimits，超过
+      maxComputeWorkGroupCount 抛异常并打印三轴上限；任一轴为 0 时跳过录制
+    - 逐管线检查 vkCreateComputePipelines 结果与非空句柄，报错带入口名
+    - builtUp() 幂等；暴露 pipeline() / built() / spirvEntry()
+    - RenderManager 拥有一份进程内 vk::PipelineCache，CreateComputePipeline
+      默认注入，并向 ComputePipeline 传设备 limits
+    
+    命令序列
+    - 新增 CmdOpGroup：把多个 CmdOp 合成一次提交（一个 fence、一次
+      vkQueueSubmit），并转发数据更新
+    - 新增 CmdOpComputeBarrier：compute -> 下一阶段的显式内存依赖；提交顺序
+      只保证执行顺序，SSBO 写入可见性仍需屏障
+    
+    particle（test5）
+    - particle.comp 用特化常量 0 声明 local_size_x，Params 增加 particleCount
+      并做越界 return，因此任意工作组宽度（含不能整除 8192 的 96）都安全
+    - test5 支持 --local-size（按设备上限校验）、--frames、--verify；
+      --verify 回读 binding2 的 SSBO 并与播种数据逐字节比较，统计「从未被写过」
+      的粒子数，实测 256/96/1024 三种宽度均为 0/8192
+    - Space 暂停（deltaTime=0 仍派发以保持 ping-pong 一致）
+    
+    raw2rgb（test6）
+    - 删除示例内私有的 RawDispatchOp，改用 CmdOpComputeDispatch；两段 compute
+      用 CmdOpGroup 合成一次提交并夹 CmdOpComputeBarrier（原实现是两次 submit
+      + 两次 fence 等待，且只靠提交顺序，没有内存依赖）
+    - RAW12 改为紧凑 3 字节/2 采样输入，主机侧 expandRaw12ToWords() 展开成
+      shader 期望的字数组（原实现直接把字节流当字数组，缓冲区尺寸不足）
+    - 新增 CPU 参考实现（unpackReference / demosaicReference，逐运算复刻两个
+      shader）与比对：unpack 逐字相同、去马赛克 max|gpu-cpu| ~ 6e-8；不一致
+      时以非零码退出
+    - 新增 --width/--height/--input/--out，合成图案改为平滑双通道渐变（便于
+      用紧公差比对），并另存 input_raw12_*.raw 供 --input 往返验证
+    - PPM 写盘复用 ImageDump 新增的 WritePpmRgb8()，头部注释格式与调试存盘一致
+    
+    文档
+    - DESIGN.md 同步 4.11（管线能力表、setIndex 规则、链式提交）、6.6、6.7、
+      7（示例开关）、8（限制：特化常量/间接派发已实现，PSO 缓存未落盘）、
+      9.1/9.2、10.4、13.4（写出真实 vk::to_string 格式名）与目录树
+    
+    验证：6 个示例全量构建 0 error / 0 warning；gbuffer / offscreen / particle /
+    raw2rgb / simplest / multi-lighting 运行 VUID = 0、Validation Error = 0
+
+[33mcommit 47bfc76714ea2352d3731ce9771d88b0488998ef[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Sun Nov 22 18:03:33 2026 +0800
+
+    新增渲染调试方案：通道可视化与中间结果 PPM 回读
+    
+    两条互补通道，共用同一套通道语义与色彩映射：
+    
+    - 屏幕可视化（examples/common/DebugViewMode.h）
+      * DebugViewMode 枚举 + 32 B push constant，在 deferred.frag / quad.frag 里
+        切输出分支：不新增 pass / pipeline / 描述符，逐帧热切换
+      * 每个示例只声明支持的子集，数字键 0..N-1 选子集第 i 项，按键布局互不干扰
+      * G-Buffer 清屏 alpha 改为 0，用 alpha 当覆盖率掩码，避免 normalize(0) 产生 NaN
+    
+    - 主机回读（src/ImageReadback.h + examples/common/ImageDump.h）
+      * capture(): 屏障 -> vkCmdCopyImageToBuffer -> 恢复原 layout -> 等 fence，
+        阻塞式一次性回读，staging 可增长复用
+      * DumpImages(): 按 eColor / eNormal / ePosition / eLinearDepth 编码后写
+        二进制 P6 PPM（带注释行自描述、不翻转行序、背景写黑）
+      * 日志给出 alpha 覆盖率、通道均值、法线平均长度，便于不打开图片就判断
+      * gbuffer 按 P 产出 albedo/normal/position/linear-depth 四张 2048x2048，
+        offscreen 产出 offscreen-color
+    
+    - 引擎侧：IRenderPass 增加 offscreenImages() / offscreenColorFormat()，
+      BasicRenderPass 填充对应表（与 offscreenViews 逐索引对应）
+    
+    - 脚本化：--capture <frames> 自动存盘并退出，--view <index> 指定初始视图
+    
+    - 构建：GLOB 加 CONFIGURE_DEPENDS，新增源文件不再需要手动 re-configure；
+      .gitignore 忽略 dump/
+    
+    - DESIGN.md 新增第 13 章（数据流、映射规范、G-Buffer 逐通道校验清单、限制与扩展点）
+    
+    验证：6 个示例全量构建 0 error / 0 warning；gbuffer 与 offscreen
+    --capture 冒烟运行 VUID = 0、Validation Error = 0，法线平均长度 1.000
+
+[33mcommit db119164b0a1e3273e29e8f9bddc488363e4186a[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Sun Nov 22 17:00:04 2026 +0800
+
+    对照 DESIGN.md 审计并修正 7 项缺陷
+    
+    - 内存对齐：DeviceMemoryAllocator::allocate 尊重 memRequirements.alignment，
+      按 max(1024, alignment) 对齐 offset/size，DeviceMemorySlice 记录实际
+      alignment 供 free 精确归还（修复 VUID-02857/02858 隐患）
+    - 窗口挂起：移除 reCreateSwapChain 中 waitEvents 死等循环，改由
+      chooseSwapExtent 的 clamp 处理 0 尺寸（gbuffer 从 0~8 帧恢复到 275~465 帧）
+    - 附件组数量：CreateRenderPass 对非 swapchain pass 用 m_maxFramesInFlight
+      覆盖 blueprint 的 framebufferCount，与 in-flight 帧数解耦
+    - recordPass 异常路径补 end(cmd)，兑现作用域化保证
+    - CubeIndices 改为与 36 顶点展开表一致的恒等索引
+    - 粒子种子分布与 shader 重生分布对齐，首帧即呈喷泉形状
+    - 重命名 DeviceResourceUtIls.cpp -> DeviceResourceUtils.cpp，与头文件一致
+      （Windows 大小写不敏感掩盖了 Linux/CI 构建失败）
+    
+    同步更新 DESIGN.md：新增 4.15 审计修复表 7 项，修正目录树、6.1/4.4/6.7/11 章
+    与实现不符的描述。
+    
+    验证：0 error / 0 warning；六示例 VUID=0、hazard=0、fatal=0 正常出帧；
+    raw2rgb 输出 P6 64x64 + 8192B raw。
+
+[33mcommit a55364bda3f15ce27f2138424e1f51a3fb90e441[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Sun Nov 22 16:28:00 2026 +0800
+
+    修复着色器头文件失效并校准各示例的取景与光照
+    
+    构建：
+    - cmake/vulkan_shader_compiler.cmake 把 .spv 与 .hpp 放进同一条 add_custom_command（.spv、.hpp 同为 OUTPUT）。
+      原先两步链式命令在 MSBuild 下会先判定头文件新旧、再重写 .spv，改完 shader 必须构建两次，
+      否则可执行文件里仍是旧 SPIR-V（offscreen 贴图不生效、particle 用错 push constant 而空屏）。
+    
+    引擎：
+    - LoopSequence: fence 改为「只在提交前复位」，避免跳帧（交换链过期）后一直等不到 fence；
+      重建交换链前先释放自己的引用（否则旧 swapchain 存活导致 NATIVE_WINDOW_IN_USE）；
+      resize 只重建一次；新增 nextSubpass() 与按图像数扩容的 renderFinished 信号量。
+    - GraphicsPipeline: 绘制实例数改由 drawInstanceCount() 决定，不再固定为 1。
+    - VertexInputStateAtlas: 补上 binding 成员、instanceCount、属性表重建与拷贝构造，
+      使 SharedClone() 复制后指针仍然有效。
+    - IAttachmentDetail: eMultiSubpass 增加 subpass1 对 color/depth 写入的依赖。
+    - TextureImage2D: 采样器 eRepeat 改为 eClampToEdge，消除每个面边缘的一 texel 接缝。
+    
+    示例：
+    - simplest/offscreen: 投影每帧按当前交换链尺寸重建（resize 后不再拉伸）；
+      MakeCameraMatrix 增加 vk::Extent2D 重载与 height==0 保护。
+    - multi-lighting: 修正多 subpass 附件描述（第二个 subpass 复用 color/depth 而不是重新清屏，
+      resolve 只在最后一个 subpass 做，depth storeOp 保留），10 个立方体全部入画。
+    - gbuffer: 3 个立方体全部进入视锥，延迟着色与 G-Buffer 统一使用世界空间法线/位置。
+    - offscreen: phong.vert/frag 使用世界空间法线并重新归一化，修正退化光照；贴图正常显示。
+    - particle: 重生改为窄柱 + 水平初速与偏移成比例，形成喷泉锥形（原先所有粒子塌成一条细带）；
+      种子分布与 shader 对齐，粒子半边长 0.025 -> 0.015。
+    
+    文档：
+    - DESIGN.md 补充采样器设置、相机 aspect 每帧重建、粒子喷泉参数与着色器单命令构建规则；
+      删除已被 DESIGN.md 取代的 render_demo设计书.txt。
+
+[33mcommit 8b505e540839d6ba0e50ae1e07e7bc7705a3482a[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Sun Nov 22 14:34:17 2026 +0800
+
+    按设计书重构 Vulkan 渲染框架并清理死代码
+    
+    - 将单 exe demo 重构为 myEngine 静态库 + 6 示例的分层架构：
+      RenderManager 两阶段构造、SwapChain、DeviceMemoryAllocator、
+      BasicRenderPass/IRenderPass、Graphics/ComputePipeline、ShaderAssetGroup、
+      分层描述符与 DescriptorBindingState、OnceSequence/LoopSequence
+    - 新增 simplest/multi-lighting/offscreen/gbuffer/particle/raw2rgb 六个示例
+      及完整 GLSL->SPIR-V 编译链
+    - 修复全部 validation 问题：framebuffer 索引错配、stencilLoadOp、
+      renderFinished 按 image 索引、compute 链 stage/双信号量、内存对齐、
+      描述符池类型统计、timestamp stride、eSwapChain depth 依赖等，
+      VUID 与 hazard 全部归零
+    - 修正 cube 六面 UV 方向为 Vulkan 约定
+    - 每帧独立 offscreen 附件组，消除跨帧采样竞争
+    - 重建并完善 DESIGN.md（原设计书格式修复 + 架构/修复记录）
+    - 清理死代码：删除 37 个历史实现、engine 侧未使用的 GLFW 桥接、
+      根目录旧 shader 副本及废弃构建目录
+
+[33mcommit 388856e0ed7b5313e5fd631edf6fa181c4f666f4[m
+Author: eraburt <eraburt@foxmail.com>
+Date:   Tue Apr 14 22:57:38 2026 +0800
+
+    Initial commit

@@ -31,6 +31,11 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include "Camera.h"
+#include "CapabilityGate.h"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 #include "GLFWwindow.h"
 #include "ImageDump.h"
 #include "ImageReadback.h"
@@ -51,42 +56,7 @@ namespace {
 
 struct Options {
     bool selfTest = false;
-    bool verify = false;
-    bool dump = false;
-    bool stats = false;
-    uint32_t frames = 60;
-    uint32_t dumpAfter = 1;
 };
-
-Options parseOptions(int argc, char **argv)
-{
-    Options options;
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        const auto nextValue = [&](const char *name) {
-            if (i + 1 >= argc) {
-                throw std::runtime_error(std::string("missing value for ") + name);
-            }
-            return argv[++i];
-        };
-        if (arg == "--self-test") {
-            options.selfTest = true;
-        } else if (arg == "--verify") {
-            options.verify = true;
-        } else if (arg == "--dump") {
-            options.dump = true;
-        } else if (arg == "--stats") {
-            options.stats = true;
-        } else if (arg == "--frames") {
-            options.frames = static_cast<uint32_t>(std::stoul(nextValue("--frames")));
-        } else if (arg == "--dump-after") {
-            options.dumpAfter = static_cast<uint32_t>(std::stoul(nextValue("--dump-after")));
-        } else {
-            throw std::runtime_error("unknown argument: " + arg);
-        }
-    }
-    return options;
-}
 
 struct CameraProperties {
     glm::mat4 viewInverse;
@@ -191,14 +161,14 @@ int classify(const uint8_t *pixel, const uint32_t channel[3], const std::vector<
     return best;
 }
 
-void render(const Options &options)
+void render(const Options &options, const examples::RunOptions &run)
 {
     // Far enough back that the panel does not fill the frame: the background
     // miss shader has to run too, or the classification has nothing to
     // separate.
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 0.0f, 4.2f));
     camera->setFovDegrees(45.0f);
-    GLFWwindow window(900, 640, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
 
     DeviceRequirement requirement;
     requirement.rayTracingPipeline = true;
@@ -215,14 +185,12 @@ void render(const Options &options)
 
     const rt::Capabilities caps = rt::Capabilities::Query(physicalDevice);
     std::cout << "[rt] " << caps.Describe() << "\n";
-    if (!caps.canTraceRays()) {
-        throw std::runtime_error("raytracing_shadows: device does not expose the ray tracing pipeline chain");
-    }
+    examples::CapabilityGate::require(caps.canTraceRays(),
+                                     "device does not expose the ray tracing pipeline chain: " + caps.Describe());
     rt::Dispatch dispatch;
     dispatch.Load(device);
-    if (!dispatch.valid()) {
-        throw std::runtime_error("raytracing_shadows: missing entry points: " + dispatch.missing());
-    }
+    examples::CapabilityGate::require(dispatch.valid(),
+                                     "missing ray tracing entry points: " + dispatch.missing());
 
     const vk::BufferUsageFlags inputUsage = vk::BufferUsageFlagBits::eAccelerationStructureBuildInputReadOnlyKHR
                                             | vk::BufferUsageFlagBits::eStorageBuffer;
@@ -395,18 +363,20 @@ void render(const Options &options)
     device.updateDescriptorSets(static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
 
     auto sequence = mgr->DrawFrameSequence();
-    uint32_t framesRendered = 0;
-    bool dumpDone = false;
+    uint32_t dumpsWritten = 0;
     bool verifyDone = false;
     float backgroundRatio = 0.0f;
     float litRatio = 0.0f;
     float shadowRatio = 0.0f;
     float blockerRatio = 0.0f;
+    examples::FrameRunner runner(run);
 
-    while (!window.shouldClose()) {
+    while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
+        currentTime = runner.frameTime(currentTime);
         if (!sequence->prepareFrame()) {
             continue;
         }
@@ -431,12 +401,11 @@ void render(const Options &options)
         });
         sequence->endRecording();
         sequence->submitFrame();
-        ++framesRendered;
 
         ImageReadback readback(mgr->getLogicalDevice(), memProps, mgr->getMemoryAllocator(), mgr->getGraphicsQueue(),
                                queueFamily);
 
-        if (options.verify && !verifyDone) {
+        if (run.verify && !verifyDone) {
             const ImageReadback::Capture capture =
                 readback.capture(storage.image(), swapFormat, frameExtent, vk::ImageLayout::eGeneral);
             const bool bgra = IsBgraFormat(swapFormat);
@@ -459,20 +428,24 @@ void render(const Options &options)
             litRatio = static_cast<float>(counts[1]) / static_cast<float>(pixelCount);
             shadowRatio = static_cast<float>(counts[2]) / static_cast<float>(pixelCount);
             blockerRatio = static_cast<float>(counts[3]) / static_cast<float>(pixelCount);
-            std::cout << "[verify] background=" << backgroundRatio << " lit=" << litRatio
-                      << " shadow=" << shadowRatio << " blocker=" << blockerRatio << "\n";
-            verifyDone = true;
+            auto &verify = examples::CurrentVerify();
             // All four populations must be present: without background the
             // camera is too close, without lit pixels the panel is missing,
             // without blocker pixels the caster is missing, and without shadowed
             // pixels the secondary ray never occluded anything (the whole point
             // of this example).
-            if (backgroundRatio < 0.05f || litRatio < 0.10f || shadowRatio < 0.005f || blockerRatio < 0.005f) {
-                throw std::runtime_error("raytracing_shadows: expected background, lit, shadowed and blocker pixels");
-            }
+            const std::string populations = "background=" + std::to_string(backgroundRatio) +
+                                            " lit=" + std::to_string(litRatio) +
+                                            " shadow=" + std::to_string(shadowRatio) +
+                                            " blocker=" + std::to_string(blockerRatio);
+            verify.checkRange("background ratio", backgroundRatio, 0.05, 1.0, populations);
+            verify.checkRange("lit ratio", litRatio, 0.10, 1.0, populations);
+            verify.checkRange("shadow ratio", shadowRatio, 0.005, 1.0, populations);
+            verify.checkRange("blocker ratio", blockerRatio, 0.005, 1.0, populations);
+            verifyDone = true;
         }
 
-        if (options.dump && !dumpDone && framesRendered >= options.dumpAfter) {
+        if (runner.dumpDue(runner.rendered())) {
             DumpRequest request;
             request.label = "raytracing-shadows";
             request.image = mgr->getSwapChain()->getImages()[sequence->getImageIndex()];
@@ -480,27 +453,31 @@ void render(const Options &options)
             request.extent = frameExtent;
             request.layout = vk::ImageLayout::ePresentSrcKHR;
             request.encoding = DumpEncoding::eColor;
-            for (const DumpResult &result : DumpImages(readback, {request}, "dump", 0)) {
+            for (const DumpResult &result : DumpImages(readback, {request}, run.dumpDir, 0)) {
                 std::cout << "[dump] " << result.path.string() << " mean=(" << result.meanColor.r << ","
                           << result.meanColor.g << "," << result.meanColor.b << ")\n";
             }
-            dumpDone = true;
-            if (!sequence->presentFrame()) {
-                continue;
-            }
-            break;
+            ++dumpsWritten;
         }
 
         if (!sequence->presentFrame()) {
             continue;
         }
-        if (framesRendered >= options.frames) {
-            break;
-        }
+        runner.onFramePresented();
     }
 
-    if (options.stats) {
-        std::cout << "[stats] frames=" << framesRendered << " primitives=" << kIndices.size() / 3
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.dump) {
+        verify.check("capture written", dumpsWritten > 0, "batches=" + std::to_string(dumpsWritten));
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << " primitives=" << kIndices.size() / 3
                   << " missGroups=2 hitGroups=2 recursion=2"
                   << " background=" << backgroundRatio << " lit=" << litRatio << " shadow=" << shadowRatio
                   << " blocker=" << blockerRatio << "\n";
@@ -523,15 +500,14 @@ void render(const Options &options)
 
 int main(int argc, char **argv)
 {
-    try {
-        const Options options = parseOptions(argc, argv);
+    return examples::RunMain(argc, argv, "raytracing_shadows", [](examples::CommandLine &cli) {
+        Options options;
+        cli.onFlag("--self-test", [&]() { options.selfTest = true; }, "运行纯 CPU 自检后退出");
+        const examples::RunOptions &run = cli.parse();
         if (options.selfTest) {
             return runSelfTest();
         }
-        render(options);
+        render(options, run);
         return 0;
-    } catch (const std::exception &e) {
-        std::cerr << "raytracing_shadows: " << e.what() << "\n";
-        return 1;
-    }
+    });
 }

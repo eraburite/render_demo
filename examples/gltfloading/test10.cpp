@@ -32,20 +32,12 @@
 
 #include "shader/mesh_frag.hpp"
 #include "shader/mesh_vert.hpp"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 
 namespace {
-
-std::string parseModelPath(int argc, char **argv)
-{
-    std::string path = PROJECT_ROOT_PATH "/assets/models/deer.gltf";
-    for (int i = 1; i + 1 < argc; ++i) {
-        if (std::string(argv[i]) == "--model") {
-            path = argv[i + 1];
-            break;
-        }
-    }
-    return path;
-}
 
 // set0/set2 are empty placeholders so set1 (camera) and set3 (node matrices)
 // keep their shared component ids, which also keeps the set indices dense.
@@ -154,15 +146,14 @@ void buildDemoTree(Model &gltf)
 
 } // namespace
 
-void test(int argc, char **argv)
+void test(const std::string &modelPath, const examples::RunOptions &run)
 {
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 1.0f, 5.0f), glm::vec3(0.0f, 1.0f, 0.0f),
                                            -90.0f, -6.0f);
-    GLFWwindow window(1280, 720, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
     auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
 
     // ----- Load the glTF file ---------------------------------------------
-    const std::string modelPath = parseModelPath(argc, argv);
     Model gltf = loadModel(modelPath);
     if (!gltf.valid()) {
         throw std::runtime_error("gltfloading: no triangle geometry in " + modelPath);
@@ -233,10 +224,13 @@ void test(int argc, char **argv)
     auto sequence = mgr->DrawFrameSequence();
     auto draw = std::make_shared<CmdOpDrawFrame>(pipeline);
 
-    while (!window.shouldClose()) {
+    examples::FrameRunner runner(run);
+    while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
+        currentTime = runner.frameTime(currentTime);
         if (!sequence->prepareFrame()) {
             continue;
         }
@@ -253,16 +247,31 @@ void test(int argc, char **argv)
         if (!sequence->presentFrame()) {
             continue;
         }
+        runner.onFramePresented();
+    }
+
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << " model=" << modelPath << "\n";
     }
 }
 
 int main(int argc, char **argv)
 {
-    try {
-        test(argc, argv);
+    return examples::RunMain(argc, argv, "gltfloading", [](examples::CommandLine &cli) {
+        std::string modelPath = PROJECT_ROOT_PATH "/assets/models/deer.gltf";
+        cli.onOption("--model", [&](const std::string &value) { modelPath = value; },
+                     "glTF 模型路径（默认 assets/models/deer.gltf）", "PATH");
+        examples::RunOptions run = cli.parse();
+        if (!run.widthSet) run.width = 1280;
+        if (!run.heightSet) run.height = 720;
+        test(modelPath, run);
         return 0;
-    } catch (const std::exception &e) {
-        std::cerr << e.what() << "\n";
-        return 1;
-    }
+    });
 }

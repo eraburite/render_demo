@@ -1,0 +1,607 @@
+{
+  "schema": "render_demo.example-manifest/1",
+  "description": "Example test manifest: CTest labels/args, L4 golden baselines, required assets and capability gates. Tests are registered in examples/<name>/CMakeLists.txt via add_render_test / add_render_golden_test; this file documents them and is validated by ctest -L cpu (manifest_check).",
+  "examples": [
+    {
+      "example": "area_lights",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": []
+    },
+    {
+      "example": "bloom",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": []
+    },
+    {
+      "example": "breakout",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": [],
+      "assets": [
+        "assets/fonts/Antonio-Bold.ttf",
+        "assets/levels/",
+        "assets/levels/one.lvl",
+        "assets/textures/breakout/awesomeface.png",
+        "assets/textures/breakout/background.jpg",
+        "assets/textures/breakout/block.png",
+        "assets/textures/breakout/block_solid.png",
+        "assets/textures/breakout/paddle.png",
+        "assets/textures/breakout/particle.png",
+        "assets/textures/breakout/powerup_chaos.png",
+        "assets/textures/breakout/powerup_confuse.png",
+        "assets/textures/breakout/powerup_increase.png",
+        "assets/textures/breakout/powerup_passthrough.png",
+        "assets/textures/breakout/powerup_speed.png",
+        "assets/textures/breakout/powerup_sticky.png"
+      ],
+      "capabilities": [
+        "freetype"
+      ]
+    },
+    {
+      "example": "compute_raytracing",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": [],
+      "capabilities": [
+        "rayQuery",
+        "accelerationStructure"
+      ]
+    },
+    {
+      "example": "compute_shader",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": [],
+      "golden": [
+        "tests/golden/compute_shader/frame.ppm",
+        "tests/golden/compute_shader/storage-image.ppm"
+      ],
+      "golden_args": [
+        "--width",
+        "320",
+        "--height",
+        "240",
+        "--size",
+        "260",
+        "--fixed-dt",
+        "0.016",
+        "--tolerance",
+        "2"
+      ]
+    },
+    {
+      "example": "csm",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": []
+    },
+    {
+      "example": "deferred",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": [],
+      "golden": [
+        "tests/golden/deferred/deferred-albedo.ppm",
+        "tests/golden/deferred/deferred-normal.ppm",
+        "tests/golden/deferred/deferred-position.ppm"
+      ],
+      "golden_args": [
+        "--width",
+        "320",
+        "--height",
+        "240",
+        "--fixed-dt",
+        "0.016",
+        "--tolerance",
+        "2"
+      ],
+      "assets": [
+        "assets/models/armor/armor.gltf"
+      ]
+    },
+    {
+      "example": "gamma",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": [],
+      "assets": [
+        "assets/textures/container2.png"
+      ]
+    },
+    {
+      "example": "gbuffer",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": []
+    },
+    {
+      "example": "geometryshader",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": [],
+      "assets": [
+        "assets/models/suzanne.gltf"
+      ]
+    },
+    {
+      "example": "gltfloading",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": [],
+      "assets": [
+        "assets/models/deer.gltf"
+      ]
+    },
+    {
+      "example": "gltfscenerendering",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": [],
+      "assets": [
+        "assets/models/deer.gltf"
+      ]
+    },
+    {
+      "example": "hdr",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": []
+    },
+    {
+      "example": "heightmap_terrain",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": [],
+      "assets": [
+        "assets/heightmaps/iceland_heightmap.png"
+      ]
+    },
+    {
+      "example": "instancing",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": []
+    },
+    {
+      "example": "model_formats",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": [],
+      "assets": [
+        "assets/models/backpack/backpack.obj",
+        "assets/models/formats/"
+      ]
+    },
+    {
+      "example": "model_loading",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": [],
+      "assets": [
+        "assets/models/backpack/backpack.obj"
+      ]
+    },
+    {
+      "example": "multi-lighting",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": [],
+      "assets": [
+        "assets/textures/awesomeface.png",
+        "assets/textures/container2_specular.png"
+      ]
+    },
+    {
+      "example": "multithreading",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": []
+    },
+    {
+      "example": "occlusion_query",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": []
+    },
+    {
+      "example": "offscreen",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": [],
+      "golden": [
+        "tests/golden/offscreen/offscreen-color.ppm"
+      ],
+      "golden_args": [
+        "--fixed-dt",
+        "0.016",
+        "--tolerance",
+        "2"
+      ],
+      "assets": [
+        "assets/textures/awesomeface.png"
+      ]
+    },
+    {
+      "example": "oit",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": []
+    },
+    {
+      "example": "parallaxmapping",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": [],
+      "assets": [
+        "assets/models/plane.gltf",
+        "assets/textures/rocks_color_rgba.ktx",
+        "assets/textures/rocks_normal_height_rgba.ktx"
+      ]
+    },
+    {
+      "example": "particle",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": []
+    },
+    {
+      "example": "physically_based_bloom",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": []
+    },
+    {
+      "example": "pipeline_statistics",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": [
+        "--no-ui"
+      ],
+      "golden": [
+        "tests/golden/pipeline_statistics/frame.ppm"
+      ],
+      "golden_args": [
+        "--width",
+        "320",
+        "--height",
+        "240",
+        "--no-ui",
+        "--fixed-dt",
+        "0.016",
+        "--tolerance",
+        "2"
+      ],
+      "assets": [
+        "assets/fonts/Roboto-Medium.ttf",
+        "assets/models/sphere.gltf",
+        "assets/models/teapot.gltf",
+        "assets/models/torusknot.gltf",
+        "assets/models/venus.gltf"
+      ]
+    },
+    {
+      "example": "point_shadow",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": []
+    },
+    {
+      "example": "raw2rgb",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": []
+    },
+    {
+      "example": "ray_query",
+      "labels": [
+        "smoke",
+        "gpu",
+        "raytracing"
+      ],
+      "args": [],
+      "capabilities": [
+        "rayQuery",
+        "accelerationStructure"
+      ]
+    },
+    {
+      "example": "raytracing_basic",
+      "labels": [
+        "smoke",
+        "gpu",
+        "raytracing"
+      ],
+      "args": [],
+      "capabilities": [
+        "rayTracingPipeline",
+        "accelerationStructure"
+      ]
+    },
+    {
+      "example": "raytracing_callable",
+      "labels": [
+        "smoke",
+        "gpu",
+        "raytracing"
+      ],
+      "args": [],
+      "capabilities": [
+        "rayTracingPipeline",
+        "accelerationStructure"
+      ]
+    },
+    {
+      "example": "raytracing_reflections",
+      "labels": [
+        "smoke",
+        "gpu",
+        "raytracing"
+      ],
+      "args": [],
+      "capabilities": [
+        "rayTracingPipeline",
+        "accelerationStructure"
+      ]
+    },
+    {
+      "example": "raytracing_sbtdata",
+      "labels": [
+        "smoke",
+        "gpu",
+        "raytracing"
+      ],
+      "args": [],
+      "capabilities": [
+        "rayTracingPipeline",
+        "accelerationStructure"
+      ]
+    },
+    {
+      "example": "raytracing_shadows",
+      "labels": [
+        "smoke",
+        "gpu",
+        "raytracing"
+      ],
+      "args": [],
+      "capabilities": [
+        "rayTracingPipeline",
+        "accelerationStructure"
+      ]
+    },
+    {
+      "example": "scene_graph",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": [],
+      "assets": [
+        "assets/models/planet/planet.obj"
+      ]
+    },
+    {
+      "example": "shadow_mapping",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": []
+    },
+    {
+      "example": "simplest",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": [],
+      "golden": [
+        "tests/golden/simplest/frame.ppm"
+      ],
+      "golden_args": [
+        "--width",
+        "320",
+        "--height",
+        "240",
+        "--fixed-dt",
+        "0.016",
+        "--tolerance",
+        "2"
+      ],
+      "assets": [
+        "assets/textures/awesomeface.png"
+      ]
+    },
+    {
+      "example": "skeletal_animation",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": [],
+      "assets": [
+        "assets/models/vampire/dancing_vampire.dae"
+      ]
+    },
+    {
+      "example": "ssao",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": [],
+      "assets": [
+        "assets/fonts/Roboto-Medium.ttf",
+        "assets/models/sponza/sponza.gltf"
+      ]
+    },
+    {
+      "example": "stencil",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": [],
+      "assets": [
+        "assets/models/suzanne.gltf"
+      ]
+    },
+    {
+      "example": "subpasses",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": [],
+      "assets": [
+        "assets/models/samplebuilding.gltf",
+        "assets/models/samplebuilding_glass.gltf",
+        "assets/textures/colored_glass_rgba.ktx"
+      ]
+    },
+    {
+      "example": "terraintessellation",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": [],
+      "assets": [
+        "assets/fonts/Roboto-Medium.ttf",
+        "assets/models/sphere.gltf",
+        "assets/textures/skysphere_rgba.ktx",
+        "assets/textures/terrain_heightmap_r16.ktx",
+        "assets/textures/terrain_texturearray_rgba.ktx"
+      ]
+    },
+    {
+      "example": "tessellation",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": [],
+      "assets": [
+        "assets/models/deer.gltf"
+      ]
+    },
+    {
+      "example": "text_rendering",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": [],
+      "assets": [
+        "assets/fonts/Antonio-Bold.ttf"
+      ],
+      "capabilities": [
+        "freetype"
+      ]
+    },
+    {
+      "example": "texture",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": [],
+      "assets": [
+        "assets/textures/metalplate01_rgba.ktx"
+      ]
+    },
+    {
+      "example": "texture3d",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": []
+    },
+    {
+      "example": "texturearray",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": [],
+      "assets": [
+        "assets/models/sphere.gltf",
+        "assets/textures/texturearray_rgba.ktx"
+      ]
+    },
+    {
+      "example": "texturecubemap",
+      "labels": [
+        "smoke",
+        "gpu"
+      ],
+      "args": [],
+      "assets": [
+        "assets/models/cube.gltf",
+        "assets/models/sphere.gltf",
+        "assets/models/teapot.gltf",
+        "assets/textures/cubemap_yokohama_rgba.ktx"
+      ]
+    }
+  ]
+}

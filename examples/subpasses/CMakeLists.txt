@@ -9,3 +9,4 @@ add_render_example(subpasses test19.cpp
     shader/gbuffer_vert.hpp shader/gbuffer_frag.hpp
     shader/composition_vert.hpp shader/composition_frag.hpp
     shader/transparent_vert.hpp shader/transparent_frag.hpp)
+add_render_test(subpasses LABELS "smoke;gpu")

@@ -59,6 +59,11 @@
 #include "shader/compute_comp.hpp"
 #include "shader/screen_frag.hpp"
 #include "shader/screen_vert.hpp"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
+#include "GoldenCheck.h"
 
 namespace {
 
@@ -91,38 +96,7 @@ struct Options {
     float time = 25.0f;
     float speed = 100.0f;
     bool animate = false;
-    bool dump = false;
-    uint32_t dumpAfter = 2;
 };
-
-Options parseOptions(int argc, char **argv)
-{
-    Options options;
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        const bool hasValue = i + 1 < argc;
-        if (arg == "--size" && hasValue) {
-            options.size = static_cast<uint32_t>(std::stoul(argv[++i]));
-        } else if (arg == "--time" && hasValue) {
-            options.time = std::stof(argv[++i]);
-        } else if (arg == "--speed" && hasValue) {
-            options.speed = std::stof(argv[++i]);
-        } else if (arg == "--animate") {
-            options.animate = true;
-        } else if (arg == "--dump") {
-            options.dump = true;
-        } else if (arg == "--dump-after" && hasValue) {
-            options.dumpAfter = static_cast<uint32_t>(std::stoul(argv[++i]));
-        } else {
-            throw std::runtime_error("compute_shader: unknown argument " + arg);
-        }
-    }
-    if (options.size == 0 || options.size % kLocalSize != 0) {
-        throw std::runtime_error("compute_shader: --size must be a non-zero multiple of " +
-                                 std::to_string(kLocalSize));
-    }
-    return options;
-}
 
 DispatchSize makeDispatch(uint32_t size)
 {
@@ -166,14 +140,13 @@ std::shared_ptr<vk::Sampler> makeClampSampler(const std::shared_ptr<vk::Device> 
 
 } // namespace
 
-void test(int argc, char **argv)
+void test(const Options &options, const examples::RunOptions &run)
 {
-    const Options options = parseOptions(argc, argv);
     const uint32_t size = options.size;
     const DispatchSize dispatch = makeDispatch(size);
 
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 0.0f, 3.0f));
-    GLFWwindow window(800, 600, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
     auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
 
 
@@ -304,6 +277,7 @@ void test(int argc, char **argv)
         std::cout << "[compute_shader] reference check: max |gpu-cpu| = " << maxError << " over "
                   << probes.size() << " probe texels, t = " << options.time << "\n";
         // 1/1000 of a texel step is far below anything a wrong index produces.
+        examples::CurrentVerify().checkRange("cpu reference max|gpu-cpu|", maxError, 0.0, 1e-4);
         if (maxError > 1e-4f) {
             throw std::runtime_error("compute_shader: the compute output does not match the CPU reference");
         }
@@ -315,15 +289,17 @@ void test(int argc, char **argv)
     auto drawOp = std::make_shared<CmdOpDrawFrame>(screenPipeline);
     auto frameSync = std::make_shared<CmdSyncDevice>(computeAsset);
 
-    uint32_t framesRendered = 0;
-    bool dumpDone = false;
     float elapsed = 0.0f;
+    uint32_t dumpsWritten = 0;
+    examples::FrameRunner runner(run);
+    examples::GoldenCheck golden(run, "compute_shader");
 
-    while (!window.shouldClose()) {
+    while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
-        elapsed = currentTime;
+        elapsed = runner.frameTime(currentTime);
 
         if (!sequence->prepareFrame()) {
             continue;
@@ -350,8 +326,7 @@ void test(int argc, char **argv)
         sequence->endRecording();
         sequence->submitFrame();
 
-        ++framesRendered;
-        if (options.dump && !dumpDone && framesRendered >= options.dumpAfter) {
+        if (runner.dumpDue(runner.rendered())) {
             const vk::Extent2D extent = *mgr->getSwapChain()->getExtent2D();
             auto readback = ImageReadback(mgr->getLogicalDevice(), mgr->memoryProperties(),
                                           mgr->getMemoryAllocator(), mgr->getGraphicsQueue(),
@@ -373,29 +348,82 @@ void test(int argc, char **argv)
             imageRequest.layout = vk::ImageLayout::eGeneral;
             imageRequest.encoding = DumpEncoding::eColor;
 
-            const auto results = DumpImages(readback, {frameRequest, imageRequest}, "dump", 0);
+            const auto results = DumpImages(readback, {frameRequest, imageRequest}, run.dumpDir, 0);
             for (const DumpResult &result : results) {
                 std::cout << "[dump] " << result.path.string() << " mean=(" << result.meanColor.r << ","
                           << result.meanColor.g << "," << result.meanColor.b << ")\n";
             }
-            dumpDone = true;
-            (void)sequence->presentFrame();
-            break;
+            ++dumpsWritten;
         }
 
+        if (runner.goldenDue(runner.rendered())) {
+            const vk::Extent2D extent = *mgr->getSwapChain()->getExtent2D();
+            auto readback = ImageReadback(mgr->getLogicalDevice(), mgr->memoryProperties(),
+                                          mgr->getMemoryAllocator(), mgr->getGraphicsQueue(),
+                                          *mgr->getQueueFamilyIndices().graphicsFamily);
+
+            DumpRequest frameRequest;
+            frameRequest.label = "frame";
+            frameRequest.image = mgr->getSwapChain()->getImages()[sequence->getImageIndex()];
+            frameRequest.format = *mgr->getSwapChain()->getImageFormat();
+            frameRequest.extent = extent;
+            frameRequest.layout = vk::ImageLayout::ePresentSrcKHR;
+            frameRequest.encoding = DumpEncoding::eColor;
+
+            DumpRequest imageRequest;
+            imageRequest.label = "storage-image";
+            imageRequest.image = images[frame]->imageHandle();
+            imageRequest.format = imageSpec.format;
+            imageRequest.extent = vk::Extent2D(size, size);
+            imageRequest.layout = vk::ImageLayout::eGeneral;
+            imageRequest.encoding = DumpEncoding::eColor;
+
+            const std::vector<DumpRequest> requests = {frameRequest, imageRequest};
+            const auto results = DumpImages(readback, requests, golden.stagingDir(), 0);
+            for (size_t i = 0; i < results.size() && i < requests.size(); ++i) {
+                golden.evaluate(requests[i].label, results[i].path, examples::CurrentVerify());
+            }
+        }
         if (!sequence->presentFrame()) {
             continue;
         }
+        runner.onFramePresented();
+    }
+
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.dump) {
+        verify.check("capture written", dumpsWritten > 0, "batches=" + std::to_string(dumpsWritten));
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << " dumps=" << dumpsWritten << " size=" << size << "\n";
     }
 }
 
 int main(int argc, char **argv)
 {
-    try {
-        test(argc, argv);
+    return examples::RunMain(argc, argv, "compute_shader", [](examples::CommandLine &cli) {
+        Options options;
+        cli.onOption("--size", [&](const std::string &value) {
+            options.size = examples::ParseU32("--size", value, 1, 4096);
+        }, "计算图像边长（kLocalSize 的整数倍）", "N");
+        cli.onOption("--time", [&](const std::string &value) {
+            options.time = examples::ParseFloat("--time", value, -1.0e6f, 1.0e6f);
+        }, "静态时间参数", "S");
+        cli.onOption("--speed", [&](const std::string &value) {
+            options.speed = examples::ParseFloat("--speed", value, -1.0e6f, 1.0e6f);
+        }, "时间滚动速度", "S");
+        cli.onFlag("--animate", [&]() { options.animate = true; }, "按墙钟时间推进");
+        const examples::RunOptions &run = cli.parse();
+        if (options.size % kLocalSize != 0) {
+            throw std::runtime_error("compute_shader: --size must be a multiple of " + std::to_string(kLocalSize));
+        }
+        test(options, run);
         return 0;
-    } catch (const std::exception &error) {
-        std::cerr << error.what() << "\n";
-        return 1;
-    }
+    });
 }

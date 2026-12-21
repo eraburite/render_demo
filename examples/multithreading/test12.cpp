@@ -32,6 +32,10 @@
 
 #include "shader/cube_frag.hpp"
 #include "shader/cube_vert.hpp"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 
 namespace {
 
@@ -167,16 +171,13 @@ private:
 
 } // namespace
 
-void test(int argc, char **argv)
+void test(const examples::RunOptions &run)
 {
-    (void)argc;
-    (void)argv;
-
     const uint32_t threadCount = chooseThreadCount();
     const uint32_t objectsPerThread = (kObjectCount + threadCount - 1) / threadCount;
 
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 0.0f, 20.0f));
-    GLFWwindow window(1280, 720, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
     auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
 
     // One cube geometry, shared (uploaded) by every per-thread asset.
@@ -272,11 +273,13 @@ void test(int argc, char **argv)
     std::cout << "[multithreading] " << threadCount << " worker threads, " << kObjectCount << " objects, "
               << objectsPerThread << " matrix slots per thread\n";
 
-    uint32_t frames = 0;
-    while (!window.shouldClose()) {
+    examples::FrameRunner runner(run);
+    while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
+        currentTime = runner.frameTime(currentTime);
 
         if (!sequence->prepareFrame()) {
             continue;
@@ -349,29 +352,41 @@ void test(int argc, char **argv)
         sequence->endRecording();
         sequence->submitFrame();
 
-        if (frames % 120 == 0) {
+        if (runner.rendered() % 120 == 0) {
             uint32_t totalVisible = 0;
             for (uint32_t count : visibleCounts) {
                 totalVisible += count;
             }
-            std::cout << "[multithreading] frame " << frames << ": " << totalVisible << "/" << kObjectCount
-                      << " objects survived frustum culling\n";
+            std::cout << "[multithreading] frame " << runner.rendered() << ": " << totalVisible << "/"
+                      << kObjectCount << " objects survived frustum culling\n";
         }
 
         if (!sequence->presentFrame()) {
             continue;
         }
-        ++frames;
+        runner.onFramePresented();
+    }
+
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << " threads=" << threadCount
+                  << " objects=" << kObjectCount << "\n";
     }
 }
 
 int main(int argc, char **argv)
 {
-    try {
-        test(argc, argv);
+    return examples::RunMain(argc, argv, "multithreading", [](examples::CommandLine &cli) {
+        examples::RunOptions run = cli.parse();
+        if (!run.widthSet) run.width = 1280;
+        if (!run.heightSet) run.height = 720;
+        test(run);
         return 0;
-    } catch (const std::exception &e) {
-        std::cerr << e.what() << "\n";
-        return 1;
-    }
+    });
 }

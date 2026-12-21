@@ -47,7 +47,7 @@ void GLFWwindow::scrollCallback(GLFWwindow *window, double xoffset, double yoffs
     }
 }
 
-GLFWwindow::GLFWwindow(uint32_t width, uint32_t height, std::shared_ptr<Camera> camera) :
+GLFWwindow::GLFWwindow(uint32_t width, uint32_t height, std::shared_ptr<Camera> camera, bool hidden) :
     m_camera(std::move(camera)),
     m_interaction(m_camera, FirstPersonCameraController::Bindings{GLFW_KEY_W, GLFW_KEY_S, GLFW_KEY_A, GLFW_KEY_D})
 {
@@ -55,6 +55,7 @@ GLFWwindow::GLFWwindow(uint32_t width, uint32_t height, std::shared_ptr<Camera> 
         throw std::runtime_error("failed to initialize GLFW!");
     }
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+    glfwWindowHint(GLFW_VISIBLE, hidden ? GLFW_FALSE : GLFW_TRUE);
 
     m_window = glfwCreateWindow(static_cast<int>(width), static_cast<int>(height), "Vulkan", nullptr, nullptr);
     if (m_window == nullptr) {

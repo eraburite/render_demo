@@ -6,3 +6,4 @@ vulkan_compile_shader(INFILE shader/light.frag OUTFILE shader/light_frag.hpp NAM
 add_render_example(area_lights test35.cpp
     shader/plane_vert.hpp shader/plane_frag.hpp
     shader/light_vert.hpp shader/light_frag.hpp)
+add_render_test(area_lights LABELS "smoke;gpu")

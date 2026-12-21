@@ -19,7 +19,7 @@ class Camera;
 // instance and before glfwTerminate().
 class GLFWwindow : public IUnifiedWindow {
 public:
-    GLFWwindow(uint32_t width, uint32_t height, std::shared_ptr<Camera> camera);
+    GLFWwindow(uint32_t width, uint32_t height, std::shared_ptr<Camera> camera, bool hidden = false);
     ~GLFWwindow() override;
 
     std::vector<const char *> QueryRequiredExtensions() override;

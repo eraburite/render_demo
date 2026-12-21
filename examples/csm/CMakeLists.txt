@@ -6,3 +6,4 @@ vulkan_compile_shader(INFILE shader/depth.frag OUTFILE shader/depth_frag.hpp NAM
 
 add_render_example(csm test26.cpp
     shader/csm_vert.hpp shader/csm_frag.hpp shader/depth_vert.hpp shader/depth_geom.hpp shader/depth_frag.hpp)
+add_render_test(csm LABELS "smoke;gpu")

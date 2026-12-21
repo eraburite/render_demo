@@ -33,6 +33,10 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include "Camera.h"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 #include "GLFWwindow.h"
 #include "ImageDump.h"
 #include "ImageReadback.h"
@@ -46,42 +50,8 @@ namespace {
 
 struct Options {
     bool selfTest = false;
-    bool verify = false;
-    bool dump = false;
-    bool stats = false;
-    uint32_t frames = 60;
-    uint32_t dumpAfter = 1;
 };
 
-Options parseOptions(int argc, char **argv)
-{
-    Options options;
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        const auto nextValue = [&](const char *name) {
-            if (i + 1 >= argc) {
-                throw std::runtime_error(std::string("missing value for ") + name);
-            }
-            return argv[++i];
-        };
-        if (arg == "--self-test") {
-            options.selfTest = true;
-        } else if (arg == "--verify") {
-            options.verify = true;
-        } else if (arg == "--dump") {
-            options.dump = true;
-        } else if (arg == "--stats") {
-            options.stats = true;
-        } else if (arg == "--frames") {
-            options.frames = static_cast<uint32_t>(std::stoul(nextValue("--frames")));
-        } else if (arg == "--dump-after") {
-            options.dumpAfter = static_cast<uint32_t>(std::stoul(nextValue("--dump-after")));
-        } else {
-            throw std::runtime_error("unknown argument: " + arg);
-        }
-    }
-    return options;
-}
 
 struct CameraProperties {
     glm::mat4 viewInverse;
@@ -154,11 +124,11 @@ int runSelfTest()
     return failures == 0 ? 0 : 1;
 }
 
-void render(const Options &options)
+void render(const Options &options, const examples::RunOptions &run)
 {
     auto camera = std::make_shared<Camera>(kCameraPosition);
     camera->setFovDegrees(45.0f);
-    GLFWwindow window(900, 640, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
 
     // No ray tracing capability flags at all: this example must run on a device
     // that supports none of the ray tracing extensions.  The swapchain format is
@@ -280,22 +250,24 @@ void render(const Options &options)
     device.updateDescriptorSets(static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
 
     auto sequence = mgr->DrawFrameSequence();
-    uint32_t framesRendered = 0;
-    bool dumpDone = false;
+    uint32_t dumpsWritten = 0;
     bool verifyDone = false;
     int verifyStage = 0;
     std::vector<uint8_t> litFrame;
     bool shadowsEnabled = true;
     float changedFraction = 0.0f;
     float meanShadowDepth = 0.0f;
+    examples::FrameRunner runner(run);
 
     const uint32_t groupCountX = (extent.width + 7) / 8;
     const uint32_t groupCountY = (extent.height + 7) / 8;
 
-    while (!window.shouldClose()) {
+    while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
+        currentTime = runner.frameTime(currentTime);
         if (!sequence->prepareFrame()) {
             continue;
         }
@@ -323,12 +295,11 @@ void render(const Options &options)
         });
         sequence->endRecording();
         sequence->submitFrame();
-        ++framesRendered;
 
         ImageReadback readback(mgr->getLogicalDevice(), memProps, mgr->getMemoryAllocator(),
                                mgr->getGraphicsQueue(), queueFamily);
 
-        if (options.verify && !verifyDone) {
+        if (run.verify && !verifyDone) {
             const ImageReadback::Capture capture =
                 readback.capture(storage.image(), swapFormat, frameExtent, vk::ImageLayout::eGeneral);
             const bool bgra = IsBgraFormat(swapFormat);
@@ -374,25 +345,23 @@ void render(const Options &options)
                 meanShadowDepth = changed == 0 ? 0.0f : static_cast<float>(sumChanged / static_cast<double>(changed));
                 const float darkerShare = changed == 0 ? 0.0f
                                                        : static_cast<float>(darker) / static_cast<float>(changed);
-                std::cout << "[verify] shadows-on vs off: meanAll=" << meanDifference
-                          << " changedFraction=" << changedFraction << " meanShadowDepth=" << meanShadowDepth
-                          << " darkerShare=" << darkerShare << "\n";
+                auto &verify = examples::CurrentVerify();
+                // A/B comparison of the same frame with the shadow march on and
+                // off: enough pixels must change, by a clear depth, and (almost)
+                // none may brighten.
+                verify.checkRange("shadowed pixel fraction", changedFraction, 0.01, 1.0,
+                                  "changed=" + std::to_string(changed) + " meanShadowDepth=" +
+                                      std::to_string(meanShadowDepth));
+                verify.checkRange("mean shadow depth", meanShadowDepth, 20.0, 255.0,
+                                  "changedFraction=" + std::to_string(changedFraction));
+                verify.checkRange("darker share of changed pixels", darkerShare, 0.95, 1.0,
+                                  "meanAll=" + std::to_string(meanDifference));
                 verifyDone = true;
-
-                if (changedFraction < 0.01f) {
-                    throw std::runtime_error("compute_raytracing: the shadow march changed too few pixels");
-                }
-                if (meanShadowDepth < 20.0f) {
-                    throw std::runtime_error("compute_raytracing: the shadowed pixels are barely darker");
-                }
-                if (darkerShare < 0.95f) {
-                    throw std::runtime_error("compute_raytracing: shadow rays brightened part of the frame");
-                }
             }
         }
 
-        const bool verifyBlocksDump = options.verify && !verifyDone;
-        if (options.dump && !dumpDone && !verifyBlocksDump && framesRendered >= options.dumpAfter) {
+        const bool verifyBlocksDump = run.verify && !verifyDone;
+        if (!verifyBlocksDump && runner.dumpDue(runner.rendered())) {
             DumpRequest request;
             request.label = "compute-raytracing";
             request.image = mgr->getSwapChain()->getImages()[sequence->getImageIndex()];
@@ -400,27 +369,35 @@ void render(const Options &options)
             request.extent = frameExtent;
             request.layout = vk::ImageLayout::ePresentSrcKHR;
             request.encoding = DumpEncoding::eColor;
-            for (const DumpResult &result : DumpImages(readback, {request}, "dump", 0)) {
+            for (const DumpResult &result : DumpImages(readback, {request}, run.dumpDir, 0)) {
                 std::cout << "[dump] " << result.path.string() << " mean=(" << result.meanColor.r << ","
                           << result.meanColor.g << "," << result.meanColor.b << ")\n";
             }
-            dumpDone = true;
-            if (!sequence->presentFrame()) {
-                continue;
-            }
-            break;
+            ++dumpsWritten;
         }
 
         if (!sequence->presentFrame()) {
             continue;
         }
-        if (framesRendered >= options.frames) {
-            break;
-        }
+        runner.onFramePresented();
     }
 
-    if (options.stats) {
-        std::cout << "[stats] frames=" << framesRendered << " dispatch=" << groupCountX << "x" << groupCountY
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.dump) {
+        verify.check("capture written", dumpsWritten > 0, "batches=" + std::to_string(dumpsWritten));
+    }
+    if (run.verify && !verifyDone) {
+        verify.check("two-pass shadow verification completed", false,
+                     "--verify needs at least two frames (rendered=" + std::to_string(runner.rendered()) + ")");
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << " dispatch=" << groupCountX << "x" << groupCountY
                   << " changedFraction=" << changedFraction << " meanShadowDepth=" << meanShadowDepth << "\n";
     }
 
@@ -439,15 +416,14 @@ void render(const Options &options)
 
 int main(int argc, char **argv)
 {
-    try {
-        const Options options = parseOptions(argc, argv);
+    return examples::RunMain(argc, argv, "compute_raytracing", [](examples::CommandLine &cli) {
+        Options options;
+        cli.onFlag("--self-test", [&]() { options.selfTest = true; }, "运行纯 CPU 自检后退出");
+        const examples::RunOptions &run = cli.parse();
         if (options.selfTest) {
             return runSelfTest();
         }
-        render(options);
+        render(options, run);
         return 0;
-    } catch (const std::exception &error) {
-        std::cerr << "compute_raytracing: " << error.what() << "\n";
-        return 1;
-    }
+    });
 }

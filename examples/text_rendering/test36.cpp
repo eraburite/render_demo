@@ -53,6 +53,10 @@
 
 #include "shader/text_frag.hpp"
 #include "shader/text_vert.hpp"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 
 namespace {
 
@@ -116,57 +120,7 @@ struct Options {
     std::optional<glm::vec3> color;
     bool copyright = true;
     bool blend = true;
-    bool stats = false;
-    bool verify = false;
-    bool dump = false;
-    uint32_t dumpAfter = 3;
 };
-
-Options parseOptions(int argc, char **argv)
-{
-    Options options;
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        const bool hasValue = i + 1 < argc;
-        if (arg == "--font" && hasValue) {
-            options.font = argv[++i];
-        } else if (arg == "--size" && hasValue) {
-            options.fontSize = static_cast<uint32_t>(std::stoul(argv[++i]));
-        } else if (arg == "--atlas-width" && hasValue) {
-            options.atlasWidth = static_cast<uint32_t>(std::stoul(argv[++i]));
-        } else if (arg == "--text" && hasValue) {
-            options.text = std::string(argv[++i]);
-        } else if (arg == "--scale" && hasValue) {
-            options.scale = std::stof(argv[++i]);
-        } else if (arg == "--x" && hasValue) {
-            options.x = std::stof(argv[++i]);
-        } else if (arg == "--y" && hasValue) {
-            options.y = std::stof(argv[++i]);
-        } else if (arg == "--color" && i + 3 < argc) {
-            const glm::vec3 color(std::stof(argv[i + 1]), std::stof(argv[i + 2]), std::stof(argv[i + 3]));
-            options.color = color;
-            i += 3;
-        } else if (arg == "--no-copyright") {
-            options.copyright = false;
-        } else if (arg == "--no-blend") {
-            options.blend = false;
-        } else if (arg == "--stats") {
-            options.stats = true;
-        } else if (arg == "--verify") {
-            options.verify = true;
-        } else if (arg == "--dump") {
-            options.dump = true;
-        } else if (arg == "--dump-after" && hasValue) {
-            options.dumpAfter = static_cast<uint32_t>(std::stoul(argv[++i]));
-        } else {
-            throw std::runtime_error("text_rendering: unknown argument " + arg);
-        }
-    }
-    if (options.fontSize == 0 || options.fontSize > 512) {
-        throw std::runtime_error("text_rendering: --size must be in 1..512");
-    }
-    return options;
-}
 
 // The reference's two lines, verbatim (same strings, positions, scales, colours).
 std::vector<TextRun> makeRuns(const Options &options)
@@ -372,9 +326,8 @@ void printStats(const FontAtlas &atlas, const Layout &layout, const std::vector<
 
 } // namespace
 
-void test(int argc, char **argv)
+void test(const Options &options, const examples::RunOptions &run)
 {
-    const Options options = parseOptions(argc, argv);
     const std::vector<TextRun> runs = makeRuns(options);
 
     // The atlas is built once on the CPU: FreeType is not needed afterwards.
@@ -387,7 +340,7 @@ void test(int argc, char **argv)
     printStats(atlas, layout, runs);
 
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 0.0f, 3.0f)); // unused, the window requires one
-    GLFWwindow window(1280, 720, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
     auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
 
     const vk::Extent2D initialExtent = *mgr->getSwapChain()->getExtent2D();
@@ -452,20 +405,16 @@ void test(int argc, char **argv)
     // The instance buffer is the only thing standing between the CPU layout and
     // the GPU; reading it back turns "nothing on screen" into "the buffer is
     // zero" or "the buffer is fine, look at the shader".
-    if (options.verify) {
+    if (run.verify) {
+        auto &verify = examples::CurrentVerify();
         const size_t expectedBytes = layout.quads.size() * sizeof(GlyphQuad);
         const auto bytes = upload->ReadBack(asset, ResourceKey::make_key(ResourceId(2, 0), 0u), expectedBytes);
-        if (bytes.size() < expectedBytes) {
-            throw std::runtime_error("text_rendering: instance buffer readback returned no data");
-        }
-        const bool same = std::memcmp(bytes.data(), layout.quads.data(), expectedBytes) == 0;
-        const auto *gpuQuads = reinterpret_cast<const GlyphQuad *>(bytes.data());
-        std::cout << "[verify] instance buffer " << expectedBytes << " B, equals CPU layout: " << (same ? "yes" : "NO")
-                  << "; quad[0] rect=(" << gpuQuads[0].rect.x << "," << gpuQuads[0].rect.y << ","
-                  << gpuQuads[0].rect.z << "," << gpuQuads[0].rect.w << ") uv=(" << gpuQuads[0].uv.x << ","
-                  << gpuQuads[0].uv.y << "," << gpuQuads[0].uv.z << "," << gpuQuads[0].uv.w << ")\n";
-        if (!same) {
-            throw std::runtime_error("text_rendering: the instance buffer does not match the CPU layout");
+        verify.check("instance buffer readback size", bytes.size() >= expectedBytes,
+                     std::to_string(bytes.size()) + " / " + std::to_string(expectedBytes) + " B");
+        if (bytes.size() >= expectedBytes) {
+            const bool same = std::memcmp(bytes.data(), layout.quads.data(), expectedBytes) == 0;
+            verify.check("instance buffer equals CPU layout", same,
+                         std::to_string(expectedBytes) + " B in " + std::to_string(layout.quads.size()) + " quads");
         }
     }
 
@@ -473,12 +422,14 @@ void test(int argc, char **argv)
     auto draw = std::make_shared<CmdOpDrawFrame>(pipeline);
     auto frameSync = std::make_shared<CmdSyncDevice>(asset);
 
-    uint32_t framesRendered = 0;
-    bool dumpDone = false;
-    while (!window.shouldClose()) {
+    uint32_t dumpsWritten = 0;
+    examples::FrameRunner runner(run);
+    while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
+        currentTime = runner.frameTime(currentTime);
 
         if (!sequence->prepareFrame()) {
             continue;
@@ -509,8 +460,7 @@ void test(int argc, char **argv)
         sequence->endRecording();
         sequence->submitFrame();
 
-        ++framesRendered;
-        if (options.dump && !dumpDone && framesRendered >= options.dumpAfter) {
+        if (runner.dumpDue(runner.rendered())) {
             auto readback = ImageReadback(mgr->getLogicalDevice(), mgr->memoryProperties(),
                                           mgr->getMemoryAllocator(), mgr->getGraphicsQueue(),
                                           *mgr->getQueueFamilyIndices().graphicsFamily);
@@ -546,7 +496,7 @@ void test(int argc, char **argv)
             atlasRequest.layout = vk::ImageLayout::eShaderReadOnlyOptimal;
             atlasRequest.encoding = DumpEncoding::eCoverage;
 
-            const auto results = DumpImages(readback, {frameRequest, atlasRequest}, "dump", 0);
+            const auto results = DumpImages(readback, {frameRequest, atlasRequest}, run.dumpDir, 0);
             for (const DumpResult &result : results) {
                 std::cout << "[dump] " << result.path.string() << " mean=(" << result.meanColor.r << ","
                           << result.meanColor.g << "," << result.meanColor.b << ")\n";
@@ -564,34 +514,70 @@ void test(int argc, char **argv)
                 const int dx1 = std::abs(expected.z - measured.z);
                 const int dy1 = std::abs(expected.w - measured.w);
                 const int worst = std::max({dx0, dy0, dx1, dy1});
-                std::cout << "[verify] ink box expected (" << expected.x << "," << expected.y << ")-(" << expected.z
-                          << "," << expected.w << "), measured (" << measured.x << "," << measured.y << ")-("
-                          << measured.z << "," << measured.w << "), worst edge delta " << worst << " px\n";
-                if (worst > 2) {
-                    throw std::runtime_error("text_rendering: rendered ink box does not match the layout");
-                }
+                examples::CurrentVerify().checkRange(
+                    "rendered ink box matches layout", worst, 0.0, 2.0,
+                    "expected(" + std::to_string(expected.x) + "," + std::to_string(expected.y) + ")-(" +
+                        std::to_string(expected.z) + "," + std::to_string(expected.w) + ") measured(" +
+                        std::to_string(measured.x) + "," + std::to_string(measured.y) + ")-(" +
+                        std::to_string(measured.z) + "," + std::to_string(measured.w) + ") worst edge delta " +
+                        std::to_string(worst) + " px");
             }
 
-            dumpDone = true;
-            if (!sequence->presentFrame()) {
-                continue;
-            }
-            break;
+            ++dumpsWritten;
         }
 
         if (!sequence->presentFrame()) {
             continue;
         }
+        runner.onFramePresented();
+    }
+
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.dump) {
+        verify.check("capture written", dumpsWritten > 0, "batches=" + std::to_string(dumpsWritten));
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << " glyphs=" << layout.quads.size()
+                  << " dumps=" << dumpsWritten << "\n";
     }
 }
 
 int main(int argc, char **argv)
 {
-    try {
-        test(argc, argv);
+    return examples::RunMain(argc, argv, "text_rendering", [](examples::CommandLine &cli) {
+        Options options;
+        cli.onOption("--font", [&](const std::string &value) { options.font = value; }, "字体路径", "PATH");
+        cli.onOption("--size", [&](const std::string &value) {
+            options.fontSize = examples::ParseU32("--size", value, 1, 512);
+        }, "字号 1..512", "N");
+        cli.onOption("--atlas-width", [&](const std::string &value) {
+            options.atlasWidth = examples::ParseU32("--atlas-width", value, 0, 4096);
+        }, "图集宽度（0=自动）", "N");
+        cli.onOption("--text", [&](const std::string &value) { options.text = value; }, "自定义样本文本", "STR");
+        cli.onOption("--scale", [&](const std::string &value) {
+            options.scale = examples::ParseFloat("--scale", value, 0.01f, 100.0f);
+        }, "文本缩放", "S");
+        cli.onOption("--x", [&](const std::string &value) {
+            options.x = examples::ParseFloat("--x", value, -10000.0f, 10000.0f);
+        }, "文本 x 像素坐标", "PIX");
+        cli.onOption("--y", [&](const std::string &value) {
+            options.y = examples::ParseFloat("--y", value, -10000.0f, 10000.0f);
+        }, "文本 y 像素坐标", "PIX");
+        cli.onValues("--color", 3, [&](const std::vector<std::string> &values) {
+            options.color = glm::vec3(examples::ParseFloat("--color r", values[0], 0.0f, 100.0f),
+                                      examples::ParseFloat("--color g", values[1], 0.0f, 100.0f),
+                                      examples::ParseFloat("--color b", values[2], 0.0f, 100.0f));
+        }, "文本颜色 R G B", "R G B");
+        cli.onFlag("--no-copyright", [&]() { options.copyright = false; }, "移除版权行");
+        cli.onFlag("--no-blend", [&]() { options.blend = false; }, "关闭混合");
+        const examples::RunOptions &run = cli.parse();
+        test(options, run);
         return 0;
-    } catch (const std::exception &error) {
-        std::cerr << error.what() << "\n";
-        return 1;
-    }
+    });
 }

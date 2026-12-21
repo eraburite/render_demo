@@ -35,6 +35,10 @@
 #include "shader/reflect_vert.hpp"
 #include "shader/skybox_frag.hpp"
 #include "shader/skybox_vert.hpp"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 
 namespace {
 
@@ -113,13 +117,11 @@ struct ReflectiveObject {
 
 } // namespace
 
-void test(int argc, char **argv)
+void test(const examples::RunOptions &run)
 {
-    (void)argc;
-    (void)argv;
 
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 1.0f, 6.5f), glm::vec3(0.0f, 1.0f, 0.0f), -90.0f, -8.0f);
-    GLFWwindow window(1024, 768, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
     auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
 
     // ----- Assets ---------------------------------------------------------
@@ -233,10 +235,13 @@ void test(int argc, char **argv)
     // even when the process is terminated from the outside.
     std::cout.flush();
 
-    while (!window.shouldClose()) {
+    examples::FrameRunner runner(run);
+    while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
+        currentTime = runner.frameTime(currentTime);
 
         if (window.anyPressed({GLFW_KEY_EQUAL, GLFW_KEY_KP_ADD})) {
             lodBias = std::min(lodBias + 0.5f, 8.0f);
@@ -288,16 +293,28 @@ void test(int argc, char **argv)
         if (!sequence->presentFrame()) {
             continue;
         }
+        runner.onFramePresented();
+    }
+
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << "\n";
     }
 }
 
 int main(int argc, char **argv)
 {
-    try {
-        test(argc, argv);
+    return examples::RunMain(argc, argv, "texturecubemap", [](examples::CommandLine &cli) {
+        examples::RunOptions run = cli.parse();
+        if (!run.widthSet) run.width = 1024;
+        if (!run.heightSet) run.height = 768;
+        test(run);
         return 0;
-    } catch (const std::exception &e) {
-        std::cerr << e.what() << "\n";
-        return 1;
-    }
+    });
 }

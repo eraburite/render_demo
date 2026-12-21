@@ -7,3 +7,4 @@ vulkan_compile_shader(INFILE shader/point_shadow.frag OUTFILE shader/point_shado
 add_render_example(point_shadow test31.cpp
     shader/depth_vert.hpp shader/depth_geom.hpp shader/depth_frag.hpp
     shader/point_shadow_vert.hpp shader/point_shadow_frag.hpp)
+add_render_test(point_shadow LABELS "smoke;gpu")

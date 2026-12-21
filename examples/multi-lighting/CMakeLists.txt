@@ -5,3 +5,4 @@ vulkan_compile_shader(INFILE shader/light_cube.frag OUTFILE shader/light_cube_fr
 add_render_example(multi-lighting test2.cpp
     shader/lighting_vert.hpp shader/lighting_frag.hpp
     shader/light_cube_vert.hpp shader/light_cube_frag.hpp)
+add_render_test(multi-lighting LABELS "smoke;gpu")

@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 #include <memory>
 #include <vector>
 #include <vulkan/vulkan.hpp>
@@ -16,6 +17,14 @@ public:
     std::vector<const char *> getRequiredLayerNames() const;
     std::vector<const char *> getRequiredExtensions() const;
     VkValidationFeaturesEXT &getValidationFeatures();
+
+    // Machine-readable validation counts for the test harness (DESIGN.md 33 /
+    // test framework P3).  The debug callback increments these atomically as
+    // messages arrive; the counters are process-wide because one instance owns
+    // one debug messenger at a time.
+    static void resetValidationCounts();
+    static uint32_t validationErrorCount();
+    static uint32_t validationWarningCount();
 
 private:
     bool checkValidationFeatureSupport(const char *layerName) const;

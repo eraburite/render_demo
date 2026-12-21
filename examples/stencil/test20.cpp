@@ -53,6 +53,10 @@
 #include "shader/outline_vert.hpp"
 #include "shader/toon_frag.hpp"
 #include "shader/toon_vert.hpp"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 
 namespace {
 
@@ -142,42 +146,26 @@ size_t countOutlinePixels(const std::vector<uint8_t> &rgb)
 
 } // namespace
 
-void test(int argc, char **argv)
-{
-    bool dumpOnce = false;
+struct Options {
     bool noFill = false;
     bool clearMid = false;
     uint32_t fillRef = 1;
     uint32_t outlineRef = 1;
-    uint32_t resizeAfter = 0;
-    uint32_t dumpAfter = 0;
     float outlineWidth = 0.035f;
     std::string modelPath = PROJECT_ROOT_PATH "/assets/models/suzanne.gltf";
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        if (arg == "--dump") {
-            dumpOnce = true;
-        } else if (arg == "--model" && i + 1 < argc) {
-            modelPath = argv[++i];
-        } else if (arg == "--no-fill") {
-            noFill = true;
-        } else if (arg == "--clear-mid") {
-            clearMid = true;
-        } else if (arg == "--fill-ref" && i + 1 < argc) {
-            fillRef = static_cast<uint32_t>(std::stoul(argv[++i]));
-        } else if (arg == "--ref" && i + 1 < argc) {
-            outlineRef = static_cast<uint32_t>(std::stoul(argv[++i]));
-        } else if (arg == "--width" && i + 1 < argc) {
-            outlineWidth = std::stof(argv[++i]);
-        } else if (arg == "--resize-after" && i + 1 < argc) {
-            resizeAfter = static_cast<uint32_t>(std::stoul(argv[++i]));
-        } else if (arg == "--dump-after" && i + 1 < argc) {
-            dumpAfter = static_cast<uint32_t>(std::stoul(argv[++i]));
-        }
-    }
+};
+
+void test(const Options &options, const examples::RunOptions &run)
+{
+    bool noFill = options.noFill;
+    bool clearMid = options.clearMid;
+    uint32_t fillRef = options.fillRef;
+    uint32_t outlineRef = options.outlineRef;
+    float outlineWidth = options.outlineWidth;
+    std::string modelPath = options.modelPath;
 
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 0.15f, 3.8f));
-    GLFWwindow window(1280, 720, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
     auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
 
     // ---- geometry ---------------------------------------------------------
@@ -297,26 +285,20 @@ void test(int argc, char **argv)
     std::cout << "[stencil] keys: F toggle stencil write, C toggle mid-pass clear, "
                  "+/- outline width, R cycle outline reference" << std::endl;
 
-    bool dumpPending = false;
-    bool dumpDone = false;
-    uint32_t renderedFrames = 0;
-    bool resizeRequested = false;
+    uint32_t dumpsWritten = 0;
     uint64_t attachmentGeneration = renderPass->attachmentGeneration();
 
     const glm::mat4 model = glm::rotate(
         glm::rotate(glm::mat4(1.0f), glm::radians(-18.0f), glm::vec3(0.0f, 1.0f, 0.0f)),
         glm::radians(8.0f), glm::vec3(1.0f, 0.0f, 0.0f));
 
-    while (!window.shouldClose()) {
+    examples::FrameRunner runner(run);
+    while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
-
-        if (resizeAfter != 0 && !resizeRequested && renderedFrames >= resizeAfter) {
-            resizeRequested = true;
-            window.resize(1024, 600);
-            std::cout << "[stencil] requested resize to 1024x600" << std::endl;
-        }
+        currentTime = runner.frameTime(currentTime);
 
         if (window.keyPressed(GLFW_KEY_F)) {
             noFill = !noFill;
@@ -351,10 +333,6 @@ void test(int argc, char **argv)
             std::cout << "[stencil] attachments rebuilt; depth-stencil extent " << extent.width << "x"
                       << extent.height << std::endl;
         }
-        if (dumpOnce && !dumpDone && !dumpPending && renderedFrames >= dumpAfter) {
-            dumpPending = true;
-        }
-
         const CameraMatrix cameraMatrix = MakeCameraMatrix(*camera, extent);
         StencilOutlineUbo ubo{};
         ubo.view = cameraMatrix.view;
@@ -376,7 +354,7 @@ void test(int argc, char **argv)
         sequence->endRecording();
         sequence->submitFrame();
 
-        if (dumpPending) {
+        if (runner.dumpDue(runner.rendered())) {
             ImageReadback readback(mgr->getLogicalDevice(), mgr->memoryProperties(),
                                    mgr->getMemoryAllocator(), mgr->getGraphicsQueue(),
                                    *mgr->getQueueFamilyIndices().graphicsFamily);
@@ -396,7 +374,7 @@ void test(int argc, char **argv)
             frameRequest.layout = vk::ImageLayout::ePresentSrcKHR;
             frameRequest.encoding = DumpEncoding::eColor;
             requests.push_back(frameRequest);
-            const auto results = DumpImages(readback, requests, "dump", 0);
+            const auto results = DumpImages(readback, requests, run.dumpDir, 0);
             for (const auto &result : results) {
                 std::cout << "[dump] " << result.path.string() << " coverage=" << result.alphaCoverage
                           << " mean=(" << result.meanColor.r << "," << result.meanColor.g << ","
@@ -425,7 +403,10 @@ void test(int argc, char **argv)
                 "fill reference " + std::to_string(fillRef),
                 "fill write mask " + std::to_string(fillDynamic->writeMask()),
             };
-            WritePpmRgb8("dump/0001_stencil-mask.ppm", extent.width, extent.height, maskRgb, maskComments);
+            const std::filesystem::path maskPath = run.dumpDir / "0001_stencil-mask.ppm";
+            std::error_code maskError;
+            std::filesystem::create_directories(run.dumpDir, maskError);
+            WritePpmRgb8(maskPath, extent.width, extent.height, maskRgb, maskComments);
             std::cout << "[stencil] marked texels " << marked << "/" << texelCount << " (fraction "
                       << (texelCount ? static_cast<double>(marked) / texelCount : 0.0) << ")" << std::endl;
             const size_t outlinePixels = countOutlinePixels(results[0].rgb8);
@@ -433,27 +414,52 @@ void test(int argc, char **argv)
                       << (texelCount ? static_cast<double>(outlinePixels) / texelCount : 0.0) << ")"
                       << std::endl;
 
-            dumpPending = false;
-            dumpDone = true;
+            ++dumpsWritten;
         }
 
         if (!sequence->presentFrame()) {
             continue;
         }
-        ++renderedFrames;
-        if (dumpOnce && dumpDone) {
-            break;
-        }
+        runner.onFramePresented();
+    }
+
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.dump) {
+        verify.check("capture written", dumpsWritten > 0, "batches=" + std::to_string(dumpsWritten));
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << "\n";
     }
 }
 
 int main(int argc, char **argv)
 {
-    try {
-        test(argc, argv);
+    return examples::RunMain(argc, argv, "stencil", [](examples::CommandLine &cli) {
+        Options options;
+        cli.onFlag("--no-fill", [&]() { options.noFill = true; }, "关闭填充写入");
+        cli.onFlag("--clear-mid", [&]() { options.clearMid = true; }, "在 pass 中途清空模板");
+        cli.onOption("--fill-ref", [&](const std::string &value) {
+            options.fillRef = examples::ParseU32("--fill-ref", value, 0, 255);
+        }, "填充模板参考值（默认 1）", "N");
+        cli.onOption("--ref", [&](const std::string &value) {
+            options.outlineRef = examples::ParseU32("--ref", value, 0, 255);
+        }, "描边模板参考值（默认 1）", "N");
+        cli.onOption("--outline-width", [&](const std::string &value) {
+            options.outlineWidth = examples::ParseFloat("--outline-width", value, 0.0f, 1.0e30f);
+        }, "描边宽度（原 --width，默认 0.035）", "F");
+        cli.onOption("--model", [&](const std::string &value) { options.modelPath = value; },
+                     "模型路径（默认 assets/models/suzanne.gltf）", "PATH");
+        examples::RunOptions run = cli.parse();
+        if (!run.widthSet) run.width = 1280;
+        if (!run.heightSet) run.height = 720;
+        if (run.dump && !run.dumpAfterSet) run.dumpAfter = 1;
+        test(options, run);
         return 0;
-    } catch (const std::exception &e) {
-        std::cerr << e.what() << "\n";
-        return 1;
-    }
+    });
 }

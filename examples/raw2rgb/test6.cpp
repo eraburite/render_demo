@@ -48,6 +48,10 @@
 
 #include "shader/raw2rgb_v2_comp.hpp"
 #include "shader/rawunpack_comp.hpp"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 
 namespace {
 
@@ -97,37 +101,6 @@ std::filesystem::path defaultOutputDir()
     const std::filesystem::path temp = std::filesystem::temp_directory_path(error);
     const std::filesystem::path base = error || temp.empty() ? std::filesystem::current_path(error) / "dump" : temp;
     return base / "render_demo" / "raw2rgb";
-}
-
-AppOptions parseOptions(int argc, char **argv)
-{
-    AppOptions options;
-    options.outputDir = defaultOutputDir();
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        const bool hasValue = i + 1 < argc;
-        if (arg == "--width" && hasValue) {
-            options.size.width = parseCount("--width", argv[++i]);
-        } else if (arg == "--height" && hasValue) {
-            options.size.height = parseCount("--height", argv[++i]);
-        } else if (arg == "--input" && hasValue) {
-            options.inputPath = argv[++i];
-        } else if (arg == "--out" && hasValue) {
-            options.outputDir = std::filesystem::path(argv[++i]);
-        } else {
-            std::cout << "[raw2rgb] ignoring argument '" << arg << "'\n";
-        }
-    }
-    // The Bayer phase is decided by (x & 1, y & 1) and the packing pairs samples
-    // along x, so both dimensions must be even for either stage to be coherent.
-    if (options.size.width == 0 || options.size.height == 0 || (options.size.width & 1u) != 0 ||
-        (options.size.height & 1u) != 0) {
-        throw std::runtime_error("--width/--height must be non-zero and even");
-    }
-    if (options.size.width < 4 || options.size.height < 4) {
-        throw std::runtime_error("--width/--height must be at least 4 (demosaic needs neighbours)");
-    }
-    return options;
 }
 
 // Smooth per-channel ramps, mosaiced as RGGB.  Smoothness matters: the shader's
@@ -316,14 +289,13 @@ std::string formatFloat(float value)
 
 } // namespace
 
-void test(int argc, char **argv)
+void test(const AppOptions &options, const examples::RunOptions &run)
 {
-    const AppOptions options = parseOptions(argc, argv);
     const ImageSize &size = options.size;
     std::cout << "[raw2rgb] output dir: " << options.outputDir.string() << "\n";
 
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 0.0f, 3.0f));
-    GLFWwindow window(800, 600, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
     auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
 
     // ---- single-buffered compute layout ----------------------------------
@@ -430,13 +402,10 @@ void test(int argc, char **argv)
     // rounding, and the example fails instead of writing a plausible-looking file.
     constexpr float kRoundingTolerance = 2e-5f;
     constexpr float kFailureTolerance = 1e-3f;
-    if (unpackMismatches != 0) {
-        throw std::runtime_error("rawunpack output does not match the reference word for word");
-    }
-    if (delta.maxAbs > kFailureTolerance) {
-        throw std::runtime_error("demosaic output differs from the CPU reference (max |gpu-cpu| = " +
-                                 formatFloat(delta.maxAbs) + ")");
-    }
+    auto &verify = examples::CurrentVerify();
+    verify.checkEqual("raw16 unpack mismatches", unpackMismatches, size_t{0});
+    verify.checkRange("demosaic max |gpu-cpu|", delta.maxAbs, 0.0, kFailureTolerance,
+                      "rms=" + formatFloat(delta.rms()) + " over " + std::to_string(delta.count) + " channels");
     if (delta.maxAbs > kRoundingTolerance) {
         std::cout << "[raw2rgb] warning: max error exceeds the rounding tolerance " << kRoundingTolerance
                   << " (still under " << kFailureTolerance << ")\n";
@@ -487,6 +456,10 @@ void test(int argc, char **argv)
     }
 
     std::cout << "[raw2rgb] wrote " << ppmPath.string() << "\n[raw2rgb] wrote " << raw16Path.string() << "\n";
+    verify.check("PPM output written", std::filesystem::exists(ppmPath) &&
+                                           std::filesystem::file_size(ppmPath) > 0);
+    verify.check("RAW16 output written", std::filesystem::exists(raw16Path) &&
+                                            std::filesystem::file_size(raw16Path) > 0);
 
     // ---- one empty present pass so the window/surface stays valid --------
     auto presentPass = mgr->CreateRenderPass(std::make_shared<SimpleAttachmentDetail>(
@@ -503,11 +476,29 @@ void test(int argc, char **argv)
 
 int main(int argc, char **argv)
 {
-    try {
-        test(argc, argv);
+    return examples::RunMain(argc, argv, "raw2rgb", [](examples::CommandLine &cli) {
+        AppOptions options;
+        options.outputDir = defaultOutputDir();
+        cli.onOption("--input-width", [&](const std::string &value) {
+            const uint32_t width = examples::ParseU32("--input-width", value, 4);
+            if ((width & 1u) != 0) {
+                throw std::runtime_error("--input-width must be even");
+            }
+            options.size.width = width;
+        }, "输入 RAW 宽度（偶数且 >=4，默认 64）", "N");
+        cli.onOption("--input-height", [&](const std::string &value) {
+            const uint32_t height = examples::ParseU32("--input-height", value, 4);
+            if ((height & 1u) != 0) {
+                throw std::runtime_error("--input-height must be even");
+            }
+            options.size.height = height;
+        }, "输入 RAW 高度（偶数且 >=4，默认 64）", "N");
+        cli.onOption("--input", [&](const std::string &value) { options.inputPath = value; },
+                     "输入 RAW12 文件（默认合成 RGGB 图案）", "PATH");
+        cli.onOption("--out", [&](const std::string &value) { options.outputDir = value; },
+                     "输出目录（默认系统临时目录）", "DIR");
+        const examples::RunOptions &run = cli.parse();
+        test(options, run);
         return 0;
-    } catch (const std::exception &e) {
-        std::cerr << e.what() << "\n";
-        return 1;
-    }
+    });
 }

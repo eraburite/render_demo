@@ -3,3 +3,4 @@ vulkan_compile_shader(INFILE shader/scene.frag OUTFILE shader/scene_frag.hpp NAM
 
 add_render_example(scene_graph test24.cpp
     shader/scene_vert.hpp shader/scene_frag.hpp)
+add_render_test(scene_graph LABELS "smoke;gpu")

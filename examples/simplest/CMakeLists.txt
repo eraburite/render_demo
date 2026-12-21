@@ -1,3 +1,5 @@
 vulkan_compile_shader(INFILE shader/depth_buffer.vert OUTFILE shader/depth_buffer_vert.hpp NAMESPACE "shader")
 vulkan_compile_shader(INFILE shader/depth_buffer.frag OUTFILE shader/depth_buffer_frag.hpp NAMESPACE "shader")
 add_render_example(simplest test1.cpp shader/depth_buffer_vert.hpp shader/depth_buffer_frag.hpp)
+add_render_test(simplest LABELS "smoke;gpu")
+add_render_golden_test(simplest FRAMES 3 ARGS --width 320 --height 240 --fixed-dt 0.016 --tolerance 2 LABELS "gpu")

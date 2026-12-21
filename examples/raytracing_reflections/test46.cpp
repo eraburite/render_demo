@@ -38,6 +38,11 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include "Camera.h"
+#include "CapabilityGate.h"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 #include "GLFWwindow.h"
 #include "ImageDump.h"
 #include "ImageReadback.h"
@@ -56,42 +61,8 @@ namespace {
 
 struct Options {
     bool selfTest = false;
-    bool verify = false;
-    bool dump = false;
-    bool stats = false;
-    uint32_t frames = 60;
-    uint32_t dumpAfter = 1;
 };
 
-Options parseOptions(int argc, char **argv)
-{
-    Options options;
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        const auto nextValue = [&](const char *name) {
-            if (i + 1 >= argc) {
-                throw std::runtime_error(std::string("missing value for ") + name);
-            }
-            return argv[++i];
-        };
-        if (arg == "--self-test") {
-            options.selfTest = true;
-        } else if (arg == "--verify") {
-            options.verify = true;
-        } else if (arg == "--dump") {
-            options.dump = true;
-        } else if (arg == "--stats") {
-            options.stats = true;
-        } else if (arg == "--frames") {
-            options.frames = static_cast<uint32_t>(std::stoul(nextValue("--frames")));
-        } else if (arg == "--dump-after") {
-            options.dumpAfter = static_cast<uint32_t>(std::stoul(nextValue("--dump-after")));
-        } else {
-            throw std::runtime_error("unknown argument: " + arg);
-        }
-    }
-    return options;
-}
 
 struct CameraProperties {
     glm::mat4 viewInverse;
@@ -233,11 +204,11 @@ int runSelfTest()
     return failures == 0 ? 0 : 1;
 }
 
-void render(const Options &options)
+void render(const Options &options, const examples::RunOptions &run)
 {
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 1.5f, 5.6f));
     camera->setFovDegrees(45.0f);
-    GLFWwindow window(900, 640, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
 
     DeviceRequirement requirement;
     requirement.rayTracingPipeline = true;
@@ -254,14 +225,12 @@ void render(const Options &options)
 
     const rt::Capabilities caps = rt::Capabilities::Query(physicalDevice);
     std::cout << "[rt] " << caps.Describe() << "\n";
-    if (!caps.canTraceRays()) {
-        throw std::runtime_error("raytracing_reflections: device does not expose the ray tracing pipeline chain");
-    }
+    examples::CapabilityGate::require(caps.canTraceRays(),
+                                     "device does not expose the ray tracing pipeline chain: " + caps.Describe());
     rt::Dispatch dispatch;
     dispatch.Load(device);
-    if (!dispatch.valid()) {
-        throw std::runtime_error("raytracing_reflections: missing entry points: " + dispatch.missing());
-    }
+    examples::CapabilityGate::require(dispatch.valid(),
+                                     "missing ray tracing entry points: " + dispatch.missing());
 
     const BoxMesh box = BuildUnitBox();
 
@@ -469,19 +438,21 @@ void render(const Options &options)
     device.updateDescriptorSets(static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
 
     auto sequence = mgr->DrawFrameSequence();
-    uint32_t framesRendered = 0;
-    bool dumpDone = false;
+    uint32_t dumpsWritten = 0;
     bool verifyDone = false;
     int verifyStage = 0;
     std::vector<uint8_t> reflectiveFrame;
     float floorAsymmetry = 0.0f;
     float leftRedness = 0.0f;
     float rightRedness = 0.0f;
+    examples::FrameRunner runner(run);
 
-    while (!window.shouldClose()) {
+    while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
+        currentTime = runner.frameTime(currentTime);
         if (!sequence->prepareFrame()) {
             continue;
         }
@@ -506,12 +477,11 @@ void render(const Options &options)
         });
         sequence->endRecording();
         sequence->submitFrame();
-        ++framesRendered;
 
         ImageReadback readback(mgr->getLogicalDevice(), memProps, mgr->getMemoryAllocator(), mgr->getGraphicsQueue(),
                                queueFamily);
 
-        if (options.verify && !verifyDone) {
+        if (run.verify && !verifyDone) {
             const ImageReadback::Capture capture =
                 readback.capture(storage.image(), swapFormat, frameExtent, vk::ImageLayout::eGeneral);
             const bool bgra = IsBgraFormat(swapFormat);
@@ -549,8 +519,6 @@ void render(const Options &options)
                 leftRedness = meanRedness(width * 15 / 100, width * 32 / 100, bandTop, bandBottom);
                 rightRedness = meanRedness(width * 68 / 100, width * 85 / 100, bandTop, bandBottom);
                 floorAsymmetry = leftRedness - rightRedness;
-                std::cout << "[verify] floor redness left=" << leftRedness << " right=" << rightRedness
-                          << " asymmetry=" << floorAsymmetry << "\n";
 
                 std::vector<GpuMaterial> diffuse = materials;
                 for (GpuMaterial &material : diffuse) {
@@ -583,26 +551,24 @@ void render(const Options &options)
                 const double pixelCount = static_cast<double>(width) * static_cast<double>(height);
                 const float meanDifference = static_cast<float>(sum / pixelCount);
                 const float differingFraction = static_cast<float>(differing / pixelCount);
-                std::cout << "[verify] reflections-off difference mean=" << meanDifference
-                          << " changedFraction=" << differingFraction << "\n";
+                auto &verify = examples::CurrentVerify();
+                // The three checks together prove the recursive closest-hit
+                // actually contributes: some signal, spread over enough pixels,
+                // and biased towards the red wall on the left of the floor.
+                verify.checkRange("reflections-off mean difference", meanDifference, 3.0, 255.0,
+                                  "changedFraction=" + std::to_string(differingFraction));
+                verify.checkRange("changed pixel fraction", differingFraction, 0.15, 1.0,
+                                  "meanDifference=" + std::to_string(meanDifference));
+                verify.checkRange("floor redness asymmetry", floorAsymmetry, 12.0, 255.0,
+                                  "left=" + std::to_string(leftRedness) + " right=" + std::to_string(rightRedness));
                 verifyDone = true;
-
-                if (meanDifference < 3.0f) {
-                    throw std::runtime_error("raytracing_reflections: reflections barely change the frame");
-                }
-                if (differingFraction < 0.15f) {
-                    throw std::runtime_error("raytracing_reflections: too few pixels driven by reflections");
-                }
-                if (floorAsymmetry < 12.0f) {
-                    throw std::runtime_error("raytracing_reflections: floor does not mirror the coloured walls");
-                }
             }
         }
 
         // --verify needs a second frame (reflections off), so the dump must wait
         // for the verification to finish rather than stopping at dumpAfter.
-        const bool verifyBlocksDump = options.verify && !verifyDone;
-        if (options.dump && !dumpDone && !verifyBlocksDump && framesRendered >= options.dumpAfter) {
+        const bool verifyBlocksDump = run.verify && !verifyDone;
+        if (!verifyBlocksDump && runner.dumpDue(runner.rendered())) {
             DumpRequest request;
             request.label = "raytracing-reflections";
             request.image = mgr->getSwapChain()->getImages()[sequence->getImageIndex()];
@@ -610,27 +576,35 @@ void render(const Options &options)
             request.extent = frameExtent;
             request.layout = vk::ImageLayout::ePresentSrcKHR;
             request.encoding = DumpEncoding::eColor;
-            for (const DumpResult &result : DumpImages(readback, {request}, "dump", 0)) {
+            for (const DumpResult &result : DumpImages(readback, {request}, run.dumpDir, 0)) {
                 std::cout << "[dump] " << result.path.string() << " mean=(" << result.meanColor.r << ","
                           << result.meanColor.g << "," << result.meanColor.b << ")\n";
             }
-            dumpDone = true;
-            if (!sequence->presentFrame()) {
-                continue;
-            }
-            break;
+            ++dumpsWritten;
         }
 
         if (!sequence->presentFrame()) {
             continue;
         }
-        if (framesRendered >= options.frames) {
-            break;
-        }
+        runner.onFramePresented();
     }
 
-    if (options.stats) {
-        std::cout << "[stats] frames=" << framesRendered << " instances=" << kInstances.size()
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.dump) {
+        verify.check("capture written", dumpsWritten > 0, "batches=" + std::to_string(dumpsWritten));
+    }
+    if (run.verify && !verifyDone) {
+        verify.check("two-pass reflection verification completed", false,
+                     "--verify needs at least two frames (rendered=" + std::to_string(runner.rendered()) + ")");
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << " instances=" << kInstances.size()
                   << " maxRecursion=" << kMaxRecursion << " triangleCount=" << box.indices.size() / 3
                   << " floorAsymmetry=" << floorAsymmetry << "\n";
     }
@@ -656,15 +630,14 @@ void render(const Options &options)
 
 int main(int argc, char **argv)
 {
-    try {
-        const Options options = parseOptions(argc, argv);
+    return examples::RunMain(argc, argv, "raytracing_reflections", [](examples::CommandLine &cli) {
+        Options options;
+        cli.onFlag("--self-test", [&]() { options.selfTest = true; }, "运行纯 CPU 自检后退出");
+        const examples::RunOptions &run = cli.parse();
         if (options.selfTest) {
             return runSelfTest();
         }
-        render(options);
+        render(options, run);
         return 0;
-    } catch (const std::exception &error) {
-        std::cerr << "raytracing_reflections: " << error.what() << "\n";
-        return 1;
-    }
+    });
 }

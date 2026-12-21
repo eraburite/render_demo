@@ -67,6 +67,10 @@
 #include "shader/scene_vert.hpp"
 #include "shader/screen_vert.hpp"
 #include "shader/upsample_frag.hpp"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 
 namespace {
 
@@ -136,8 +140,6 @@ inline constexpr auto CompositeComponentTable = std::make_tuple(
                     vk::ShaderStageFlagBits::eFragment});
 
 struct Options {
-    bool dump = false;
-    uint32_t dumpAfter = 3;
     uint32_t mode = 2;
     float exposure = 1.0f;
     float strength = 0.04f;
@@ -146,44 +148,6 @@ struct Options {
     bool thresholdInput = false;
     bool debugBloom = false;
 };
-
-Options parseOptions(int argc, char **argv)
-{
-    Options options;
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        const bool hasValue = i + 1 < argc;
-        if (arg == "--dump") {
-            options.dump = true;
-        } else if (arg == "--dump-after" && hasValue) {
-            options.dumpAfter = static_cast<uint32_t>(std::stoul(argv[++i]));
-        } else if (arg == "--mode" && hasValue) {
-            options.mode = static_cast<uint32_t>(std::stoul(argv[++i]));
-        } else if (arg == "--exposure" && hasValue) {
-            options.exposure = std::stof(argv[++i]);
-        } else if (arg == "--strength" && hasValue) {
-            options.strength = std::stof(argv[++i]);
-        } else if (arg == "--radius" && hasValue) {
-            options.radius = std::stof(argv[++i]);
-        } else if (arg == "--mips" && hasValue) {
-            options.mips = static_cast<uint32_t>(std::stoul(argv[++i]));
-        } else if (arg == "--threshold-input") {
-            options.thresholdInput = true;
-        } else if (arg == "--debug-bloom") {
-            options.debugBloom = true;
-        } else {
-            throw std::runtime_error("physically_based_bloom: unknown argument " + arg);
-        }
-    }
-    if (options.mode > 2) {
-        throw std::runtime_error("physically_based_bloom: --mode must be 0, 1 or 2");
-    }
-    options.mips = std::clamp(options.mips, 1u, kMaxMips);
-    options.exposure = std::clamp(options.exposure, 0.0f, 100.0f);
-    options.strength = std::clamp(options.strength, 0.0f, 1.0f);
-    options.radius = std::clamp(options.radius, 0.0001f, 0.1f);
-    return options;
-}
 
 std::vector<Vertex> makeCubeVertices()
 {
@@ -402,15 +366,14 @@ std::shared_ptr<vk::Sampler> makeLinearSampler(const std::shared_ptr<vk::Device>
 
 } // namespace
 
-void test(int argc, char **argv)
+void test(const Options &options, const examples::RunOptions &run)
 {
-    const Options options = parseOptions(argc, argv);
     const uint32_t mipCount = options.mips;
 
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 2.2f, 10.0f), glm::vec3(0.0f, 1.0f, 0.0f), -90.0f,
                                            -8.0f);
     camera->setMovementSpeed(6.0f);
-    GLFWwindow window(1280, 720, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
     auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
 
     const vk::Format depthFormat = mgr->DefaultDepthFormat();
@@ -666,13 +629,15 @@ void test(int argc, char **argv)
     auto sceneFrameSync = std::make_shared<CmdSyncDevice>(sceneAsset);
     auto compositeFrameSync = std::make_shared<CmdSyncDevice>(compositeAsset);
 
-    uint32_t framesRendered = 0;
-    bool dumpDone = false;
 
-    while (!window.shouldClose()) {
+    uint32_t dumpsWritten = 0;
+    examples::FrameRunner runner(run);
+    while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
+        currentTime = runner.frameTime(currentTime);
 
         if (!sequence->prepareFrame()) {
             continue;
@@ -748,8 +713,7 @@ void test(int argc, char **argv)
         sequence->endRecording();
         sequence->submitFrame();
 
-        ++framesRendered;
-        if (options.dump && !dumpDone && framesRendered >= options.dumpAfter) {
+        if (runner.dumpDue(runner.rendered())) {
             auto readback = ImageReadback(mgr->getLogicalDevice(), mgr->memoryProperties(),
                                           mgr->getMemoryAllocator(), mgr->getGraphicsQueue(),
                                           *mgr->getQueueFamilyIndices().graphicsFamily);
@@ -797,29 +761,61 @@ void test(int argc, char **argv)
                 }
             }
 
-            const auto results = DumpImages(readback, requests, "dump", 0);
+            const auto results = DumpImages(readback, requests, run.dumpDir, 0);
             for (const DumpResult &result : results) {
                 std::cout << "[dump] " << result.path.string() << " mean=(" << result.meanColor.r << ","
                           << result.meanColor.g << "," << result.meanColor.b << ")\n";
             }
-            dumpDone = true;
-            (void)sequence->presentFrame();
-            break;
+            ++dumpsWritten;
         }
 
         if (!sequence->presentFrame()) {
             continue;
         }
+        runner.onFramePresented();
+    }
+
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.dump) {
+        verify.check("capture written", dumpsWritten > 0, "batches=" + std::to_string(dumpsWritten));
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << "\n";
     }
 }
 
 int main(int argc, char **argv)
 {
-    try {
-        test(argc, argv);
+    return examples::RunMain(argc, argv, "physically_based_bloom", [](examples::CommandLine &cli) {
+        Options options;
+        cli.onOption("--mode", [&](const std::string &value) {
+            const uint32_t mode = examples::ParseU32("--mode", value, 0, 2);
+            options.mode = mode;
+        }, "泛光模式 0=关闭 1=旧模糊 2=mip 链（默认 2）", "N");
+        cli.onOption("--exposure", [&](const std::string &value) {
+            options.exposure = std::clamp(examples::ParseFloat("--exposure", value), 0.0f, 100.0f);
+        }, "曝光（clamp 0..100，默认 1）", "F");
+        cli.onOption("--strength", [&](const std::string &value) {
+            options.strength = std::clamp(examples::ParseFloat("--strength", value), 0.0f, 1.0f);
+        }, "泛光强度（clamp 0..1，默认 0.04）", "F");
+        cli.onOption("--radius", [&](const std::string &value) {
+            options.radius = std::clamp(examples::ParseFloat("--radius", value), 0.0001f, 0.1f);
+        }, "模糊半径（clamp 0.0001..0.1，默认 0.005）", "F");
+        cli.onOption("--mips", [&](const std::string &value) {
+            options.mips = std::clamp(examples::ParseU32("--mips", value, 1), 1u, kMaxMips);
+        }, "泛光 mip 级数（clamp 1..kMaxMips）", "N");
+        cli.onFlag("--threshold-input", [&]() { options.thresholdInput = true; }, "阈值输入调试");
+        cli.onFlag("--debug-bloom", [&]() { options.debugBloom = true; }, "只显示泛光贡献");
+        examples::RunOptions run = cli.parse();
+        if (!run.widthSet) run.width = 1280;
+        if (!run.heightSet) run.height = 720;
+        test(options, run);
         return 0;
-    } catch (const std::exception &error) {
-        std::cerr << error.what() << "\n";
-        return 1;
-    }
+    });
 }

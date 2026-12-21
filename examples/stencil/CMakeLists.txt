@@ -6,3 +6,4 @@ vulkan_compile_shader(INFILE shader/outline.frag OUTFILE shader/outline_frag.hpp
 add_render_example(stencil test20.cpp
     shader/toon_vert.hpp shader/toon_frag.hpp
     shader/outline_vert.hpp shader/outline_frag.hpp)
+add_render_test(stencil LABELS "smoke;gpu")

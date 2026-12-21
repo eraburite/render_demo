@@ -3,3 +3,4 @@ vulkan_compile_shader(INFILE shader/model.frag OUTFILE shader/model_frag.hpp NAM
 
 add_render_example(model_formats test41.cpp
     shader/model_vert.hpp shader/model_frag.hpp)
+add_render_test(model_formats LABELS "smoke;gpu")

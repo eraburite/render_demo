@@ -9,6 +9,13 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# All sources in this repository are UTF-8; make MSVC read them as such
+# regardless of the system code page (otherwise help strings containing CJK
+# characters can be misparsed as DBCS and break string literals).
+if(MSVC)
+    add_compile_options(/utf-8)
+endif()
+
 find_package(Vulkan REQUIRED)
 if(Vulkan_FOUND AND NOT TARGET Vulkan::Headers)
     add_library(Vulkan::Headers INTERFACE IMPORTED)
@@ -17,6 +24,8 @@ if(Vulkan_FOUND AND NOT TARGET Vulkan::Headers)
 endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/cmake")
+include(CTest)
+include(render_test)
 include(vulkan_shader_compiler)
 
 # Generated configuration: absolute path to the repository root.
@@ -89,11 +98,17 @@ target_link_libraries(myEngine PUBLIC globalConfig)
 # ImageReadback / typedefs.
 add_subdirectory(extensions)
 
-# example_common: example-side headers only; all implementations now live in
-# frameworkExtensions (GLFWwindow, Camera, FontAtlas).  An INTERFACE target keeps
-# add_render_example() and all 48 example CMakeLists unchanged.
-add_library(example_common INTERFACE)
-target_link_libraries(example_common INTERFACE globalConfig frameworkExtensions)
+# example_common: example-side shared host/CLI/verification layer plus headers.
+# The host sources now live here and link frameworkExtensions (GLFWwindow,
+# Camera, FontAtlas, ImageDump, ...), same public include dirs as before.
+add_library(example_common STATIC
+    examples/common/CommandLine.cpp
+    examples/common/ExampleHarness.cpp
+    examples/common/VerifyContext.cpp
+    examples/common/FrameRunner.cpp
+    examples/common/CapabilityGate.cpp
+    examples/common/GoldenCheck.cpp)
+target_link_libraries(example_common PUBLIC globalConfig frameworkExtensions)
 
 # ---- FreeType for extensions/ui/FontAtlas.cpp -----------------------------
 # Unlike assimp this is a *link-time* dependency: the glyph rasteriser is called
@@ -135,3 +150,12 @@ else()
 endif()
 
 add_subdirectory(examples)
+
+# Manifest check (test framework design doc 4.8): validates tests/manifest.json
+# against the example directories, declared assets and golden baselines.
+if(BUILD_TESTING)
+    add_test(NAME manifest_check
+             COMMAND ${CMAKE_COMMAND} -DPROJECT_SOURCE_DIR=${PROJECT_SOURCE_DIR}
+                     -P ${PROJECT_SOURCE_DIR}/tests/check_manifest.cmake)
+    set_tests_properties(manifest_check PROPERTIES LABELS "cpu" TIMEOUT 60)
+endif()

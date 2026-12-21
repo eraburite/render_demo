@@ -12,3 +12,4 @@ add_render_example(raytracing_callable test44.cpp
     shader/callable_red_rcall.hpp
     shader/callable_green_rcall.hpp
     shader/callable_blue_rcall.hpp)
+add_render_test(raytracing_callable LABELS "smoke;gpu;raytracing")

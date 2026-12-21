@@ -1,6 +1,7 @@
 #include "GraphicsDebugger.h"
 
 #include <algorithm>
+#include <atomic>
 #include <iostream>
 #include <set>
 #include <stdexcept>
@@ -11,6 +12,12 @@ namespace {
 const std::vector<const char *> validationLayers = {
     "VK_LAYER_KHRONOS_validation",
 };
+
+// Debug callback counters.  The callback has no per-instance user data (the
+// messenger create info is shared by all GraphicsDebugger instances), so the
+// counters live at namespace scope and are reset by the test harness at start.
+std::atomic<uint32_t> g_validationErrors{0};
+std::atomic<uint32_t> g_validationWarnings{0};
 
 const std::vector<const char *> validationExtensions = {
     VK_EXT_DEBUG_UTILS_EXTENSION_NAME,
@@ -47,9 +54,13 @@ VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(VkDebugUtilsMessageSeverityFlagBits
                                              VkDebugUtilsMessageTypeFlagsEXT messageType,
                                              const VkDebugUtilsMessengerCallbackDataEXT *pCallbackData, void *pUserData)
 {
-    (void)messageSeverity;
     (void)messageType;
     (void)pUserData;
+    if ((messageSeverity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) != 0) {
+        g_validationErrors.fetch_add(1, std::memory_order_relaxed);
+    } else if ((messageSeverity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT) != 0) {
+        g_validationWarnings.fetch_add(1, std::memory_order_relaxed);
+    }
     std::cerr << " validation layer: " << pCallbackData->pMessage << std::endl;
     return VK_FALSE;
 }
@@ -72,6 +83,22 @@ void populateDebugMessengerCreateInfo(VkDebugUtilsMessengerCreateInfoEXT &create
 GraphicsDebugger::GraphicsDebugger() = default;
 
 GraphicsDebugger::~GraphicsDebugger() = default;
+
+void GraphicsDebugger::resetValidationCounts()
+{
+    g_validationErrors.store(0, std::memory_order_relaxed);
+    g_validationWarnings.store(0, std::memory_order_relaxed);
+}
+
+uint32_t GraphicsDebugger::validationErrorCount()
+{
+    return g_validationErrors.load(std::memory_order_relaxed);
+}
+
+uint32_t GraphicsDebugger::validationWarningCount()
+{
+    return g_validationWarnings.load(std::memory_order_relaxed);
+}
 
 std::vector<const char *> GraphicsDebugger::getRequiredLayerNames() const
 {

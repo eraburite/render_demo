@@ -10,3 +10,4 @@ add_render_example(raytracing_shadows test43.cpp
     shader/shadow_miss_rmiss.hpp
     shader/closesthit_rchit.hpp
     shader/occlusion_rchit.hpp)
+add_render_test(raytracing_shadows LABELS "smoke;gpu;raytracing")

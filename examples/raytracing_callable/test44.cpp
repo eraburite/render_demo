@@ -30,6 +30,11 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include "Camera.h"
+#include "CapabilityGate.h"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 #include "GLFWwindow.h"
 #include "ImageDump.h"
 #include "ImageReadback.h"
@@ -51,42 +56,8 @@ namespace {
 
 struct Options {
     bool selfTest = false;
-    bool verify = false;
-    bool dump = false;
-    bool stats = false;
-    uint32_t frames = 60;
-    uint32_t dumpAfter = 1;
 };
 
-Options parseOptions(int argc, char **argv)
-{
-    Options options;
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        const auto nextValue = [&](const char *name) {
-            if (i + 1 >= argc) {
-                throw std::runtime_error(std::string("missing value for ") + name);
-            }
-            return argv[++i];
-        };
-        if (arg == "--self-test") {
-            options.selfTest = true;
-        } else if (arg == "--verify") {
-            options.verify = true;
-        } else if (arg == "--dump") {
-            options.dump = true;
-        } else if (arg == "--stats") {
-            options.stats = true;
-        } else if (arg == "--frames") {
-            options.frames = static_cast<uint32_t>(std::stoul(nextValue("--frames")));
-        } else if (arg == "--dump-after") {
-            options.dumpAfter = static_cast<uint32_t>(std::stoul(nextValue("--dump-after")));
-        } else {
-            throw std::runtime_error("unknown argument: " + arg);
-        }
-    }
-    return options;
-}
 
 struct CameraProperties {
     glm::mat4 viewInverse;
@@ -174,11 +145,11 @@ int runSelfTest()
     return failures == 0 ? 0 : 1;
 }
 
-void render(const Options &options)
+void render(const Options &options, const examples::RunOptions &run)
 {
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 0.0f, 3.0f));
     camera->setFovDegrees(45.0f);
-    GLFWwindow window(900, 640, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
 
     DeviceRequirement requirement;
     requirement.rayTracingPipeline = true;
@@ -195,14 +166,12 @@ void render(const Options &options)
 
     const rt::Capabilities caps = rt::Capabilities::Query(physicalDevice);
     std::cout << "[rt] " << caps.Describe() << "\n";
-    if (!caps.canTraceRays()) {
-        throw std::runtime_error("raytracing_callable: device does not expose the ray tracing pipeline chain");
-    }
+    examples::CapabilityGate::require(caps.canTraceRays(),
+                                     "device does not expose the ray tracing pipeline chain: " + caps.Describe());
     rt::Dispatch dispatch;
     dispatch.Load(device);
-    if (!dispatch.valid()) {
-        throw std::runtime_error("raytracing_callable: missing entry points: " + dispatch.missing());
-    }
+    examples::CapabilityGate::require(dispatch.valid(),
+                                     "missing ray tracing entry points: " + dispatch.missing());
 
     const vk::BufferUsageFlags inputUsage = vk::BufferUsageFlagBits::eAccelerationStructureBuildInputReadOnlyKHR
                                             | vk::BufferUsageFlagBits::eStorageBuffer;
@@ -385,16 +354,18 @@ void render(const Options &options)
     device.updateDescriptorSets(static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
 
     auto sequence = mgr->DrawFrameSequence();
-    uint32_t framesRendered = 0;
-    bool dumpDone = false;
+    uint32_t dumpsWritten = 0;
     bool verifyDone = false;
     float coverage = 0.0f;
     int matchedCallables = 0;
+    examples::FrameRunner runner(run);
 
-    while (!window.shouldClose()) {
+    while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
+        currentTime = runner.frameTime(currentTime);
         if (!sequence->prepareFrame()) {
             continue;
         }
@@ -419,12 +390,11 @@ void render(const Options &options)
         });
         sequence->endRecording();
         sequence->submitFrame();
-        ++framesRendered;
 
         ImageReadback readback(mgr->getLogicalDevice(), memProps, mgr->getMemoryAllocator(), mgr->getGraphicsQueue(),
                                queueFamily);
 
-        if (options.verify && !verifyDone) {
+        if (run.verify && !verifyDone) {
             const ImageReadback::Capture capture =
                 readback.capture(storage.image(), swapFormat, frameExtent, vk::ImageLayout::eGeneral);
             const bool bgra = IsBgraFormat(swapFormat);
@@ -447,9 +417,11 @@ void render(const Options &options)
             }
             coverage = static_cast<float>(covered) / static_cast<float>(pixelCount);
 
+            auto &verify = examples::CurrentVerify();
+            verify.checkRange("coverage", coverage, 0.10, 1.0,
+                              "covered=" + std::to_string(covered) + "/" + std::to_string(pixelCount));
             // One probe per instance: project its centre through the same
             // matrices the shader uses and read that texel.
-            std::cout << "[verify] coverage=" << coverage << "\n";
             for (int i = 0; i < 3; ++i) {
                 const glm::vec4 clip = projection * view * glm::vec4(kInstanceCenters[i], 1.0f);
                 const glm::vec3 ndc = glm::vec3(clip) / clip.w;
@@ -473,20 +445,15 @@ void render(const Options &options)
                 }
                 const bool ok = rgb[dominant] > runnerUp + 40;
                 matchedCallables += ok ? 1 : 0;
-                std::cout << "[verify] callable " << i << " at (" << px << "," << py << ") rgb=" << rgb[0] << ","
-                          << rgb[1] << "," << rgb[2] << " dominant=" << dominant << (ok ? " PASS" : " FAIL")
-                          << "\n";
+                verify.check("callable " + std::to_string(i) + " produces its tint", ok,
+                             "at (" + std::to_string(px) + "," + std::to_string(py) + ") rgb=" +
+                                 std::to_string(rgb[0]) + "," + std::to_string(rgb[1]) + "," +
+                                 std::to_string(rgb[2]) + " dominant=" + std::to_string(dominant));
             }
             verifyDone = true;
-            if (coverage < 0.10f) {
-                throw std::runtime_error("raytracing_callable: instances do not cover the frame");
-            }
-            if (matchedCallables != 3) {
-                throw std::runtime_error("raytracing_callable: a callable shader did not produce its tint");
-            }
         }
 
-        if (options.dump && !dumpDone && framesRendered >= options.dumpAfter) {
+        if (runner.dumpDue(runner.rendered())) {
             DumpRequest request;
             request.label = "raytracing-callable";
             request.image = mgr->getSwapChain()->getImages()[sequence->getImageIndex()];
@@ -494,27 +461,31 @@ void render(const Options &options)
             request.extent = frameExtent;
             request.layout = vk::ImageLayout::ePresentSrcKHR;
             request.encoding = DumpEncoding::eColor;
-            for (const DumpResult &result : DumpImages(readback, {request}, "dump", 0)) {
+            for (const DumpResult &result : DumpImages(readback, {request}, run.dumpDir, 0)) {
                 std::cout << "[dump] " << result.path.string() << " mean=(" << result.meanColor.r << ","
                           << result.meanColor.g << "," << result.meanColor.b << ")\n";
             }
-            dumpDone = true;
-            if (!sequence->presentFrame()) {
-                continue;
-            }
-            break;
+            ++dumpsWritten;
         }
 
         if (!sequence->presentFrame()) {
             continue;
         }
-        if (framesRendered >= options.frames) {
-            break;
-        }
+        runner.onFramePresented();
     }
 
-    if (options.stats) {
-        std::cout << "[stats] frames=" << framesRendered << " instances=3 callableGroups=3 coverage=" << coverage
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.dump) {
+        verify.check("capture written", dumpsWritten > 0, "batches=" + std::to_string(dumpsWritten));
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << " instances=3 callableGroups=3 coverage=" << coverage
                   << " callablesMatched=" << matchedCallables << "\n";
     }
 
@@ -535,15 +506,14 @@ void render(const Options &options)
 
 int main(int argc, char **argv)
 {
-    try {
-        const Options options = parseOptions(argc, argv);
+    return examples::RunMain(argc, argv, "raytracing_callable", [](examples::CommandLine &cli) {
+        Options options;
+        cli.onFlag("--self-test", [&]() { options.selfTest = true; }, "运行纯 CPU 自检后退出");
+        const examples::RunOptions &run = cli.parse();
         if (options.selfTest) {
             return runSelfTest();
         }
-        render(options);
+        render(options, run);
         return 0;
-    } catch (const std::exception &e) {
-        std::cerr << "raytracing_callable: " << e.what() << "\n";
-        return 1;
-    }
+    });
 }

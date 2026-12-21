@@ -56,6 +56,11 @@
 #include "shader/scene_tesc.hpp"
 #include "shader/scene_tese.hpp"
 #include "shader/scene_vert.hpp"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
+#include "GoldenCheck.h"
 
 namespace {
 
@@ -98,11 +103,6 @@ static_assert(sizeof(SceneUBO) == 144, "SceneUBO must match the reference UBO la
 struct Options {
     uint32_t object = 3; // 参考默认 Venus
     uint32_t grid = 3;
-    uint32_t frames = 0; // 0 = 一直运行到关窗
-    uint32_t dumpAfter = 0;
-    bool dump = false;
-    bool stats = false;
-    bool verify = false;
     bool tessellation = false;
     bool wireframe = false;
     bool blend = false;
@@ -183,60 +183,6 @@ vk::CullModeFlags cullModeFromIndex(int32_t index)
         case 2: return vk::CullModeFlagBits::eBack;
         default: return vk::CullModeFlagBits::eFrontAndBack;
     }
-}
-
-Options parseOptions(int argc, char **argv)
-{
-    Options options;
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        const auto next = [&]() -> std::string {
-            if (i + 1 >= argc) {
-                throw std::runtime_error("pipeline_statistics: " + arg + " needs a value");
-            }
-            return argv[++i];
-        };
-        if (arg == "--object") {
-            options.object = parseObject(next());
-        } else if (arg == "--grid") {
-            options.grid = parseUint(next(), "--grid");
-            if (options.grid < 1 || options.grid > 10) {
-                throw std::runtime_error("pipeline_statistics: --grid expects 1..10");
-            }
-        } else if (arg == "--cull") {
-            options.cullMode = parseCull(next());
-        } else if (arg == "--blend") {
-            options.blend = true;
-        } else if (arg == "--wireframe") {
-            options.wireframe = true;
-        } else if (arg == "--tessellation") {
-            options.tessellation = true;
-        } else if (arg == "--discard") {
-            options.discard = true;
-        } else if (arg == "--no-ui") {
-            options.noUi = true;
-        } else if (arg == "--frames") {
-            options.frames = parseUint(next(), "--frames");
-        } else if (arg == "--dump") {
-            options.dump = true;
-        } else if (arg == "--dump-after") {
-            options.dumpAfter = parseUint(next(), "--dump-after");
-        } else if (arg == "--stats") {
-            options.stats = true;
-        } else if (arg == "--verify") {
-            options.verify = true;
-        } else if (arg == "--help") {
-            std::cout << "usage: pipeline_statistics [--object sphere|teapot|torusknot|venus]\n"
-                         "                          [--grid 1..10] [--cull none|front|back|both]\n"
-                         "                          [--blend] [--wireframe] [--tessellation] [--discard] [--no-ui]\n"
-                         "                          [--frames N] [--dump [--dump-after N]] [--stats] [--verify]\n"
-                         "                          F1 toggles the ImGui overlay; the panel changes settings at runtime.\n";
-            std::exit(0);
-        } else {
-            throw std::runtime_error("pipeline_statistics: unknown argument " + arg);
-        }
-    }
-    return options;
 }
 
 struct SceneGeometry {
@@ -388,15 +334,13 @@ struct ModelGpu {
 
 } // namespace
 
-void test(int argc, char **argv)
+void test(const Options &options, const examples::RunOptions &run)
 {
-    Options options = parseOptions(argc, argv);
-
     // 参考相机配置与等价 lookAt（见 makeReferenceCameraMatrix 的说明）。
     auto camera = std::make_shared<Camera>(glm::vec3(3.0f, -1.0f, 2.75f), glm::vec3(0.0f, 1.0f, 0.0f), -136.5f,
                                            15.25f);
     camera->setMovementSpeed(4.0f);
-    GLFWwindow window(kWidth, kHeight, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
 
     DeviceRequirement requirement;
     requirement.pipelineStatisticsQuery = true;
@@ -598,16 +542,19 @@ void test(int argc, char **argv)
 
     auto sequence = mgr->DrawFrameSequence();
     std::vector<uint64_t> lastCounters;
-    uint32_t framesRendered = 0;
     bool presentedAny = false;
     bool dumpPending = false;
-    bool dumpDone = false;
+    uint32_t dumpsWritten = 0;
     bool statsPrinted = false;
+    examples::FrameRunner runner(run);
+    examples::GoldenCheck golden(run, "pipeline_statistics");
 
-    while (!window.shouldClose()) {
+    while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
+        currentTime = runner.frameTime(currentTime);
 
         if (ui && window.keyPressed(GLFW_KEY_F1)) {
             uiVisible = !uiVisible;
@@ -662,7 +609,7 @@ void test(int argc, char **argv)
         // 设置变化后 draw 可能已替换；UBO 更新必须在 applySettings 之后。
         draw->OnUpdateRawData(ResourceId(0, 0), frame, ubo);
 
-        if (options.dump && !dumpDone && !dumpPending && framesRendered >= options.dumpAfter) {
+        if (runner.dumpDue(runner.rendered())) {
             dumpPending = true;
         }
 
@@ -683,7 +630,7 @@ void test(int argc, char **argv)
 
         if (auto counters = queryPool->fetch(0, 1); counters) {
             lastCounters = std::move(*counters);
-            if (options.stats && !statsPrinted) {
+            if (run.stats && !statsPrinted) {
                 printCounters(lastCounters);
                 statsPrinted = true;
             }
@@ -706,72 +653,109 @@ void test(int argc, char **argv)
             request.encoding = DumpEncoding::eColor;
             // 参考 shader 输出 alpha 0.5；关闭 alpha 覆盖判定才能抓到完整 RGB。
             request.alphaIsCoverage = false;
-            for (const DumpResult &result : DumpImages(readback, {request}, "dump", 0)) {
+            for (const DumpResult &result : DumpImages(readback, {request}, run.dumpDir, 0)) {
                 std::cout << "[dump] " << result.path.string() << " mean=(" << result.meanColor.r << ","
                           << result.meanColor.g << "," << result.meanColor.b << ")\n";
             }
             dumpPending = false;
-            dumpDone = true;
+            ++dumpsWritten;
         }
 
-        const bool presented = sequence->presentFrame();
-        if (presented) {
-            ++framesRendered;
+        if (runner.goldenDue(runner.rendered())) {
+            ImageReadback readback(mgr->getLogicalDevice(), mgr->memoryProperties(), mgr->getMemoryAllocator(),
+                                   mgr->getGraphicsQueue(), *mgr->getQueueFamilyIndices().graphicsFamily);
+            const std::vector<vk::Image> &swapImages = mgr->getSwapChain()->getImages();
+            const uint32_t imageIndex = sequence->getImageIndex();
+            if (imageIndex >= swapImages.size()) {
+                throw std::runtime_error("pipeline_statistics: swapchain image index out of range");
+            }
+            DumpRequest request;
+            request.label = "frame";
+            request.image = swapImages[imageIndex];
+            request.format = swapFormat;
+            request.extent = extent;
+            request.layout = vk::ImageLayout::ePresentSrcKHR;
+            request.encoding = DumpEncoding::eColor;
+            // Same alpha rule as --dump: the reference shader writes alpha 0.5.
+            request.alphaIsCoverage = false;
+            for (const DumpResult &result : DumpImages(readback, {request}, golden.stagingDir(), 0)) {
+                golden.evaluate("frame", result.path, examples::CurrentVerify());
+            }
+        }
+
+        if (sequence->presentFrame()) {
+            runner.onFramePresented();
             presentedAny = true;
-        }
-        if (dumpDone) {
-            break;
-        }
-        if (options.frames > 0 && framesRendered >= options.frames) {
-            break;
         }
     }
 
-    if ((options.stats || options.verify) && presentedAny) {
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.dump) {
+        verify.check("capture written", dumpsWritten > 0, "batches=" + std::to_string(dumpsWritten));
+    }
+
+    if ((run.stats || run.verify) && presentedAny) {
         lastCounters = queryPool->fetchBlocking(0, 1);
-        if (options.stats) {
+        if (run.stats) {
             if (!statsPrinted) {
                 printCounters(lastCounters);
             }
-            std::cout << "[stats] frames=" << framesRendered << " object=" << kModelNames[objectIndex]
+            std::cout << "[stats] frames=" << runner.rendered() << " object=" << kModelNames[objectIndex]
                       << " grid=" << gridSize << " counters=" << lastCounters.size() << "\n";
         }
-        if (options.verify) {
+        if (run.verify) {
             const uint64_t instances = static_cast<uint64_t>(gridSize) * static_cast<uint64_t>(gridSize);
             const uint64_t expectedVertices = models[objectIndex].geometry.indexedVertexCount * instances;
             const uint64_t expectedPrimitives =
                 (models[objectIndex].geometry.indexedVertexCount / 3) * instances;
-            const bool ok = lastCounters.size() >= 3 && lastCounters[0] == expectedVertices
-                            && lastCounters[1] == expectedPrimitives;
-            std::cout << "[verify] object=" << kModelNames[objectIndex] << " grid=" << gridSize
-                      << " expected(vertices=" << expectedVertices << ",primitives=" << expectedPrimitives
-                      << ") got(" << (lastCounters.empty() ? 0 : lastCounters[0]) << ","
-                      << (lastCounters.size() < 2 ? 0 : lastCounters[1]) << ","
-                      << (lastCounters.size() < 3 ? 0 : lastCounters[2]) << ") -> " << (ok ? "yes" : "NO") << "\n";
+            const uint64_t gotVertices = lastCounters.size() > 0 ? lastCounters[0] : 0;
+            const uint64_t gotPrimitives = lastCounters.size() > 1 ? lastCounters[1] : 0;
+            const bool ok = lastCounters.size() >= 3 && gotVertices == expectedVertices
+                            && gotPrimitives == expectedPrimitives;
+            verify.check("object=" + std::string(kModelNames[objectIndex]) + " grid=" + std::to_string(gridSize) +
+                             " counters match CPU draw list",
+                         ok, "expected(vertices=" + std::to_string(expectedVertices) +
+                                 ",primitives=" + std::to_string(expectedPrimitives) + ") got(" +
+                                 std::to_string(gotVertices) + "," + std::to_string(gotPrimitives) + ")");
             if (tessellation) {
                 const uint64_t patches = lastCounters.size() > 6 ? lastCounters[6] : 0;
                 const uint64_t evaluations = lastCounters.size() > 7 ? lastCounters[7] : 0;
-                std::cout << "[verify] tessellation patches=" << patches << " evaluations=" << evaluations << "\n";
-                if (patches == 0 || evaluations == 0) {
-                    throw std::runtime_error("pipeline_statistics: tessellation counters are zero");
-                }
-            }
-            if (!ok) {
-                throw std::runtime_error("pipeline_statistics: query counters do not match the CPU draw list");
+                verify.check("tessellation counters nonzero", patches > 0 && evaluations > 0,
+                             "patches=" + std::to_string(patches) + " evaluations=" + std::to_string(evaluations));
             }
         }
-    } else if (options.verify && !presentedAny) {
+    } else if (run.verify && !presentedAny) {
         std::cout << "[verify] skipped: no frame was presented\n";
     }
 }
 
 int main(int argc, char **argv)
 {
-    try {
-        test(argc, argv);
+    return examples::RunMain(argc, argv, "pipeline_statistics", [](examples::CommandLine &cli) {
+        Options options;
+        cli.onOption("--object", [&](const std::string &value) { options.object = parseObject(value); },
+                     "模型 sphere|teapot|torusknot|venus 或 0..3", "NAME");
+        cli.onOption("--grid", [&](const std::string &value) {
+            options.grid = parseUint(value, "--grid");
+            if (options.grid < 1 || options.grid > 10) {
+                throw std::runtime_error("--grid expects 1..10");
+            }
+        }, "网格边长 1..10", "N");
+        cli.onOption("--cull", [&](const std::string &value) { options.cullMode = parseCull(value); },
+                     "none|front|back|both", "MODE");
+        cli.onFlag("--blend", [&]() { options.blend = true; }, "开启混合");
+        cli.onFlag("--wireframe", [&]() { options.wireframe = true; }, "线框模式");
+        cli.onFlag("--tessellation", [&]() { options.tessellation = true; }, "开启细分");
+        cli.onFlag("--discard", [&]() { options.discard = true; }, "光栅丢弃");
+        cli.onFlag("--no-ui", [&]() { options.noUi = true; }, "关闭 ImGui 面板");
+        const examples::RunOptions &run = cli.parse();
+        test(options, run);
         return 0;
-    } catch (const std::exception &e) {
-        std::cerr << e.what() << "\n";
-        return 1;
-    }
+    });
 }

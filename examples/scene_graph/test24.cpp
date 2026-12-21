@@ -59,6 +59,10 @@
 
 #include "shader/scene_frag.hpp"
 #include "shader/scene_vert.hpp"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 
 namespace {
 
@@ -77,38 +81,7 @@ struct Options {
     bool cull = true;
     bool hasTime = false;
     float time = 0.0f;
-    bool dump = false;
-    uint32_t dumpAfter = 0;
-    uint32_t resizeAfter = 0;
 };
-
-Options parseOptions(int argc, char **argv)
-{
-    Options options;
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        if (arg == "--mode" && i + 1 < argc) {
-            options.mode = argv[++i];
-            if (options.mode != "chain" && options.mode != "grid") {
-                throw std::runtime_error("scene_graph: --mode must be 'chain' or 'grid'");
-            }
-        } else if (arg == "--cull") {
-            options.cull = true;
-        } else if (arg == "--no-cull") {
-            options.cull = false;
-        } else if (arg == "--time" && i + 1 < argc) {
-            options.hasTime = true;
-            options.time = std::stof(argv[++i]);
-        } else if (arg == "--dump") {
-            options.dump = true;
-        } else if (arg == "--dump-after" && i + 1 < argc) {
-            options.dumpAfter = static_cast<uint32_t>(std::stoul(argv[++i]));
-        } else if (arg == "--resize-after" && i + 1 < argc) {
-            options.resizeAfter = static_cast<uint32_t>(std::stoul(argv[++i]));
-        }
-    }
-    return options;
-}
 
 // One interleaved vertex buffer for the whole scene: every entity is this mesh.
 struct Geometry {
@@ -325,10 +298,8 @@ void analyseFrame(const std::vector<uint8_t> &rgb, float &coverage, size_t &uniq
 
 } // namespace
 
-void test(int argc, char **argv)
+void test(const Options &options, const examples::RunOptions &run)
 {
-    const Options options = parseOptions(argc, argv);
-
     // ----- Load the instanced mesh -----------------------------------------
     // No flattenScene and no normalizeSize: the scene graph supplies the
     // transforms, and culling bounds have to describe the mesh in its own space.
@@ -378,7 +349,7 @@ void test(int argc, char **argv)
         pitch = -8.0f;
     }
     auto camera = std::make_shared<Camera>(eye, glm::vec3(0.0f, 1.0f, 0.0f), -90.0f, pitch);
-    GLFWwindow window(1280, 720, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
     auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
 
     std::cout << "[scene_graph] mode " << options.mode << ": " << scene.nodes.size() << " node(s), "
@@ -434,22 +405,16 @@ void test(int argc, char **argv)
     std::vector<glm::mat4> visibleMatrices;
     visibleMatrices.reserve(meshNodeCount);
 
-    bool dumpPending = false;
-    bool dumpDone = false;
-    uint32_t renderedFrames = 0;
-    bool resizeRequested = false;
     size_t lastVisible = 0;
 
-    while (!window.shouldClose()) {
+    uint32_t dumpsWritten = 0;
+    examples::FrameRunner runner(run);
+    while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
-
-        if (options.resizeAfter != 0 && !resizeRequested && renderedFrames >= options.resizeAfter) {
-            resizeRequested = true;
-            window.resize(1024, 600);
-            std::cout << "[scene_graph] requested resize to 1024x600" << std::endl;
-        }
+        currentTime = runner.frameTime(currentTime);
 
         if (!sequence->prepareFrame()) {
             continue;
@@ -457,10 +422,7 @@ void test(int argc, char **argv)
         const uint32_t frame = sequence->getFrameInFlight();
         const vk::Extent2D extent = *mgr->getSwapChain()->getExtent2D();
 
-        if (options.dump && !dumpDone && !dumpPending && renderedFrames >= options.dumpAfter) {
-            dumpPending = true;
-        }
-
+        
         // ----- Animate -----------------------------------------------------
         // Only the chain spins; a spinning grid would rotate the culling result
         // with it and make two runs hard to compare.  --time freezes the yaw so a
@@ -502,7 +464,7 @@ void test(int argc, char **argv)
         sequence->endRecording();
         sequence->submitFrame();
 
-        if (dumpPending) {
+        if (runner.dumpDue(runner.rendered())) {
             ImageReadback readback(mgr->getLogicalDevice(), mgr->memoryProperties(), mgr->getMemoryAllocator(),
                                    mgr->getGraphicsQueue(), *mgr->getQueueFamilyIndices().graphicsFamily);
 
@@ -518,7 +480,7 @@ void test(int argc, char **argv)
             request.extent = extent;
             request.layout = vk::ImageLayout::ePresentSrcKHR;
             request.encoding = DumpEncoding::eColor;
-            const auto results = DumpImages(readback, {request}, "dump", 0);
+            const auto results = DumpImages(readback, {request}, run.dumpDir, 0);
 
             float coverage = 0.0f;
             size_t uniqueColors = 0;
@@ -528,20 +490,30 @@ void test(int argc, char **argv)
                       << " uniqueColors=" << uniqueColors << " mean=(" << results[0].meanColor.r << ","
                       << results[0].meanColor.g << "," << results[0].meanColor.b << ")" << std::endl;
 
-            dumpPending = false;
-            dumpDone = true;
+            ++dumpsWritten;
         }
 
         if (!sequence->presentFrame()) {
             continue;
         }
-        ++renderedFrames;
-        if (options.dump && dumpDone) {
-            break;
-        }
+        runner.onFramePresented();
     }
 
-    if (!options.dump) {
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.dump) {
+        verify.check("capture written", dumpsWritten > 0, "batches=" + std::to_string(dumpsWritten));
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << "\n";
+    }
+
+    if (!run.dump) {
         std::cout << "[scene_graph] last frame drew " << lastVisible << " of " << meshNodeCount << " entities"
                   << std::endl;
     }
@@ -549,11 +521,25 @@ void test(int argc, char **argv)
 
 int main(int argc, char **argv)
 {
-    try {
-        test(argc, argv);
+    return examples::RunMain(argc, argv, "scene_graph", [](examples::CommandLine &cli) {
+        Options options;
+        cli.onOption("--mode", [&](const std::string &value) {
+            if (value != "chain" && value != "grid") {
+                throw std::runtime_error("--mode must be 'chain' or 'grid'");
+            }
+            options.mode = value;
+        }, "场景模式 chain|grid（默认 grid）", "NAME");
+        cli.onFlag("--cull", [&]() { options.cull = true; }, "开启视锥剔除（默认开启）");
+        cli.onFlag("--no-cull", [&]() { options.cull = false; }, "关闭视锥剔除");
+        cli.onOption("--time", [&](const std::string &value) {
+            options.hasTime = true;
+            options.time = examples::ParseFloat("--time", value, -1.0e30f, 1.0e30f);
+        }, "固定动画时间（秒，冻结偏航）", "S");
+        examples::RunOptions run = cli.parse();
+        if (!run.widthSet) run.width = 1280;
+        if (!run.heightSet) run.height = 720;
+        if (run.dump && !run.dumpAfterSet) run.dumpAfter = 1;
+        test(options, run);
         return 0;
-    } catch (const std::exception &e) {
-        std::cerr << e.what() << "\n";
-        return 1;
-    }
+    });
 }

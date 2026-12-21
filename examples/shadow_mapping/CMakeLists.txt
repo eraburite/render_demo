@@ -8,3 +8,4 @@ vulkan_compile_shader(INFILE shader/quad.frag OUTFILE shader/quad_frag.hpp NAMES
 add_render_example(shadow_mapping test30.cpp
     shader/scene_vert.hpp shader/scene_frag.hpp shader/depth_vert.hpp shader/depth_frag.hpp
     shader/quad_vert.hpp shader/quad_frag.hpp)
+add_render_test(shadow_mapping LABELS "smoke;gpu")

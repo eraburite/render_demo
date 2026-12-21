@@ -38,6 +38,10 @@
 
 #include "shader/parallax_frag.hpp"
 #include "shader/parallax_vert.hpp"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 
 namespace {
 
@@ -94,16 +98,14 @@ std::vector<Vertex> toEngineModel(const Model &gltf)
 
 } // namespace
 
-void test(int argc, char **argv)
+void test(const examples::RunOptions &run)
 {
-    (void)argc;
-    (void)argv;
 
     // The plane sits on y = 0 and faces +Y, so the camera looks down onto it at
     // ~40 degrees off the normal -- the oblique view the parallax offset needs.
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 1.25f, -1.5f), glm::vec3(0.0f, 1.0f, 0.0f), 90.0f,
                                           -40.0f);
-    GLFWwindow window(1024, 768, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
     auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
 
     // ----- Assets ---------------------------------------------------------
@@ -200,10 +202,13 @@ void test(int argc, char **argv)
     // the process, so the startup banner has to be flushed by hand.
     std::cout.flush();
 
-    while (!window.shouldClose()) {
+    examples::FrameRunner runner(run);
+    while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
+        currentTime = runner.frameTime(currentTime);
 
         auto selectMode = [&](int32_t mode) {
             if (mappingMode != mode) {
@@ -266,16 +271,28 @@ void test(int argc, char **argv)
         if (!sequence->presentFrame()) {
             continue;
         }
+        runner.onFramePresented();
+    }
+
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << "\n";
     }
 }
 
 int main(int argc, char **argv)
 {
-    try {
-        test(argc, argv);
+    return examples::RunMain(argc, argv, "parallaxmapping", [](examples::CommandLine &cli) {
+        examples::RunOptions run = cli.parse();
+        if (!run.widthSet) run.width = 1024;
+        if (!run.heightSet) run.height = 768;
+        test(run);
         return 0;
-    } catch (const std::exception &e) {
-        std::cerr << e.what() << "\n";
-        return 1;
-    }
+    });
 }

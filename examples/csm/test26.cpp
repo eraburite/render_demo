@@ -78,6 +78,10 @@
 #include "shader/depth_frag.hpp"
 #include "shader/depth_geom.hpp"
 #include "shader/depth_vert.hpp"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 
 namespace {
 
@@ -142,10 +146,6 @@ inline constexpr auto ShadowComponentTable = std::make_tuple(ShadowConfig{
     vk::ShaderStageFlagBits::eFragment});
 
 struct Options {
-    bool dump = false;
-    // First frames carry a stale swapchain extent and an unfilled depth array,
-    // so the capture waits two frames (same default as heightmap_terrain).
-    uint32_t dumpAfter = 2;
     // 0 = lit, 1 = cascade tint, 2 = shadow term, 3 = fragment depth,
     // 4 = shadow-map depth, 5 = fragment/map split (0.5 grey = equal).
     // Matches the flags.x branch in csm.frag.
@@ -157,50 +157,6 @@ struct Options {
     // shadow length are both much easier to judge at a low sun angle.
     glm::vec3 lightDirection = glm::vec3(20.0f, 50.0f, 20.0f);
 };
-
-Options parseOptions(int argc, char **argv)
-{
-    Options options;
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        if (arg == "--dump") {
-            options.dump = true;
-        } else if (arg == "--dump-after" && i + 1 < argc) {
-            options.dumpAfter = static_cast<uint32_t>(std::stoul(argv[++i]));
-        } else if (arg == "--debug-cascade") {
-            options.debugView = 1;
-        } else if (arg == "--debug-shadow") {
-            options.debugView = 2;
-        } else if (arg == "--debug-depth") {
-            options.debugView = 3;
-        } else if (arg == "--debug-map") {
-            options.debugView = 4;
-        } else if (arg == "--debug-diff") {
-            options.debugView = 5;
-        } else if (arg == "--no-shadow") {
-            options.noShadow = true;
-        } else if (arg == "--shadow-res" && i + 1 < argc) {
-            options.resolution = static_cast<uint32_t>(std::stoul(argv[++i]));
-        } else if (arg == "--far" && i + 1 < argc) {
-            options.farPlane = std::stof(argv[++i]);
-        } else if (arg == "--light" && i + 3 < argc) {
-            options.lightDirection = glm::vec3(std::stof(argv[i + 1]), std::stof(argv[i + 2]),
-                                               std::stof(argv[i + 3]));
-            i += 3;
-        } else {
-            throw std::runtime_error("csm: unknown argument " + arg);
-        }
-    }
-    if (options.resolution == 0) {
-        options.resolution = 1;
-    }
-    // The split law divides by 50, so a far plane below 50 would put the first
-    // three split distances inside the near plane.
-    if (!(options.farPlane > 60.0f)) {
-        options.farPlane = 60.0f;
-    }
-    return options;
-}
 
 // ---------------------------------------------------------------------------
 // Cascade math
@@ -579,13 +535,11 @@ LayerStats analyseLayer(const std::vector<uint8_t> &rgb)
 
 } // namespace
 
-void test(int argc, char **argv)
+void test(const Options &options, const examples::RunOptions &run)
 {
-    const Options options = parseOptions(argc, argv);
-
     auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 2.4f, 22.0f), glm::vec3(0.0f, 1.0f, 0.0f), -90.0f, -9.0f);
     camera->setMovementSpeed(8.0f);
-    GLFWwindow window(1280, 720, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
 
     // The geometry stage is not enabled by default; requesting it makes the
     // manager skip devices that cannot run this example at all.
@@ -627,7 +581,7 @@ void test(int argc, char **argv)
     }
     // The dump path decodes depth texels as 32-bit floats.  Other depth formats
     // are fine for rendering, but capturing them needs a different texel layout.
-    if (options.dump && depthFormat != vk::Format::eD32Sfloat) {
+    if (run.dump && depthFormat != vk::Format::eD32Sfloat) {
         throw std::runtime_error("csm: --dump needs a D32Sfloat depth format (got " + vk::to_string(depthFormat) +
                                  ")");
     }
@@ -766,13 +720,15 @@ void test(int argc, char **argv)
     auto shadowFrameSync = std::make_shared<CmdSyncDevice>(shadowAsset);
     auto mainFrameSync = std::make_shared<CmdSyncDevice>(mainAsset);
 
-    uint32_t framesRendered = 0;
-    bool dumpDone = false;
 
-    while (!window.shouldClose()) {
+    uint32_t dumpsWritten = 0;
+    examples::FrameRunner runner(run);
+    while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
+        currentTime = runner.frameTime(currentTime);
 
         if (!sequence->prepareFrame()) {
             continue;
@@ -814,8 +770,7 @@ void test(int argc, char **argv)
         sequence->endRecording();
         sequence->submitFrame();
 
-        ++framesRendered;
-        if (options.dump && !dumpDone && framesRendered >= options.dumpAfter) {
+        if (runner.dumpDue(runner.rendered())) {
             ImageReadback readback(mgr->getLogicalDevice(), mgr->memoryProperties(), mgr->getMemoryAllocator(),
                                    mgr->getGraphicsQueue(), *mgr->getQueueFamilyIndices().graphicsFamily);
 
@@ -848,7 +803,7 @@ void test(int argc, char **argv)
                 requests.push_back(request);
             }
 
-            const auto results = DumpImages(readback, requests, "dump", 0);
+            const auto results = DumpImages(readback, requests, run.dumpDir, 0);
             std::cout << "[dump] " << results[0].path.string() << " mean=(" << results[0].meanColor.r << ","
                       << results[0].meanColor.g << "," << results[0].meanColor.b << ")\n";
             for (uint32_t layer = 0; layer < kMaxCascades; ++layer) {
@@ -859,26 +814,56 @@ void test(int argc, char **argv)
                           << " slice=[" << sliceNear << "," << sliceFar << "] covered=" << stats.covered
                           << " meanDepth=" << stats.meanDepth << "\n";
             }
-            dumpDone = true;
-            if (!sequence->presentFrame()) {
-                continue;
-            }
-            break;
+            ++dumpsWritten;
         }
 
         if (!sequence->presentFrame()) {
             continue;
         }
+        runner.onFramePresented();
+    }
+
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.dump) {
+        verify.check("capture written", dumpsWritten > 0, "batches=" + std::to_string(dumpsWritten));
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << "\n";
     }
 }
 
 int main(int argc, char **argv)
 {
-    try {
-        test(argc, argv);
+    return examples::RunMain(argc, argv, "csm", [](examples::CommandLine &cli) {
+        Options options;
+        cli.onFlag("--debug-cascade", [&]() { options.debugView = 1; }, "调试视图：级联着色");
+        cli.onFlag("--debug-shadow", [&]() { options.debugView = 2; }, "调试视图：阴影项");
+        cli.onFlag("--debug-depth", [&]() { options.debugView = 3; }, "调试视图：片元深度");
+        cli.onFlag("--debug-map", [&]() { options.debugView = 4; }, "调试视图：阴影贴图深度");
+        cli.onFlag("--debug-diff", [&]() { options.debugView = 5; }, "调试视图：片元/贴图差值");
+        cli.onFlag("--no-shadow", [&]() { options.noShadow = true; }, "关闭阴影采样");
+        cli.onOption("--shadow-res", [&](const std::string &value) {
+            options.resolution = examples::ParseU32("--shadow-res", value, 1);
+        }, "阴影贴图分辨率（默认 2048）", "N");
+        cli.onOption("--far", [&](const std::string &value) {
+            const float far = examples::ParseFloat("--far", value, -1.0e30f, 1.0e30f);
+            options.farPlane = far > 60.0f ? far : 60.0f;
+        }, "远平面（下限 60，默认 120）", "F");
+        cli.onValues("--light", 3, [&](const std::vector<std::string> &values) {
+            options.lightDirection = glm::vec3(examples::ParseFloat("--light x", values[0], -1.0e30f, 1.0e30f),
+                                               examples::ParseFloat("--light y", values[1], -1.0e30f, 1.0e30f),
+                                               examples::ParseFloat("--light z", values[2], -1.0e30f, 1.0e30f));
+        }, "朝向光源的方向 x y z（默认 20 50 20）", "X Y Z");
+        examples::RunOptions run = cli.parse();
+        if (!run.widthSet) run.width = 1280;
+        if (!run.heightSet) run.height = 720;
+        test(options, run);
         return 0;
-    } catch (const std::exception &error) {
-        std::cerr << error.what() << "\n";
-        return 1;
-    }
+    });
 }

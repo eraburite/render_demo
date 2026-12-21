@@ -69,6 +69,10 @@
 #include "shader/terrain_gpu_tesc.hpp"
 #include "shader/terrain_gpu_tese.hpp"
 #include "shader/terrain_gpu_vert.hpp"
+#include "CommandLine.h"
+#include "ExampleHarness.h"
+#include "FrameRunner.h"
+#include "VerifyContext.h"
 
 namespace {
 
@@ -90,46 +94,7 @@ struct Options {
     uint32_t step = 2;
     bool wireframe = false;
     bool grayscale = false;
-    bool dump = false;
-    // Unlike the smaller examples, the very first frame of this one is not a
-    // good capture: a cold process start uploads ~250 MB and can still be
-    // carrying a stale swapchain extent, so frame 0 occasionally comes out with
-    // a slightly different projection.  Two settling frames make a dump
-    // reproducible.
-    uint32_t dumpAfter = 2;
 };
-
-Options parseOptions(int argc, char **argv)
-{
-    Options options;
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        if (arg == "--mode" && i + 1 < argc) {
-            options.mode = argv[++i];
-            if (options.mode != "cpu" && options.mode != "gpu") {
-                throw std::runtime_error("heightmap_terrain: --mode must be cpu or gpu");
-            }
-        } else if (arg == "--patches" && i + 1 < argc) {
-            options.patches = static_cast<uint32_t>(std::stoul(argv[++i]));
-        } else if (arg == "--step" && i + 1 < argc) {
-            options.step = std::max(1u, static_cast<uint32_t>(std::stoul(argv[++i])));
-        } else if (arg == "--wireframe") {
-            options.wireframe = true;
-        } else if (arg == "--grayscale") {
-            options.grayscale = true;
-        } else if (arg == "--dump") {
-            options.dump = true;
-        } else if (arg == "--dump-after" && i + 1 < argc) {
-            options.dumpAfter = static_cast<uint32_t>(std::stoul(argv[++i]));
-        } else {
-            throw std::runtime_error("heightmap_terrain: unknown argument " + arg);
-        }
-    }
-    if (options.patches < 1) {
-        options.patches = 1;
-    }
-    return options;
-}
 
 // ---------------------------------------------------------------------------
 // Height field: the single source of truth for both displacement paths.
@@ -392,9 +357,8 @@ void analyseFrame(const std::vector<uint8_t> &rgb, float &coverage, size_t &uniq
 
 } // namespace
 
-void test(int argc, char **argv)
+void test(const Options &options, const examples::RunOptions &run)
 {
-    const Options options = parseOptions(argc, argv);
     const bool cpuMode = options.mode == "cpu";
 
     // ----- Height field -----------------------------------------------------
@@ -417,7 +381,7 @@ void test(int argc, char **argv)
     // The default 2.5 units/s would need 17 minutes to cross the 2623-unit map.
     camera->setMovementSpeed(200.0f);
 
-    GLFWwindow window(1280, 720, camera);
+    GLFWwindow window(run.width, run.height, camera, run.hidden);
 
     DeviceRequirement requirement;
     requirement.fillModeNonSolid = true;
@@ -549,14 +513,14 @@ void test(int argc, char **argv)
     const float maxLevel = cpuMode ? 8.0f : static_cast<float>(std::max(1u, maxTessLevel));
     const glm::vec4 tessParameters(4.0f, maxLevel, 600.0f, 1700.0f);
 
-    bool dumpPending = false;
-    bool dumpDone = false;
-    uint32_t renderedFrames = 0;
-
-    while (!window.shouldClose()) {
+    uint32_t dumpsWritten = 0;
+    examples::FrameRunner runner(run);
+    while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
+        runner.applyScriptedResize(window);
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
+        currentTime = runner.frameTime(currentTime);
         if (window.keyPressed(GLFW_KEY_W)) {
             wireframe = !wireframe;
             std::cout << "[heightmap_terrain] wireframe " << (wireframe ? "ON" : "OFF") << std::endl;
@@ -571,10 +535,6 @@ void test(int argc, char **argv)
         }
         const uint32_t frame = sequence->getFrameInFlight();
         const vk::Extent2D extent = *mgr->getSwapChain()->getExtent2D();
-
-        if (options.dump && !dumpDone && !dumpPending && renderedFrames >= options.dumpAfter) {
-            dumpPending = true;
-        }
 
         TerrainUBO ubo;
         ubo.view = camera->viewMatrix();
@@ -597,7 +557,7 @@ void test(int argc, char **argv)
         sequence->endRecording();
         sequence->submitFrame();
 
-        if (dumpPending) {
+        if (runner.dumpDue(runner.rendered())) {
             ImageReadback readback(mgr->getLogicalDevice(), mgr->memoryProperties(), mgr->getMemoryAllocator(),
                                    mgr->getGraphicsQueue(), *mgr->getQueueFamilyIndices().graphicsFamily);
 
@@ -613,7 +573,7 @@ void test(int argc, char **argv)
             request.extent = extent;
             request.layout = vk::ImageLayout::ePresentSrcKHR;
             request.encoding = DumpEncoding::eColor;
-            const auto results = DumpImages(readback, {request}, "dump", 0);
+            const auto results = DumpImages(readback, {request}, run.dumpDir, 0);
 
             float coverage = 0.0f;
             size_t uniqueColors = 0;
@@ -624,27 +584,52 @@ void test(int argc, char **argv)
                       << results[0].meanColor.r << "," << results[0].meanColor.g << "," << results[0].meanColor.b
                       << ")" << std::endl;
 
-            dumpPending = false;
-            dumpDone = true;
+            ++dumpsWritten;
         }
 
         if (!sequence->presentFrame()) {
             continue;
         }
-        ++renderedFrames;
-        if (options.dump && dumpDone) {
-            break;
-        }
+        runner.onFramePresented();
+    }
+
+    auto &verify = examples::CurrentVerify();
+    if (run.frameLimit() > 0) {
+        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
+    } else {
+        verify.check("presented frames", runner.rendered() > 0,
+                     "rendered=" + std::to_string(runner.rendered()));
+    }
+    if (run.dump) {
+        verify.check("capture written", dumpsWritten > 0, "batches=" + std::to_string(dumpsWritten));
+    }
+    if (run.stats) {
+        std::cout << "[stats] frames=" << runner.rendered() << "\n";
     }
 }
 
 int main(int argc, char **argv)
 {
-    try {
-        test(argc, argv);
+    return examples::RunMain(argc, argv, "heightmap_terrain", [](examples::CommandLine &cli) {
+        Options options;
+        cli.onOption("--mode", [&](const std::string &value) {
+            if (value != "cpu" && value != "gpu") {
+                throw std::runtime_error("--mode must be cpu or gpu");
+            }
+            options.mode = value;
+        }, "高度图求值路径 cpu|gpu（默认 gpu）", "NAME");
+        cli.onOption("--patches", [&](const std::string &value) {
+            options.patches = std::max(1u, examples::ParseU32("--patches", value));
+        }, "地形 patch 数（>=1，默认 32）", "N");
+        cli.onOption("--step", [&](const std::string &value) {
+            options.step = std::max(1u, examples::ParseU32("--step", value));
+        }, "网格步长（>=1，默认 2）", "N");
+        cli.onFlag("--wireframe", [&]() { options.wireframe = true; }, "线框渲染");
+        cli.onFlag("--grayscale", [&]() { options.grayscale = true; }, "灰度高度显示");
+        examples::RunOptions run = cli.parse();
+        if (!run.widthSet) run.width = 1280;
+        if (!run.heightSet) run.height = 720;
+        test(options, run);
         return 0;
-    } catch (const std::exception &e) {
-        std::cerr << e.what() << "\n";
-        return 1;
-    }
+    });
 }
