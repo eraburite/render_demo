@@ -138,6 +138,17 @@ struct GraphicsPipelineConfig {
         stages.push_back({std::move(key), vk::ShaderStageFlagBits::eGeometry});
         return *this;
     }
+    // Tessellation stages plus the patch-list topology they require.  Callers
+    // typically still add "vert" and "frag" themselves (the latter only when
+    // rasterization is not discarded -- see VUID-06894).
+    GraphicsPipelineConfig &addTessellationStage(std::string controlKey, std::string evaluationKey)
+    {
+        addStage(std::move(controlKey), vk::ShaderStageFlagBits::eTessellationControl)
+            .addStage(std::move(evaluationKey), vk::ShaderStageFlagBits::eTessellationEvaluation);
+        topology = vk::PrimitiveTopology::ePatchList;
+        patchControlPoints = 3;
+        return *this;
+    }
     GraphicsPipelineConfig &addSpecialization(std::string stageKey, std::vector<SpecializationConstant> constants)
     {
         specializations.emplace_back(std::move(stageKey), std::move(constants));

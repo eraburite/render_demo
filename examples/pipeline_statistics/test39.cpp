@@ -470,14 +470,11 @@ void test(int argc, char **argv)
             config.depthWriteEnable = false;
         }
         if (tessellation) {
-            config.addStage("vert", vk::ShaderStageFlagBits::eVertex)
-                .addStage("tesc", vk::ShaderStageFlagBits::eTessellationControl)
-                .addStage("tese", vk::ShaderStageFlagBits::eTessellationEvaluation);
+            config.addStage("vert", vk::ShaderStageFlagBits::eVertex);
+            config.addTessellationStage("tesc", "tese");
             if (!discard) {
                 config.addStage("frag", vk::ShaderStageFlagBits::eFragment);
             }
-            config.topology = vk::PrimitiveTopology::ePatchList;
-            config.patchControlPoints = 3;
         } else if (discard) {
             config.addStage("vert", vk::ShaderStageFlagBits::eVertex);
         }

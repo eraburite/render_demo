@@ -145,8 +145,9 @@ RenderManager::RenderManager(IUnifiedWindow &window, uint32_t maxFramesInFlight,
     // Phase one: only wire events.  initVulkan() runs from Create() after the
     // shared control block exists, so shared_from_this() is valid there.
     m_events = std::make_shared<EventManager>();
-    m_events->addListener<WindowEvent>([this]() { reCreateSwapChain(); });
-    m_events->addListener<SwapChainEvent>([this]() {
+    addListener(*m_events, WindowEvent{WindowEvent::Type::eResize},
+                [this](const WindowEvent *) { reCreateSwapChain(); });
+    addListener(*m_events, SwapChainEvent{SwapChainEvent::Type::eReCreate}, [this](const SwapChainEvent *) {
         if (!m_swapChain) {
             return;
         }
@@ -224,7 +225,7 @@ void RenderManager::initVulkan()
 
     // Event dispatcher: render passes registered from now on will be notified
     // whenever the swapchain (and therefore its framebuffers) changes.
-    m_events->notify<SwapChainEvent>();
+    notify(*m_events, SwapChainEvent{SwapChainEvent::Type::eReCreate});
 }
 
 void RenderManager::createInstance()
@@ -643,7 +644,7 @@ bool RenderManager::checkAndResetResize()
     if (!m_window.checkAndResetResize()) {
         return false;
     }
-    m_events->notify<WindowEvent>();
+    notify(*m_events, WindowEvent{WindowEvent::Type::eResize});
     return true;
 }
 
@@ -653,20 +654,14 @@ void RenderManager::reCreateSwapChain()
     int height = 0;
     int depth = 0;
     std::tie(width, height, depth) = m_window.getFramebufferSize();
-    // A minimised / unfocused window reports 0x0.  Waiting here with
-    // waitEvents() deadlocks: the loop blocks until an event arrives, and the
-    // event that would fix the size (restore) may never come while we hold the
-    // thread.  SwapChain::chooseSwapExtent already clamps to the device's
-    // minImageExtent, so a 0x0 request produces a valid (small) swapchain; the
-    // next real resize event rebuilds it at the correct size.  Only clamp to 1
-    // to guard against drivers with a degenerate minImageExtent.
-    if (width <= 0) {
-        width = 1;
-    }
-    if (height <= 0) {
-        height = 1;
-    }
+    // A minimised / unfocused window reports 0x0.  SwapChain re-queries the
+    // window size and chooseSwapExtent() clamps it to the device's
+    // min/maxImageExtent, so a 0x0 request still produces a valid (small)
+    // swapchain; the next real resize event rebuilds it at the correct size.
 
+    // Do not wait for a nonzero size here: waitEvents() would block the loop
+    // until an event arrives, and the event that would fix the size may never
+    // come while we hold the thread.
     m_device->waitIdle();
     m_swapChain.reset();
 
@@ -674,5 +669,5 @@ void RenderManager::reCreateSwapChain()
         PhysicalDeviceUtils::querySwapChainSupport(*m_physicalDevice, m_surface);
     m_swapChain = std::make_shared<SwapChain>(deviceView(), m_window, m_queueFamilyIndices, swapChainSupport,
                                               m_surface, m_requirement.swapchainFormat);
-    m_events->notify<SwapChainEvent>();
+    notify(*m_events, SwapChainEvent{SwapChainEvent::Type::eReCreate});
 }

@@ -100,10 +100,23 @@ std::vector<uint64_t> QueryPool::fetchBlocking(uint32_t firstQuery, uint32_t cou
         return {};
     }
     std::vector<uint64_t> values(static_cast<size_t>(count) * m_counterCount, 0);
-    const vk::Result result = m_device->getQueryPoolResults(
+    vk::Result result = m_device->getQueryPoolResults(
         *m_pool, firstQuery, count, values.size() * sizeof(uint64_t), values.data(),
         static_cast<size_t>(m_counterCount) * sizeof(uint64_t),
         vk::QueryResultFlagBits::e64 | vk::QueryResultFlagBits::eWait);
+    if (result == vk::Result::eNotReady) {
+        // Some ICDs (observed on Intel's Windows driver) return VK_NOT_READY
+        // immediately for pipeline-statistics queries even though the WAIT_BIT
+        // is set, instead of blocking until the just-submitted work completes.
+        // Fall back to a full device sync and read the now-available results
+        // without the wait flag; this keeps the WAIT_BIT fast path on drivers
+        // that honour it and only pays the sync where it is actually needed.
+        m_device->waitIdle();
+        result = m_device->getQueryPoolResults(
+            *m_pool, firstQuery, count, values.size() * sizeof(uint64_t), values.data(),
+            static_cast<size_t>(m_counterCount) * sizeof(uint64_t),
+            vk::QueryResultFlagBits::e64);
+    }
     if (result != vk::Result::eSuccess) {
         throw std::runtime_error("vkGetQueryPoolResults(wait) failed: " + vk::to_string(result));
     }

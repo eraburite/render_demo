@@ -333,6 +333,19 @@ void LoopSequence::beginRecording()
     const vk::CommandBuffer &cmd = *m_commandBuffers[frame];
     cmd.begin(vk::CommandBufferBeginInfo{});
 
+    // The compute submission released its shader writes through the
+    // computeFinished semaphore.  That semaphore only orders *execution*; a
+    // matching acquire barrier is what makes those writes visible to the
+    // vertex/fragment stages that read the compute output (otherwise the reads
+    // hit a READ_AFTER_WRITE hazard).
+    if (m_computeActive) {
+        vk::MemoryBarrier barrier{};
+        barrier.srcAccessMask = vk::AccessFlagBits::eShaderWrite;
+        barrier.dstAccessMask = vk::AccessFlagBits::eShaderRead;
+        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader,
+                            vk::PipelineStageFlagBits::eVertexShader | vk::PipelineStageFlagBits::eFragmentShader,
+                            vk::DependencyFlags{}, 1, &barrier, 0, nullptr, 0, nullptr);
+    }
     if (frame < m_timestampPools.size() && m_timestampPools[frame]) {
         cmd.resetQueryPool(*m_timestampPools[frame], 0, 2);
         cmd.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, *m_timestampPools[frame], 0);
