@@ -25,4 +25,4 @@ sampler2DArray 并交给 GPU 生成 mip 链。
 入库说明：KTX 与 sponza.bin 与源目录逐字节一致；sponza.gltf 内容相同，
 仅按仓库 .gitattributes 的 text=auto 规则把行尾统一为 LF。
 
-使用位置：examples/ssao（test32.cpp）。
+使用位置：examples/ssao（ssao.cpp）。

@@ -22,7 +22,7 @@ layout(location = 0) out vec4 outColor;
 
 // Light clip -> [0,1] texture space.  x/y are NDC in [-1,1] and need the usual
 // remap; z is already Vulkan depth [0,1] (glm::ortho's [-1,1] range was
-// converted in test30.cpp), so it must NOT be remapped again.
+// converted in shadow_mapping.cpp), so it must NOT be remapped again.
 vec3 lightProject(vec3 worldPos)
 {
     const vec4 lightClip = ubo.lightSpaceMatrix * vec4(worldPos, 1.0);

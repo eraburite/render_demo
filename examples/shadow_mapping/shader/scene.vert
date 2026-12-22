@@ -17,7 +17,7 @@ layout(std430, set = 1, binding = 0) readonly buffer Instances
     Instance instances[];
 };
 
-// Byte-identical to ShadowUBO in test30.cpp (std140).  The depth pass reads
+// Byte-identical to ShadowUBO in shadow_mapping.cpp (std140).  The depth pass reads
 // lightSpaceMatrix; the lit pass reads viewProj/lightDir/eye/flags.
 layout(std140, set = 0, binding = 0) uniform ShadowBlock
 {

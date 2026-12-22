@@ -5,7 +5,7 @@ vulkan_compile_shader(INFILE shader/callable_red.rcall OUTFILE shader/callable_r
 vulkan_compile_shader(INFILE shader/callable_green.rcall OUTFILE shader/callable_green_rcall.hpp NAMESPACE "shader")
 vulkan_compile_shader(INFILE shader/callable_blue.rcall OUTFILE shader/callable_blue_rcall.hpp NAMESPACE "shader")
 
-add_render_example(raytracing_callable test44.cpp
+add_render_example(raytracing_callable raytracing_callable.cpp
     shader/raygen_rgen.hpp
     shader/miss_rmiss.hpp
     shader/closesthit_rchit.hpp

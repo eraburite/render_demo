@@ -8,7 +8,7 @@
 //
 // The invocation count is a SPIR-V execution mode, not a pipeline state: it is
 // fixed by this `invocations = 5` literal (and emitted into the SPIR-V header by
-// glslang).  It must equal kMaxCascades in test26.cpp and the array size of
+// glslang).  It must equal kMaxCascades in csm.cpp and the array size of
 // lightSpaceMatrices above; nothing checks that agreement at run time.
 layout(triangles, invocations = 5) in;
 layout(triangle_strip, max_vertices = 3) out;

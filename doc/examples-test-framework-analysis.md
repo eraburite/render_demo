@@ -371,3 +371,11 @@ endfunction()
 
 实测（Windows Debug）：全量构建 0 error；`ctest -L smoke` **48/48**（real 100.23 s）；`ctest -L golden` **5/5**（real 5.63 s）；`ctest -R manifest_check` **1/1**（48 examples / 58 assets / 8 golden baselines OK）。`--json` 正常报告 `passed/exitCode/validationErrors/validationWarnings/checks`，缺基线时返回 1 且 `passed=false`；`.xml` 产出 JUnit `<testsuite>`。未实现项：CI 分厂商金图目录与 `--script` 输入回放（保留为后续）。
 
+---
+
+## 10. 后续整理（2026-12-22）：源文件语义化命名与文档归档
+
+- 48 个示例入口由 `test1.cpp..test48.cpp` 统一 `git mv` 为 `examples/<name>/<name>.cpp`（`multi-lighting` → `multi_lighting.cpp`），CMake 目标与 CTest 测试名不变；`tests/manifest.json` 仅引用目录名/标签/资产/金图，无需改动。
+- 文档归档到 `doc/`：`doc/DESIGN.md`（含第 33 章落地记录与第 33.6 节新旧文件名对照表）、`doc/examples-test-framework-analysis.md`（本文件）。
+- 已验证：Debug 全量构建 0 error；`ctest --test-dir build_vs -C Debug` 54/54 通过（48 smoke + 5 golden + 1 manifest_check）。
+

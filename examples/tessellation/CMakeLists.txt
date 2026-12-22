@@ -5,7 +5,7 @@ vulkan_compile_shader(INFILE shader/passthrough.tese OUTFILE shader/passthrough_
 vulkan_compile_shader(INFILE shader/pntriangles.tesc OUTFILE shader/pntriangles_tesc.hpp NAMESPACE "shader")
 vulkan_compile_shader(INFILE shader/pntriangles.tese OUTFILE shader/pntriangles_tese.hpp NAMESPACE "shader")
 
-add_render_example(tessellation test8.cpp
+add_render_example(tessellation tessellation.cpp
     shader/tess_vert.hpp shader/tess_frag.hpp
     shader/passthrough_tesc.hpp shader/passthrough_tese.hpp
     shader/pntriangles_tesc.hpp shader/pntriangles_tese.hpp)

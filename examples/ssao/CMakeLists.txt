@@ -5,7 +5,7 @@ vulkan_compile_shader(INFILE shader/ssao.frag OUTFILE shader/ssao_frag.hpp NAMES
 vulkan_compile_shader(INFILE shader/blur.frag OUTFILE shader/blur_frag.hpp NAMESPACE "shader")
 vulkan_compile_shader(INFILE shader/composite.frag OUTFILE shader/composite_frag.hpp NAMESPACE "shader")
 
-add_render_example(ssao test32.cpp
+add_render_example(ssao ssao.cpp
     shader/gbuffer_vert.hpp shader/gbuffer_frag.hpp shader/screen_vert.hpp
     shader/ssao_frag.hpp shader/blur_frag.hpp shader/composite_frag.hpp)
 add_render_test(ssao LABELS "smoke;gpu")

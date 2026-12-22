@@ -15,7 +15,7 @@ hitAttributeEXT vec2 attribs;
 
 layout(binding = 3, set = 0) readonly buffer Materials
 {
-    // albedo.rgb + reflectivity in params.x (see test46.cpp).
+    // albedo.rgb + reflectivity in params.x (see raytracing_reflections.cpp).
     vec4 materialData[];
 } materials;
 

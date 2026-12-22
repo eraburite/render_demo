@@ -20,7 +20,7 @@ layout(push_constant) uniform ShadowParams
     vec4 flags; // x = shadow rays enabled
 } pc;
 
-// Must match kLightDirection in test47.cpp (normalised at use, like the CPU).
+// Must match kLightDirection in ray_query.cpp (normalised at use, like the CPU).
 const vec3 kLightDirection = vec3(0.95, 0.40, 0.25);
 
 void main()

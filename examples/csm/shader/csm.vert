@@ -17,7 +17,7 @@ layout(std430, set = 1, binding = 0) readonly buffer Instances
     Instance instances[];
 };
 
-// Keep this block byte-identical to CsmUBO in test26.cpp (std140).
+// Keep this block byte-identical to CsmUBO in csm.cpp (std140).
 layout(std140, set = 0, binding = 0) uniform CsmBlock
 {
     mat4 lightSpaceMatrices[5];

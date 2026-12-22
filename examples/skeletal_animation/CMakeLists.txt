@@ -1,7 +1,7 @@
 vulkan_compile_shader(INFILE shader/skeletal.vert OUTFILE shader/skeletal_vert.hpp NAMESPACE "shader")
 vulkan_compile_shader(INFILE shader/skeletal.frag OUTFILE shader/skeletal_frag.hpp NAMESPACE "shader")
 
-add_render_example(skeletal_animation test23.cpp
+add_render_example(skeletal_animation skeletal_animation.cpp
     shader/skeletal_vert.hpp shader/skeletal_frag.hpp)
 
 # Same runtime-only dependency as model_loading: the loader binds assimp with

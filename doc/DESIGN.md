@@ -105,7 +105,6 @@
 render_demo/
 ├── CMakeLists.txt                  # 顶层：globalConfig / myEngine / frameworkExtensions / example_common 四层依赖 + 子目录
 ├── README.md
-├── DESIGN.md                       # 本文档
 ├── cmake/
 │   ├── vulkan_shader_compiler.cmake    # glslangValidator -> .spv -> .hpp
 │   ├── bin_file_to_header.cmake        # 内联 bin2h.cmake：.spv -> .hpp 字节数组
@@ -121,7 +120,9 @@ render_demo/
 │   ├── levels/{one,two,three,four}.lvl  # Breakout 的四张关卡（见 24.7）
 │   ├── ltc/{ltc1.f32,ltc2.f32}     # LTC 1/2 查找表（64×64 RGBA32F 小端，各 64 KB，见 22.4）
 │   └── diagrams/{src/*.mmd,*.svg}  # 设计书插图的 mermaid 源码与预渲染 SVG（不参与运行，见 31.6）
-├── doc/                            # 设计讨论存档（当前为空）
+├── doc/                            # 设计文档
+│   ├── DESIGN.md                   # 本文档（原仓库根目录 DESIGN.md）
+│   └── examples-test-framework-analysis.md  # 示例测试框架设计书（P0–P3，见 33）
 ├── external/                       # 脚本生成、整体不入库（见 26.3）：tools/setup_external.ps1 下载/编译 glm / glfw / freetype / assimp / imgui / tinygltf / stb_image / tiny_obj_loader 到约定目录
 ├── extensions/                     # ===== 框架拓展能力（静态库 frameworkExtensions，与 src 平级，见 26）=====
 │   ├── CMakeLists.txt              # 拓展库定义 + 三方依赖策略 + assimp 运行期 DLL 探测
@@ -185,46 +186,46 @@ render_demo/
 │   │   ├── AttachmentDetailConfig.h    # Simple/GBuffer/SubpassDeferred/Oit 附件配置 + DependencyPreset + StencilAttachmentSpec（见 12/13/17）
 │   │   ├── DebugViewMode.h             # 调试视图枚举 + push constant + 按键状态（见 8.2）
 │   │   └── VertexInputStateConfig.h    # Vertex / VertexInputAtlas
-│   ├── simplest/{test1.cpp,shader/}
-│   ├── multi-lighting/{test2.cpp,shader/}
-│   ├── offscreen/{test3.cpp,shader/}
-│   ├── gbuffer/{test4.cpp,shader/}
-│   ├── particle/{test5.cpp,shader/}    # 计算管线 + 粒子渲染
-│   ├── raw2rgb/{test6.cpp,Raw2RgbLayoutConfig.h,shader/{rawunpack.comp,raw2rgb_v2.comp}}
+│   ├── simplest/{simplest.cpp,shader/}
+│   ├── multi-lighting/{multi_lighting.cpp,shader/}
+│   ├── offscreen/{offscreen.cpp,shader/}
+│   ├── gbuffer/{gbuffer.cpp,shader/}
+│   ├── particle/{particle.cpp,shader/}                         # 计算管线 + 粒子渲染
+│   ├── raw2rgb/{raw2rgb.cpp,Raw2RgbLayoutConfig.h,shader/{rawunpack.comp,raw2rgb_v2.comp}}
 │   ├── geometryshader / tessellation / deferred / terraintessellation /
-│   │   gltfloading / gltfscenerendering / multithreading  # 迁移示例（test7..test13，见 10）
+│   │   gltfloading / gltfscenerendering / multithreading       # 迁移示例（test7..test13，见 10）
 │   ├── texture / texturecubemap / texturearray / parallaxmapping / texture3d
-│   │                                                       # 纹理家族迁移（test14..test18，见 11）
-│   ├── subpasses/{test19.cpp,shader/}                       # 三 subpass 延迟+透明（见 12）
-│   ├── stencil/{test20.cpp,shader/}                         # stencil 描边（见 13）
-│   ├── model_loading/{test21.cpp,shader/}                   # 模型加载 + 自动取景（见 15）
-│   ├── oit/{test22.cpp,shader/}                             # 加权混合顺序无关透明（见 17）
-│   ├── skeletal_animation/{test23.cpp,shader/}               # 骨骼动画 + 蒙皮（见 18）
-│   ├── scene_graph/{test24.cpp,shader/}                     # 场景图 + 视锥剔除（见 19）
-│   ├── heightmap_terrain/{test25.cpp,shader/}               # 高度图地形 CPU/GPU 双位移路（见 19）
-│   ├── csm/{test26.cpp,shader/}                             # 5 级联阴影 + 分层深度数组（见 20）
-│   ├── hdr/{test27.cpp,shader/}                             # RGBA16F + 曝光色调映射（见 21）
-│   ├── bloom/{test28.cpp,shader/}                           # MRT 阈值 + 10-pass 高斯模糊 + 合成（见 21）
-│   ├── gamma/{test29.cpp,shader/}                           # sRGB 纹理 + gamma 编码对拍（见 21）
-│   ├── shadow_mapping/{test30.cpp,shader/}                  # 单张 2D 深度图 + bias/PCF + depth quad（见 21）
-│   ├── point_shadow/{test31.cpp,shader/}                    # 点光源阴影：6 层深度数组 + 径向距离 + 软阴影（见 21）
-│   ├── ssao/{test32.cpp,shader/}                            # Vulkan-Samples 完整迁移：sponza + 3 MRT + 64 样本 + 模糊 + 合成（见 21.11 / 25.1）
-│   ├── compute_shader/{test33.cpp,shader/}                  # compute 写存储图像 + 全屏采样（见 22.2）
-│   ├── physically_based_bloom/{test34.cpp,shader/}           # 13-tap 降采样 / tent 升采样 mip 链 vs 旧 10-pass（见 22.3）
-│   ├── area_lights/{test35.cpp,shader/}                      # LTC 面光源：64² LTC1/LTC2 查表 + 最多 32 盏灯的 SSBO（见 22.4）
-│   ├── text_rendering/{test36.cpp,shader/}                  # FreeType 字形图集 + 单次实例化绘制（见 23）
-│   ├── breakout/{test37.cpp,shader/}                        # 2D 打砖块：离屏 MSAA + 实例化精灵 + 后处理（见 24）
-│   ├── occlusion_query/{test38.cpp,shader/}                # 遮挡查询：深度剔除后统计通过样本数（见 25.2）
-│   ├── pipeline_statistics/{test39.cpp,shader/}            # 管线统计查询：8 个计数器 + ImGui 面板与 CPU 绘制表对拍（见 25.2）
-│   ├── instancing/{test40.cpp,shader/}                     # 双 vertex binding：binding 1 逐实例属性（见 25.3）
-│   ├── model_formats/{test41.cpp,shader/}                  # PMX/PMD/XFile/VMD 加载框架与验证（见 16）
-│   ├── raytracing_basic/{test42.cpp,shader/}               # RT 管线最小闭环：BLAS/TLAS + SBT + traceRays（见 27.3）
-│   ├── raytracing_shadows/{test43.cpp,shader/}             # 二级阴影射线 + 多 miss/hit group（见 27.3）
-│   ├── raytracing_callable/{test44.cpp,shader/}            # executeCallableEXT 按实例分派材质（见 27.3）
-│   ├── raytracing_sbtdata/{test45.cpp,shader/}             # shaderRecordEXT：材质写在 SBT 记录里（见 27.3）
-│   ├── raytracing_reflections/{test46.cpp,shader/}         # 递归反射：payload 结构 + spec 常量控制弹射数（见 27.3）
-│   ├── ray_query/{test47.cpp,shader/}                      # rayQueryEXT：无需 RT 管线的查询式追踪（见 27.3）
-│   └── compute_raytracing/{test48.cpp,shader/}             # SDF raymarching：不依赖任何 RT 扩展的降级路径（见 27.3）
+│   │                                                           # 纹理家族迁移（test14..test18，见 11）
+│   ├── subpasses/{subpasses.cpp,shader/}                       # 三 subpass 延迟+透明（见 12）
+│   ├── stencil/{stencil.cpp,shader/}                           # stencil 描边（见 13）
+│   ├── model_loading/{model_loading.cpp,shader/}               # 模型加载 + 自动取景（见 15）
+│   ├── oit/{oit.cpp,shader/}                                   # 加权混合顺序无关透明（见 17）
+│   ├── skeletal_animation/{skeletal_animation.cpp,shader/}     # 骨骼动画 + 蒙皮（见 18）
+│   ├── scene_graph/{scene_graph.cpp,shader/}                   # 场景图 + 视锥剔除（见 19）
+│   ├── heightmap_terrain/{heightmap_terrain.cpp,shader/}       # 高度图地形 CPU/GPU 双位移路（见 19）
+│   ├── csm/{csm.cpp,shader/}                                   # 5 级联阴影 + 分层深度数组（见 20）
+│   ├── hdr/{hdr.cpp,shader/}                                   # RGBA16F + 曝光色调映射（见 21）
+│   ├── bloom/{bloom.cpp,shader/}                               # MRT 阈值 + 10-pass 高斯模糊 + 合成（见 21）
+│   ├── gamma/{gamma.cpp,shader/}                               # sRGB 纹理 + gamma 编码对拍（见 21）
+│   ├── shadow_mapping/{shadow_mapping.cpp,shader/}             # 单张 2D 深度图 + bias/PCF + depth quad（见 21）
+│   ├── point_shadow/{point_shadow.cpp,shader/}                 # 点光源阴影：6 层深度数组 + 径向距离 + 软阴影（见 21）
+│   ├── ssao/{ssao.cpp,shader/}                                 # Vulkan-Samples 完整迁移：sponza + 3 MRT + 64 样本 + 模糊 + 合成（见 21.11 / 25.1）
+│   ├── compute_shader/{compute_shader.cpp,shader/}             # compute 写存储图像 + 全屏采样（见 22.2）
+│   ├── physically_based_bloom/{physically_based_bloom.cpp,shader/} # 13-tap 降采样 / tent 升采样 mip 链 vs 旧 10-pass（见 22.3）
+│   ├── area_lights/{area_lights.cpp,shader/}                   # LTC 面光源：64² LTC1/LTC2 查表 + 最多 32 盏灯的 SSBO（见 22.4）
+│   ├── text_rendering/{text_rendering.cpp,shader/}             # FreeType 字形图集 + 单次实例化绘制（见 23）
+│   ├── breakout/{breakout.cpp,shader/}                         # 2D 打砖块：离屏 MSAA + 实例化精灵 + 后处理（见 24）
+│   ├── occlusion_query/{occlusion_query.cpp,shader/}           # 遮挡查询：深度剔除后统计通过样本数（见 25.2）
+│   ├── pipeline_statistics/{pipeline_statistics.cpp,shader/}   # 管线统计查询：8 个计数器 + ImGui 面板与 CPU 绘制表对拍（见 25.2）
+│   ├── instancing/{instancing.cpp,shader/}                     # 双 vertex binding：binding 1 逐实例属性（见 25.3）
+│   ├── model_formats/{model_formats.cpp,shader/}               # PMX/PMD/XFile/VMD 加载框架与验证（见 16）
+│   ├── raytracing_basic/{raytracing_basic.cpp,shader/}         # RT 管线最小闭环：BLAS/TLAS + SBT + traceRays（见 27.3）
+│   ├── raytracing_shadows/{raytracing_shadows.cpp,shader/}     # 二级阴影射线 + 多 miss/hit group（见 27.3）
+│   ├── raytracing_callable/{raytracing_callable.cpp,shader/}   # executeCallableEXT 按实例分派材质（见 27.3）
+│   ├── raytracing_sbtdata/{raytracing_sbtdata.cpp,shader/}     # shaderRecordEXT：材质写在 SBT 记录里（见 27.3）
+│   ├── raytracing_reflections/{raytracing_reflections.cpp,shader/} # 递归反射：payload 结构 + spec 常量控制弹射数（见 27.3）
+│   ├── ray_query/{ray_query.cpp,shader/}                       # rayQueryEXT：无需 RT 管线的查询式追踪（见 27.3）
+│   └── compute_raytracing/{compute_raytracing.cpp,shader/}     # SDF raymarching：不依赖任何 RT 扩展的降级路径（见 27.3）
 ├── tests/
 │   ├── manifest.json               # 48 个示例的标签/参数/资产/能力/金图清单（见 33）
 │   ├── check_manifest.cmake        # 清单校验脚本（CTest manifest_check，标签 cpu）
@@ -643,7 +644,7 @@ dstAccess = MemoryRead | ColorRead | ColorWrite | DepthStencilAttachmentWrite
 | 3 | offscreen/GBuffer 的每帧附件组数量与 in-flight 帧数脱钩 | 示例配置硬编码 `framebufferCount=2`；若 `Create(window, N≠2)` 会取模复用别帧附件、重新引入跨帧竞争 | `RenderManager::CreateRenderPass()` 对非 swapchain pass 用 `m_maxFramesInFlight` 覆盖该值，示例里的 2 仅为占位 |
 | 4 | `recordPass()` 异常时 render pass 未闭合 | catch 分支只 `reset()` 活动 pass 就 rethrow，漏了 `end()` | catch 内先 `end(cmd)` 再 rethrow，兑现 4.2 的作用域保证 |
 | 5 | `CubeIndices()` 与 `CubeVertices()` 不匹配 | 前者是 24 顶点立方体索引表，后者是 36 顶点展开表；按文档使用会画出错面 | `CubeIndices()` 改为 0..35 恒等索引（当前示例走非索引绘制，属潜伏缺陷） |
-| 6 | 粒子首帧分布与 shader 重生分布不一致 | 种子 y∈[0.2,1.2]、vy 用独立随机数；shader 重生 y∈[1.0,1.25]、vy 与 ry 相关 | `test5.cpp::makeParticles()` 用同一 `rx/ry/rz` 派生 position 与 velocity，首帧即喷泉形状 |
+| 6 | 粒子首帧分布与 shader 重生分布不一致 | 种子 y∈[0.2,1.2]、vy 用独立随机数；shader 重生 y∈[1.0,1.25]、vy 与 ry 相关 | `particle.cpp::makeParticles()` 用同一 `rx/ry/rz` 派生 position 与 velocity，首帧即喷泉形状 |
 | 7 | 源文件名大小写错误，Linux/CI 下会找不到实现文件 | 实现文件名为 `DeviceResourceUtIls.cpp`（大写 I），头文件与文档均为 `DeviceResourceUtils`；Windows 大小写不敏感故本机未暴露 | 重命名为 `src/DeviceResourceUtils.cpp`，与头文件、目录树声明一致 |
 
 同时修正了本文档中多处与实现不符的描述：目录树删除已不存在的 `render_demo设计书.txt` 与根目录 `shader/`，external 依赖校正为 `glfw/glm/stb_image/tiny_obj_loader`；9.1 删除虚构的 `SwapChainFramebuffers`/`MakeSwapChainAttachmentDetail` 并把 `sharedSets` 统一为真实的 `makeSet(..., shared=...)`；4.4 空输入绘制改为按 `drawVertexCount`/`drawInstanceCount()`；9.7 raw2rgb 同步流程改为两次 `OnceSequence::submit()`；6 章 graphics fence 复位时机改为 `submitFrame()`。
@@ -1090,7 +1091,7 @@ layout 转换与 `vkCmdCopyImageToBuffer`，其它层保持原布局。一个 PP
 - **ping-pong**：`AliasDescriptorResource` 把 `input[frame]` 指向 `output[(frame+N-1)%N]`。
 - **图形绘制**：空顶点输入 + `PARTICLE_COUNT*6` 个顶点，顶点着色器按 `gl_VertexIndex` 取出粒子并展开成四边形。
 - **push constant（128 B）**：`{ mat4 view; mat4 proj; }`。billboard 需要相机基向量，单传 `view*proj` 无法还原；`particle.vert` 用视图矩阵的第 0/1 行（glm 列主序下写作 `view[0][0],view[1][0],view[2][0]`）作为世界空间 right/up，把 quad 角点摆到 `pos + (right*cx + up*cy)*size`。早期用 `vec3(corner*0.02, 0)` 只在世界 XY 平面展开，相机一转就变成纸片。128 B 正好是规范保证的 `maxPushConstantsSize` 下限。
-- **模拟**：`particle.comp` 用真实帧间隔（clamp 到 0.1 s）积分，重力 −1.8；落到 y < −1.2 时用整数哈希就地重生到顶部，形成持续喷泉。重生点是一根**窄柱**（x∈±0.25、z∈±0.4、y∈[1.0,1.25]，初始向上速度 0.6~1.2），水平速度与重生横向偏移成正比（`vx = rx*0.5`），于是粒子一边下落一边向外扩散成锥形，`test5.cpp` 的 `makeParticles()` 用同一分布播种，启动第一帧就是喷泉形状。早期是「弹跳 + 速度衰减 0.6」，所有粒子几秒内收敛成一条细带并掉到画面外，最终几乎没有可见粒子；重生范围若是整个视锥（x∈±1.1），画面会被均匀铺满成「彩色墙纸」，没有任何形状。
+- **模拟**：`particle.comp` 用真实帧间隔（clamp 到 0.1 s）积分，重力 −1.8；落到 y < −1.2 时用整数哈希就地重生到顶部，形成持续喷泉。重生点是一根**窄柱**（x∈±0.25、z∈±0.4、y∈[1.0,1.25]，初始向上速度 0.6~1.2），水平速度与重生横向偏移成正比（`vx = rx*0.5`），于是粒子一边下落一边向外扩散成锥形，`particle.cpp` 的 `makeParticles()` 用同一分布播种，启动第一帧就是喷泉形状。早期是「弹跳 + 速度衰减 0.6」，所有粒子几秒内收敛成一条细带并掉到画面外，最终几乎没有可见粒子；重生范围若是整个视锥（x∈±1.1），画面会被均匀铺满成「彩色墙纸」，没有任何形状。
 - **粒子尺寸**：`particle.vert` 的 `PARTICLE_HALF_SIZE = 0.015`（世界单位半边长）。z≈0 处可见半高约 `3·tan22.5° ≈ 1.24`，600 px 高的窗口下 1 世界单位 ≈ 242 px，所以一个粒子直径约 7 px；半边长 0.025 时是 12 px，8192 个叠在一起会糊成一片。
 - **参数 UBO**：按 16 B 结构体一次上传（`float deltaTime` + `uint particleCount` + 2 个 pad），padding 不会是未初始化内存。本帧的 staging→device 拷贝必须录在 **compute** 命令缓冲的 dispatch 之前（`sequence->recordDispatch(frameSync)`）；若录在 graphics 命令缓冲，compute 提交先于 graphics，dispatch 会读到上一帧（首帧为未上传）的参数，并与随后的 `vkCmdCopyBuffer` 形成跨队列 WRITE_AFTER_READ（见附录 A 2026-12-12 记录）。
 - **交互与脚本化**：`Space` 暂停（`deltaTime = 0`，仍照常派发以保持 ping-pong 一致）；`--frames <n>` 跑完 n 帧退出；`--verify` 在最后一帧后回读 binding2 的 SSBO，统计「从未被写过」的粒子数（与播种数据逐字节比较）、y 的取值范围与均值。工作组宽度若被驱动忽略，尾部粒子会停在播种位置，`untouched` 立刻非 0——这是特化常量真正生效的直接证据（实测 256/96/1024 三种宽度均为 `untouched 0 / 8192`）。
@@ -1186,13 +1187,13 @@ Model m = loadModel(PROJECT_ROOT_PATH "/assets/models/deer.gltf"); // 扩展名�
 
 | 示例 | 主程序 | 核心技术与交互 | 数据规模 |
 | --- | --- | --- | --- |
-| geometryshader | test7.cpp | 实体 Phong + `G` 键切换「几何着色器法线可视化」；geom stage 从三角形生成 6 条线段（每顶点 1 条，起红止蓝），`normaldebug.geom` 用 `line_strip` 输出 | suzanne 7958 顶点（非索引） |
-| tessellation | test8.cpp | 左右分屏：左 pass-through 细分、右 PN-triangles（10 控制点 B 样条）；用 specialization constant 把 clip.x 压到半屏并设 tessLevel=6 | deer 展开为 3588 个 patch |
-| deferred | test9.cpp | MRT G-Buffer（position/normal/albedo 三附件）+ 全屏三角形合成 6 个点光源 Blinn-Phong；`--dump` 用 ImageReadback 导出各通道 | armor 15843 源顶点 → 57651 展开 |
-| terraintessellation | test11.cpp | KTX 高度图驱动 63×63=3969 个四边形 patch（4 控制点/patch，索引绘制）；TCS 屏幕空间自适应细分（1..64）+ 6 平面视锥剔除；6 层纹理数组按高度混合；天空球 + pipeline statistics；UIOverlay 面板 | 4096 控制点 / 15876 索引；VS=9042、TE=104666（与参考实机一致） |
-| gltfloading | test10.cpp | 节点树世界矩阵写入 set3 SSBO，单次 instanced draw 用 `gl_InstanceIndex` 取矩阵；`--model` 换模型 | deer 2440 源顶点 / 10764 索引 |
-| gltfscenerendering | test13.cpp | 递归场景图（SceneRoot→BranchLeft/Right→4 叶）；每节点一个 SSBO 矩阵；`--toggle-node N` / `V` 键切换节点可见性（把矩阵置零推出裁剪空间） | deer 7 节点演示树 |
-| multithreading | test12.cpp | worker 线程并行做视锥剔除 + 录制 secondary（`SecondaryRecorder`），primary `executeSecondaries` 聚合；每线程独立 pipeline/SSBO/push constant 上色（线程数 = `hardware_concurrency()` 钳在 2..8） | 1000 个立方体，约 788 个存活 |
+| geometryshader | geometryshader.cpp | 实体 Phong + `G` 键切换「几何着色器法线可视化」；geom stage 从三角形生成 6 条线段（每顶点 1 条，起红止蓝），`normaldebug.geom` 用 `line_strip` 输出 | suzanne 7958 顶点（非索引） |
+| tessellation | tessellation.cpp | 左右分屏：左 pass-through 细分、右 PN-triangles（10 控制点 B 样条）；用 specialization constant 把 clip.x 压到半屏并设 tessLevel=6 | deer 展开为 3588 个 patch |
+| deferred | deferred.cpp | MRT G-Buffer（position/normal/albedo 三附件）+ 全屏三角形合成 6 个点光源 Blinn-Phong；`--dump` 用 ImageReadback 导出各通道 | armor 15843 源顶点 → 57651 展开 |
+| terraintessellation | terraintessellation.cpp | KTX 高度图驱动 63×63=3969 个四边形 patch（4 控制点/patch，索引绘制）；TCS 屏幕空间自适应细分（1..64）+ 6 平面视锥剔除；6 层纹理数组按高度混合；天空球 + pipeline statistics；UIOverlay 面板 | 4096 控制点 / 15876 索引；VS=9042、TE=104666（与参考实机一致） |
+| gltfloading | gltfloading.cpp | 节点树世界矩阵写入 set3 SSBO，单次 instanced draw 用 `gl_InstanceIndex` 取矩阵；`--model` 换模型 | deer 2440 源顶点 / 10764 索引 |
+| gltfscenerendering | gltfscenerendering.cpp | 递归场景图（SceneRoot→BranchLeft/Right→4 叶）；每节点一个 SSBO 矩阵；`--toggle-node N` / `V` 键切换节点可见性（把矩阵置零推出裁剪空间） | deer 7 节点演示树 |
+| multithreading | multithreading.cpp | worker 线程并行做视锥剔除 + 录制 secondary（`SecondaryRecorder`），primary `executeSecondaries` 聚合；每线程独立 pipeline/SSBO/push constant 上色（线程数 = `hardware_concurrency()` 钳在 2..8） | 1000 个立方体，约 788 个存活 |
 
 **共同的实现约定**：
 
@@ -1388,11 +1389,11 @@ syncOp->OnUpdateRawData(ResourceId(0, 0), 0u, ktx.data);
 
 | 示例 | 主程序 | 核心技术 | 资源 / 规模 |
 | --- | --- | --- | --- |
-| texture | test14.cpp | KTX 完整 mip 链 + `texture(..., lodBias)` 手动选级；`+/-` 调 LOD 偏差，直接观察 10 级 mip；采样器 `eRepeat` 平铺 | metalplate01 512² × 10 mip（1398100 B） |
-| texturecubemap | test15.cpp | cube map 天空盒 + 反射：天空盒 `eFront` 剔除、深度不写、`eLessOrEqual`；反射直接在世界空间构造 | yokohama 512² × 6 面 / 10 mip（8388600 B）；天空盒 36 顶点，sphere 13536 + teapot 27384 |
-| texturearray | test16.cpp | `sampler2DArray` + 一次 instanced draw 画 7 个球，`gl_InstanceIndex` 同时索引矩阵表与数组层 | texturearray 256² × 7 层（1835008 B）；sphere 13536 顶点 / 7 实例 |
-| parallaxmapping | test17.cpp | 切线空间 TBN + 四种模式（纯色 / 视差 / 陡峭视差 / 视差遮挡，默认 4），`1/2/3/4` 切换、`+/-` 调高度 | rocks 颜色 1024² / 11 mip（sRGB + repeat）+ 法线高度 1024² / 1 mip（linear + repeat）；plane 4 顶点 → 6 绘制顶点 |
-| texture3d | test18.cpp | CPU 生成 fBm 体积，`sampler3D` + 片元内光线步进前向合成，单次 draw | 程序化 64³ RGBA8，4 个八度，116430/262144 体素非空，112 步上限 |
+| texture | texture.cpp | KTX 完整 mip 链 + `texture(..., lodBias)` 手动选级；`+/-` 调 LOD 偏差，直接观察 10 级 mip；采样器 `eRepeat` 平铺 | metalplate01 512² × 10 mip（1398100 B） |
+| texturecubemap | texturecubemap.cpp | cube map 天空盒 + 反射：天空盒 `eFront` 剔除、深度不写、`eLessOrEqual`；反射直接在世界空间构造 | yokohama 512² × 6 面 / 10 mip（8388600 B）；天空盒 36 顶点，sphere 13536 + teapot 27384 |
+| texturearray | texturearray.cpp | `sampler2DArray` + 一次 instanced draw 画 7 个球，`gl_InstanceIndex` 同时索引矩阵表与数组层 | texturearray 256² × 7 层（1835008 B）；sphere 13536 顶点 / 7 实例 |
+| parallaxmapping | parallaxmapping.cpp | 切线空间 TBN + 四种模式（纯色 / 视差 / 陡峭视差 / 视差遮挡，默认 4），`1/2/3/4` 切换、`+/-` 调高度 | rocks 颜色 1024² / 11 mip（sRGB + repeat）+ 法线高度 1024² / 1 mip（linear + repeat）；plane 4 顶点 → 6 绘制顶点 |
+| texture3d | texture3d.cpp | CPU 生成 fBm 体积，`sampler3D` + 片元内光线步进前向合成，单次 draw | 程序化 64³ RGBA8，4 个八度，116430/262144 体素非空，112 步上限 |
 
 **共同约定**（沿用第 10 章）：顶点展开为非索引流；相机矩阵统一 `MakeCameraMatrix()`；每帧按当前 extent 重算；push constant 只放真正逐 object 变化的数据。
 
@@ -1633,7 +1634,7 @@ struct StencilAttachmentSpec {
 
 ### 13.5 示例与验证
 
-`examples/stencil/test20.cpp`：模型用已入库的 `suzanne.gltf`（47232 个展开顶点），归一化到高 2.0。
+`examples/stencil/stencil.cpp`：模型用已入库的 `suzanne.gltf`（47232 个展开顶点），归一化到高 2.0。
 **两条管线共享同一个 `ShaderAssetGroup`**，asset 里注册 4 组 SPIR-V（`toon_vert/frag`、`outline_vert/frag`），各用 `GraphicsPipelineConfig::addStage()` 取自己的 key —— 顶点缓冲因此只上传一次，UBO 也只更新一次。UBO 是 224 B 的 std140 块（3×mat4 + 2×vec4），两个 vert shader 都完整声明整块（只有 `params.x` 被 outline 用到），否则布局会错位。
 
 `--dump` 一次抓两张：`0000_stencil-frame.ppm`（交换链帧）与 `0001_stencil-mask.ppm`（S8 平面，白 = 非 0），并打印两个统计量。五组对照全部由**运行期 CmdOp** 改变，管线未重建：
@@ -2749,7 +2750,7 @@ bias 与参考逐字一致：`max(0.05 * (1 - dot(n, lightDir)), 0.005)`，再�
 | 项 | 结果 |
 | --- | --- |
 | 可执行文件 | `build_vs/examples/csm/Release/csm.exe` |
-| 新增文件 | `examples/csm/{CMakeLists.txt,test26.cpp,shader/{csm.vert,csm.frag,depth.vert,depth.geom,depth.frag}}` + 5 个生成的 `.hpp` |
+| 新增文件 | `examples/csm/{CMakeLists.txt,csm.cpp,shader/{csm.vert,csm.frag,depth.vert,depth.geom,depth.frag}}` + 5 个生成的 `.hpp` |
 | 改动文件 | `src/{BasicRenderPass,GraphicsPipeline,IAttachmentDetail,IRenderPass,ImageAttachment,ImageReadback}.*`、`examples/common/ImageDump.*`、`examples/CMakeLists.txt` |
 | 构建 | Release 全量 26 示例 0 error；csm 单独增量重建 0 error |
 | 运行 | 默认 / 无阴影 / 六种调试视图 / `--far 500` / `--shadow-res 512` 全部 0 validation error，均正常退出 |
@@ -2784,7 +2785,7 @@ bias 与参考逐字一致：`max(0.05 * (1 - dot(n, lightDir)), 0.005)`，再�
 
 ### 21.1 Gamma：同一张图，两种格式
 
-参考把 gamma 开关同时接到两个地方：CPU 端用 `GL_SRGB` / `GL_RGB` 加载两张纹理，shader 端又把衰减从 `1/d²` 换成 `1/d`，并在 gamma 路径末尾做 `pow(c, 1/2.2)`。Vulkan 里不需要加载两次图片：`examples/gamma/test29.cpp` 把同一份解码后的 PNG 字节上传两遍，仅 `TextureImageSpec::format` 不同（`eR8G8B8A8Srgb` 与 `eR8G8B8A8Unorm`），硬件在采样 sRGB 视图时自动线性化。`--no-gamma` 与默认模式因此可以直接对拍。
+参考把 gamma 开关同时接到两个地方：CPU 端用 `GL_SRGB` / `GL_RGB` 加载两张纹理，shader 端又把衰减从 `1/d²` 换成 `1/d`，并在 gamma 路径末尾做 `pow(c, 1/2.2)`。Vulkan 里不需要加载两次图片：`examples/gamma/gamma.cpp` 把同一份解码后的 PNG 字节上传两遍，仅 `TextureImageSpec::format` 不同（`eR8G8B8A8Srgb` 与 `eR8G8B8A8Unorm`），硬件在采样 sRGB 视图时自动线性化。`--no-gamma` 与默认模式因此可以直接对拍。
 
 场景是 1 块地板 + 4 个光源标记，灯的坐标/强度与 `gamma.frag` 中的常量表一一对应。参考的 `1/d` 分支在物理上是错的，但这里保留它——否则 A/B 对照就失去了参考实现的语义。
 
@@ -2849,8 +2850,8 @@ HDR / Bloom 的中间结果都是 RGBA16F，而此前 `ImageDump` 只认识 RGBA
 | 项 | 结果 |
 | --- | --- |
 | 可执行文件 | `build_vs/examples/{hdr,bloom,gamma,shadow_mapping,point_shadow,ssao}/Release/*.exe`；`multi-lighting` 在原 exe 上扩展 |
-| 新增文件 | 第一批：`examples/hdr/{CMakeLists.txt,test27.cpp,shader/{scene.vert,scene.frag,screen.vert,tonemap.frag}}`、`examples/bloom/{CMakeLists.txt,test28.cpp,shader/{scene.vert,scene.frag,blur_h.frag,blur_v.frag,screen.vert,composite.frag}}`、`examples/gamma/{CMakeLists.txt,test29.cpp,shader/{gamma.vert,gamma.frag}}`；第二批：`examples/shadow_mapping/{CMakeLists.txt,test30.cpp,shader/{scene.vert,scene.frag,depth.vert,depth.frag,quad.vert,quad.frag}}`；第三批：`examples/point_shadow/{CMakeLists.txt,test31.cpp,shader/{depth.vert,depth.geom,depth.frag,point_shadow.vert,point_shadow.frag}}`、`examples/ssao/{CMakeLists.txt,test32.cpp,shader/{gbuffer.vert,gbuffer.frag,screen.vert,ssao.frag,blur.frag,composite.frag}}`（每支 shader 各生成一份 `.hpp` 字节码） |
-| 改动文件 | `src/ImageReadback.cpp`、`src/BasicRenderPass.cpp`、`src/GraphicsPipeline.h`、`src/IAttachmentDetail.h`、`src/IRenderPass.h`（分层深度附件与 0 颜色附件）、`examples/common/{ImageDump.h,ImageDump.cpp,DescriptorLayoutConfig.h,AttachmentDetailConfig.h}`、`examples/multi-lighting/{test2.cpp,shader/lighting.frag}`、`examples/{bloom/test28.cpp,hdr/test27.cpp,gamma/test29.cpp}`（静态集合改共享，见 21.12）、`examples/CMakeLists.txt`、本设计书 |
+| 新增文件 | 第一批：`examples/hdr/{CMakeLists.txt,hdr.cpp,shader/{scene.vert,scene.frag,screen.vert,tonemap.frag}}`、`examples/bloom/{CMakeLists.txt,bloom.cpp,shader/{scene.vert,scene.frag,blur_h.frag,blur_v.frag,screen.vert,composite.frag}}`、`examples/gamma/{CMakeLists.txt,gamma.cpp,shader/{gamma.vert,gamma.frag}}`；第二批：`examples/shadow_mapping/{CMakeLists.txt,shadow_mapping.cpp,shader/{scene.vert,scene.frag,depth.vert,depth.frag,quad.vert,quad.frag}}`；第三批：`examples/point_shadow/{CMakeLists.txt,point_shadow.cpp,shader/{depth.vert,depth.geom,depth.frag,point_shadow.vert,point_shadow.frag}}`、`examples/ssao/{CMakeLists.txt,ssao.cpp,shader/{gbuffer.vert,gbuffer.frag,screen.vert,ssao.frag,blur.frag,composite.frag}}`（每支 shader 各生成一份 `.hpp` 字节码） |
+| 改动文件 | `src/ImageReadback.cpp`、`src/BasicRenderPass.cpp`、`src/GraphicsPipeline.h`、`src/IAttachmentDetail.h`、`src/IRenderPass.h`（分层深度附件与 0 颜色附件）、`examples/common/{ImageDump.h,ImageDump.cpp,DescriptorLayoutConfig.h,AttachmentDetailConfig.h}`、`examples/multi-lighting/{multi_lighting.cpp,shader/lighting.frag}`、`examples/{bloom/bloom.cpp,hdr/hdr.cpp,gamma/gamma.cpp}`（静态集合改共享，见 21.12）、`examples/CMakeLists.txt`、本设计书 |
 | 运行 | 支持 `--dump` 的示例一次抓帧后即停止；`simplest` 等交互示例仍是无限循环 |
 
 ### 21.8 Blinn 开关：multi-lighting 的运行期 A/B
@@ -2858,7 +2859,7 @@ HDR / Bloom 的中间结果都是 RGBA16F，而此前 `ImageDump` 只认识 RGBA
 参考 `1.advanced_lighting` 只是"一块地板 + 一个点光 + 一个 bool"，是 `multi-lighting`（test2）的真子集，所以没有再造一个独立示例，而是把开关并进已有的多光源管线：
 
 - `examples/common/DescriptorLayoutConfig.h` 在 `FrameComponent` 末尾追加 `eLightingParams`，落在 set2/binding 5，16 B UBO。追加式改动不改 binding 0..4，其它示例的布局逐字节不变。
-- `test2.cpp` 新增 `--blinn`、`--phong-exp`、`--blinn-exp`、`--dump`、`--dump-after`。`lighting.params` 的 x 是开关，y/z 分别是两种高光的指数；默认 32/64 保持原示例观感，传 `--phong-exp 8 --blinn-exp 32` 即复现参考的 8 ↔ 32。
+- `multi_lighting.cpp` 新增 `--blinn`、`--phong-exp`、`--blinn-exp`、`--dump`、`--dump-after`。`lighting.params` 的 x 是开关，y/z 分别是两种高光的指数；默认 32/64 保持原示例观感，传 `--phong-exp 8 --blinn-exp 32` 即复现参考的 8 ↔ 32。
 - `lighting.frag` 的 `phong()` 按 x 分支：Phong 用 `reflect(-L, N)`，Blinn 用 `normalize(L + V)`，同一套 4 点光 / 方向光 / 聚光调用点无需改动。参考里写错 sampler uniform 名（`texture1` vs `floorTexture`）、未使用的 `reflectDir` 和每帧 `std::cout` 都没有照搬。
 - dump 标签是 `frame-phong` / `frame-blinn`，便于直接做 A/B；两次 `--blinn` 抓帧 SHA-256 一致。
 
@@ -3242,7 +3243,7 @@ const glm::mat4 projection = glm::ortho(0.0f, float(w), float(h), 0.0f);
 
 ### 24.1 游戏状态机：纯 CPU，可脱离 GPU 验证
 
-`test37.cpp` 前半段是纯 CPU 的 `GameObject` / `Ball` / `PowerUp` / `Particle` + `ParticlePool`(500) / `Level` / `Game`，结构体、常量和函数顺序与参考的 `game.h/game.cpp`、`ball_object.*`、`game_level.*`、`particle_generator.*` 一一对应，里面不出现任何 `vk::` 类型。状态机已改为通用 `StateMachine<Game, Input>` + `MenuState/ActiveState/WinState`（`extensions/interaction/StateMachine.h`）：`Game::tick()` 多态分发输入与模拟，`Game::state` 保留为渲染/统计用的只读镜像；状态对象无成员且为函数内静态对象，`Game` 仍可按值复制。这样 2D 物理可以脱离 GPU 单独验证（`--self-test`），也能用 `--stats` 从日志确认「像素里看到的砖块少了」确实来自碰撞而不是画错。
+`breakout.cpp` 前半段是纯 CPU 的 `GameObject` / `Ball` / `PowerUp` / `Particle` + `ParticlePool`(500) / `Level` / `Game`，结构体、常量和函数顺序与参考的 `game.h/game.cpp`、`ball_object.*`、`game_level.*`、`particle_generator.*` 一一对应，里面不出现任何 `vk::` 类型。状态机已改为通用 `StateMachine<Game, Input>` + `MenuState/ActiveState/WinState`（`extensions/interaction/StateMachine.h`）：`Game::tick()` 多态分发输入与模拟，`Game::state` 保留为渲染/统计用的只读镜像；状态对象无成员且为函数内静态对象，`Game` 仍可按值复制。这样 2D 物理可以脱离 GPU 单独验证（`--self-test`），也能用 `--stats` 从日志确认「像素里看到的砖块少了」确实来自碰撞而不是画错。
 
 | 常量 | 值 | 说明 |
 | --- | --- | --- |
@@ -3575,9 +3576,9 @@ submitFrame → fetchBlocking → presentFrame
 
 | 示例 | 主程序 | 查询/绑定 | CLI |
 | --- | --- | --- | --- |
-| occlusion_query | test38.cpp | 2 × occlusion query | `--no-occluder` / `--verify` / `--stats` / `--frames` / `--dump` / `--dump-after` |
-| pipeline_statistics | test39.cpp | 1 × pipeline-statistics query（固定 8 计数；UI 绘制在 `vkCmdEndQuery` 之后） | `--object sphere\|teapot\|torusknot\|venus` / `--grid 1..10` / `--cull` / `--blend` / `--wireframe` / `--tessellation` / `--discard` / `--no-ui` / `--frames` / `--verify` / `--stats` / `--dump`；运行时 UI（`F1` 开关） |
-| instancing | test40.cpp | 2 个 vertex binding（0 逐顶点、1 逐实例） | `--instances 1..4096` / `--seed` / `--verify` / `--stats` / `--dump` |
+| occlusion_query | occlusion_query.cpp | 2 × occlusion query | `--no-occluder` / `--verify` / `--stats` / `--frames` / `--dump` / `--dump-after` |
+| pipeline_statistics | pipeline_statistics.cpp | 1 × pipeline-statistics query（固定 8 计数；UI 绘制在 `vkCmdEndQuery` 之后） | `--object sphere\|teapot\|torusknot\|venus` / `--grid 1..10` / `--cull` / `--blend` / `--wireframe` / `--tessellation` / `--discard` / `--no-ui` / `--frames` / `--verify` / `--stats` / `--dump`；运行时 UI（`F1` 开关） |
+| instancing | instancing.cpp | 2 个 vertex binding（0 逐顶点、1 逐实例） | `--instances 1..4096` / `--seed` / `--verify` / `--stats` / `--dump` |
 
 三者共用同一套约定：固定 `--frames` 上限、`--dump` 在 `--dump-after` 帧抓交换链帧后退出、`--verify` 做 GPU/CPU 对拍、固定种子保证两次运行逐字节相同。shader 都是构建期由 `vulkan_compile_shader` 编成 `shader/*.hpp`。
 
@@ -4223,7 +4224,7 @@ stencil 示例还会单独抓一张 `0001_stencil-mask.ppm`：它是 depth-stenc
 
 | 位置 | 内容 |
 | --- | --- |
-| `examples/multi-lighting/test2.cpp`、`examples/gbuffer/test4.cpp` | 每帧上传的 push constant `model` 两段 shader 都不读（死代码）；gbuffer 的 deferred 布局另有一个 32 B 的调试用 push constant 范围，二者属于不同 asset，`ePushConst` 只会写进对应 asset 的存储 |
+| `examples/multi-lighting/multi_lighting.cpp`、`examples/gbuffer/gbuffer.cpp` | 每帧上传的 push constant `model` 两段 shader 都不读（死代码）；gbuffer 的 deferred 布局另有一个 32 B 的调试用 push constant 范围，二者属于不同 asset，`ePushConst` 只会写进对应 asset 的存储 |
 
 ### 29.5 新增一个示例的步骤
 
@@ -4351,7 +4352,7 @@ ReadBack() → PrepareReadback(key) → OnReadbackRequested() → 重建 staging
 /assets/images/output_rgb_*.ppm
 ```
 
-安全性来自 `test6.cpp` 的 `create_directories(options.outputDir)`：目录不需要入库，示例自己会建。产物是确定性派生物（固定尺寸 + 固定合成图案 + 固定去马赛克），随时可重算，没有"金标准基线"价值。
+安全性来自 `raw2rgb.cpp` 的 `create_directories(options.outputDir)`：目录不需要入库，示例自己会建。产物是确定性派生物（固定尺寸 + 固定合成图案 + 固定去马赛克），随时可重算，没有"金标准基线"价值。
 
 > 上面这三条忽略规则只是**当时的止血**：写进 `assets/` 的运行产物虽被忽略，但仍在资源根里堆文件，且 `--input` 示例在干净 clone 下首次会找不到文件。31.4 把默认输出改到系统临时目录后，这三条规则连同 `assets/images/` 目录一并删除——从根上不再产生这类文件。
 
@@ -4424,7 +4425,7 @@ grep -rn "data/\(models\|textures\|fonts\|levels\|heightmaps\)" --exclude-dir={b
 
 **问题**：raw2rgb 的默认 `--out` 是 `<PROJECT_ROOT_PATH>/assets/images`，每跑一次就往**资源根**里落三个文件（`input_raw12_*` / `output_unpack_raw16_*` / `output_rgb_*`）。31.1 用 `.gitignore` 把它们藏了起来，但"被忽略"不等于"不在工程目录里"——`assets/` 是唯一资源根（见 30.2），混进运行产物会让人分不清哪些是资源、哪些是垃圾；而且 `--input assets/images/...` 那条示例在干净 clone 下第一次必然失败。
 
-**改法**（`examples/raw2rgb/test6.cpp`）：
+**改法**（`examples/raw2rgb/raw2rgb.cpp`）：
 
 - 新增 `defaultOutputDir()`：`std::filesystem::temp_directory_path()` 下的 `render_demo/raw2rgb`；取不到临时目录时退回 `<cwd>/dump`（`dump/` 已在 `.gitignore` 里）。
 - 启动时打印 `[raw2rgb] output dir: <绝对路径>`，结束时仍逐条打印三个写入路径，产物位置不需要猜。
@@ -4437,7 +4438,7 @@ grep -rn "data/\(models\|textures\|fonts\|levels\|heightmaps\)" --exclude-dir={b
 | 项 | 结果 |
 | --- | --- |
 | 默认运行 | 首行 `[raw2rgb] output dir: C:/Users/.../AppData/Local/Temp/render_demo/raw2rgb`，`rc=0` |
-| 产物落点 | 三个文件全在临时目录；工程目录零新增（`git status` 只有本次改的 `.gitignore` 与 `test6.cpp`） |
+| 产物落点 | 三个文件全在临时目录；工程目录零新增（`git status` 只有本次改的 `.gitignore` 与 `raw2rgb.cpp`） |
 | 与旧产物一致 | 三个文件与原先 `assets/images/` 里的同名文件 **MD5 逐个相同**（`5eebd737` / `a8a2b128` / `b41f9314`）——只换了位置，字节未变 |
 | 自校验未退化 | `unpack: 0 / 2048 words differ`、`demosaic: max gpu-cpu = 5.960e-08`，与 9.7 的历史基线一致 |
 | `--out` 覆盖 | `--out dump/raw2rgb` 写出 `dump/raw2rgb/output_rgb_128x96.ppm` 等，相对路径按 cwd 解析 |
@@ -4609,7 +4610,7 @@ grep -rn "data/\(models\|textures\|fonts\|levels\|heightmaps\)" --exclude-dir={b
 
 ## 33. 示例测试框架（P0–P3）：统一宿主、CLI、断言与金图
 
-> 设计书见 `examples-test-framework-analysis.md`；本章只记录**落地后的形态与实测结果**。
+> 设计书见 `doc/examples-test-framework-analysis.md`；本章只记录**落地后的形态与实测结果**。
 
 ### 33.1 分层落点
 
@@ -4660,6 +4661,64 @@ grep -rn "data/\(models\|textures\|fonts\|levels\|heightmaps\)" --exclude-dir={b
 - 金图基线是本机驱动产物：不同 GPU/驱动需重新 `--update-golden` 或按厂商分目录（当前未建分厂商基线）。
 - 需要 surface 的示例在无 GPU/显示环境仍会失败或 skip；raytracing 示例无扩展时通过 `CapabilityGate` 返回 77。
 - 仅验证「渲染结果 + 断言 + validation」，不覆盖交互输入（除脚本化 resize）。
+
+### 33.6 示例源文件语义化命名与文档归档（2026-12-22）
+
+- **文件重命名**：48 个 `examples/<name>/testN.cpp` 全部改为 `examples/<name>/<name>.cpp`（`multi-lighting` 目录保留连字符，源文件用 `multi_lighting.cpp`）；目录名、CMake 目标名与 CTest 测试名保持不变。各 `examples/*/CMakeLists.txt` 的 `add_render_example(<name> <src>)` 同步更新，shader 注释与资源来源说明中的文件名引用一并更新。
+- **历史简称**：正文与附录中未带扩展名的 `testN`（如 `test19`、`test39`）是示例序号的历史简称，保留原文；与现文件名的对应关系见下表。
+- **文档归档**：`DESIGN.md` 与 `examples-test-framework-analysis.md` 由仓库根目录移入 `doc/`；`CLAUDE.md` 中的 `@DESIGN.md` 引用改为 `@doc/DESIGN.md`，`assets/diagrams/README.md` 同步更新。
+- **验证**：Debug 全量构建 0 error；`ctest --test-dir build_vs -C Debug` **54/54** 通过（smoke 48/48、golden 5/5、manifest_check 1/1）；金图基线未重新生成，5 项金图按容差 2 比较仍全部通过。
+
+| 序号 | 原文件 | 新文件 |
+| --- | --- | --- |
+| 1 | `examples/simplest/test1.cpp` | `examples/simplest/simplest.cpp` |
+| 2 | `examples/multi-lighting/test2.cpp` | `examples/multi-lighting/multi_lighting.cpp` |
+| 3 | `examples/offscreen/test3.cpp` | `examples/offscreen/offscreen.cpp` |
+| 4 | `examples/gbuffer/test4.cpp` | `examples/gbuffer/gbuffer.cpp` |
+| 5 | `examples/particle/test5.cpp` | `examples/particle/particle.cpp` |
+| 6 | `examples/raw2rgb/test6.cpp` | `examples/raw2rgb/raw2rgb.cpp` |
+| 7 | `examples/geometryshader/test7.cpp` | `examples/geometryshader/geometryshader.cpp` |
+| 8 | `examples/tessellation/test8.cpp` | `examples/tessellation/tessellation.cpp` |
+| 9 | `examples/deferred/test9.cpp` | `examples/deferred/deferred.cpp` |
+| 10 | `examples/gltfloading/test10.cpp` | `examples/gltfloading/gltfloading.cpp` |
+| 11 | `examples/terraintessellation/test11.cpp` | `examples/terraintessellation/terraintessellation.cpp` |
+| 12 | `examples/multithreading/test12.cpp` | `examples/multithreading/multithreading.cpp` |
+| 13 | `examples/gltfscenerendering/test13.cpp` | `examples/gltfscenerendering/gltfscenerendering.cpp` |
+| 14 | `examples/texture/test14.cpp` | `examples/texture/texture.cpp` |
+| 15 | `examples/texturecubemap/test15.cpp` | `examples/texturecubemap/texturecubemap.cpp` |
+| 16 | `examples/texturearray/test16.cpp` | `examples/texturearray/texturearray.cpp` |
+| 17 | `examples/parallaxmapping/test17.cpp` | `examples/parallaxmapping/parallaxmapping.cpp` |
+| 18 | `examples/texture3d/test18.cpp` | `examples/texture3d/texture3d.cpp` |
+| 19 | `examples/subpasses/test19.cpp` | `examples/subpasses/subpasses.cpp` |
+| 20 | `examples/stencil/test20.cpp` | `examples/stencil/stencil.cpp` |
+| 21 | `examples/model_loading/test21.cpp` | `examples/model_loading/model_loading.cpp` |
+| 22 | `examples/oit/test22.cpp` | `examples/oit/oit.cpp` |
+| 23 | `examples/skeletal_animation/test23.cpp` | `examples/skeletal_animation/skeletal_animation.cpp` |
+| 24 | `examples/scene_graph/test24.cpp` | `examples/scene_graph/scene_graph.cpp` |
+| 25 | `examples/heightmap_terrain/test25.cpp` | `examples/heightmap_terrain/heightmap_terrain.cpp` |
+| 26 | `examples/csm/test26.cpp` | `examples/csm/csm.cpp` |
+| 27 | `examples/hdr/test27.cpp` | `examples/hdr/hdr.cpp` |
+| 28 | `examples/bloom/test28.cpp` | `examples/bloom/bloom.cpp` |
+| 29 | `examples/gamma/test29.cpp` | `examples/gamma/gamma.cpp` |
+| 30 | `examples/shadow_mapping/test30.cpp` | `examples/shadow_mapping/shadow_mapping.cpp` |
+| 31 | `examples/point_shadow/test31.cpp` | `examples/point_shadow/point_shadow.cpp` |
+| 32 | `examples/ssao/test32.cpp` | `examples/ssao/ssao.cpp` |
+| 33 | `examples/compute_shader/test33.cpp` | `examples/compute_shader/compute_shader.cpp` |
+| 34 | `examples/physically_based_bloom/test34.cpp` | `examples/physically_based_bloom/physically_based_bloom.cpp` |
+| 35 | `examples/area_lights/test35.cpp` | `examples/area_lights/area_lights.cpp` |
+| 36 | `examples/text_rendering/test36.cpp` | `examples/text_rendering/text_rendering.cpp` |
+| 37 | `examples/breakout/test37.cpp` | `examples/breakout/breakout.cpp` |
+| 38 | `examples/occlusion_query/test38.cpp` | `examples/occlusion_query/occlusion_query.cpp` |
+| 39 | `examples/pipeline_statistics/test39.cpp` | `examples/pipeline_statistics/pipeline_statistics.cpp` |
+| 40 | `examples/instancing/test40.cpp` | `examples/instancing/instancing.cpp` |
+| 41 | `examples/model_formats/test41.cpp` | `examples/model_formats/model_formats.cpp` |
+| 42 | `examples/raytracing_basic/test42.cpp` | `examples/raytracing_basic/raytracing_basic.cpp` |
+| 43 | `examples/raytracing_shadows/test43.cpp` | `examples/raytracing_shadows/raytracing_shadows.cpp` |
+| 44 | `examples/raytracing_callable/test44.cpp` | `examples/raytracing_callable/raytracing_callable.cpp` |
+| 45 | `examples/raytracing_sbtdata/test45.cpp` | `examples/raytracing_sbtdata/raytracing_sbtdata.cpp` |
+| 46 | `examples/raytracing_reflections/test46.cpp` | `examples/raytracing_reflections/raytracing_reflections.cpp` |
+| 47 | `examples/ray_query/test47.cpp` | `examples/ray_query/ray_query.cpp` |
+| 48 | `examples/compute_raytracing/test48.cpp` | `examples/compute_raytracing/compute_raytracing.cpp` |
 
 ---
 
@@ -4714,7 +4773,7 @@ grep -rn "data/\(models\|textures\|fonts\|levels\|heightmaps\)" --exclude-dir={b
 | 扩展 | `src/SwapChain.*` + `src/LoopSequence.h` | 交换链图像加 `eTransferSrc`，新增 `getImages()` / `getImageIndex()`，使合成后的帧可被 `--dump` 捕获 |
 | 示例 | `test19` + `examples/common/{AttachmentDetailConfig,DescriptorLayoutConfig}.h` | 三 subpass 延迟渲染：`SubpassDeferredAttachmentDetail` + 三套 subpass 描述符表（见 12） |
 | 示例 | 示例 CMake | `example_common` 静态库 + `add_render_example()`，shader 头显式依赖 |
-| 缺陷 | test1/test2/test3 | 1x 采样设备下不再配置非法的 resolve 附件 |
+| 缺陷 | test1/multi_lighting/offscreen | 1x 采样设备下不再配置非法的 resolve 附件 |
 | 结构 | `src/RenderManager.*` + `IRenderPass.h` + `BasicRenderPass.*` | **P0-#1 多 pass resize**：`reCreateSwapChain()` 去掉 `renderPass` 参数；`RenderManager` 在 `CreateRenderPass` 登记全部 render pass，`reCreateSwapChain` 遍历并仅对尺寸来自交换链的 pass 重建 framebuffer，离屏/G-Buffer 固定尺寸 pass 跳过 |
 | 结构 | `src/GraphicsPipeline.*` + `IVertexInputStateGroup.h` + `IDescriptorSetDetail.h` + `examples/common/*Config.h` | **P0-#2 管线配置所有权**：`GraphicsPipeline` 以 `shared_ptr<const ...>` 持有配置；`CreatePipeline` 经 `SharedClone()` 取得独立副本，示例侧配置对象可先于管线销毁 |
 | 结构 | `src/VulkanHandle.h` | **P0-#3 句柄工具**：新增 `VulkanHandle<Handle,Deleter>` 拥有式 RAII 包装（移动语义/`operator Handle()`/`explicit operator bool()`），统一替代散落的 `shared_ptr<vk::X>` + 自定义删除器模式 |
@@ -4726,7 +4785,7 @@ grep -rn "data/\(models\|textures\|fonts\|levels\|heightmaps\)" --exclude-dir={b
 | 结构 | `src/ComputePipeline.h/.cpp` + `CmdOpComputeDispatch.h` | **计算管线**：复用 `IDescriptorSetLayoutGroup`/`ShaderAssetGroup`/`DescriptorBindingState`，提供 `BuiltUp()` 与 `recordDispatchCommand()`；`DispatchSize::FromInvocationCount()` 由元素数与局部尺寸换算工作组数 |
 | 结构 | `src/DeviceResource.*` + `BufferObject.*` + `ShaderAssetGroup.*` + `OnceSequence.*` | **GPU→CPU 回读**：`MappedData()/MappedByteSize()`、`recordCopyFromDeviceToStaging`（含屏障）、`RecordDescriptorResourceReadback/ReadStagedDescriptorResource`、`ReadBack()` |
 | 结构 | `examples/common/ComputeLayoutConfig.h` | 抽出 `ComputeLayoutAtlasTemplate<ComponentEnum,ComputeSetConfig...>`，供不同 compute 示例复用 |
-| 示例 | `examples/particle/test5.cpp` + shader | 由 Sascha Willems 粒子样例重构：compute 更新粒子 SSBO，图形 pass 用 `gl_VertexIndex` 展开四边形绘制 |
+| 示例 | `examples/particle/particle.cpp` + shader | 由 Sascha Willems 粒子样例重构：compute 更新粒子 SSBO，图形 pass 用 `gl_VertexIndex` 展开四边形绘制 |
 | 结构 | `src/ComputePipeline.*` + `RenderManager.*` | **多 compute stage**：`spirvEntry` 参数允许一个 asset 存放多段 compute SPIR-V 并被多个管线共享 |
 | 结构 | `src/LoopSequence.*` | **compute 内部屏障**：`recordComputeBarrier()`（compute→compute 的 shader write→read） |
 | 结构 | `src/DeviceMemoryAllocator.*`（新增）+ `DeviceResourceUtils.*` + `BufferObject.*` + `RenderManager.*` | **设备内存 sub-allocation**：≤4MB 从 16MB block 切分（free list + 合并），>4MB 专用分配；`DeviceMemorySlice{memory,offset,size}` 统一绑定/映射/释放 |
@@ -4734,7 +4793,7 @@ grep -rn "data/\(models\|textures\|fonts\|levels\|heightmaps\)" --exclude-dir={b
 | 修复 | `src/BufferObject.cpp` | 补齐 primary 的 `eTransferSrc` 与 staging 的 `eTransferDst` usage，修复 `ReadBack` 的 `vkCmdCopyBuffer` 违规 |
 | 修复 | `examples/common/GLFWwindow.cpp` + `src/LoopSequence.cpp` | surface 创建自包含（解决 GLFW C struct 与示例类同名冲突导致的 LNK2019）；关机顺序与时间戳读取修正 |
 | 修复 | `examples/common/RenderCommon.h` | `MakeSpinningModel()` 旋转轴 Z→Y 并叠加 -20° X 倾斜：绕 Z 旋转只是屏幕内翻滚，侧面投影面积恒为 0 |
-| 修复 | `examples/offscreen/test3.cpp` + `shader/phong.*` | 相机 aspect 用显示尺寸；phong 顶点着色器改用世界空间法线与正确向量，frag 对插值法线重新归一化 |
+| 修复 | `examples/offscreen/offscreen.cpp` + `shader/phong.*` | 相机 aspect 用显示尺寸；phong 顶点着色器改用世界空间法线与正确向量，frag 对插值法线重新归一化 |
 | 构建 | `configuration/root_directory.h.in` | 恢复 `@PROJECT_ROOT_PATH@` 占位符，修复 raw2rgb 输出路径 |
 | 结构 | `src/GraphicsDebugger.cpp` | 只启用 synchronization validation，关闭 GPU-assisted / best-practices |
 | 扩展 | `src/IAttachmentDetail.h` | `StencilAttachmentSpec` + `RenderPassBlueprint::stencil` + `hasStencilAspect()`；`makeDependencies(preset, withStencil)` 精确补 `DEPTH_STENCIL_ATTACHMENT_READ`（见 13.2） |
@@ -4759,7 +4818,7 @@ grep -rn "data/\(models\|textures\|fonts\|levels\|heightmaps\)" --exclude-dir={b
 | 新增 | `examples/model_loading/`（test21）+ `shader/model.{vert,frag}` | LearnOpenGL `3.model_loading` 的 Vulkan 迁移：按包围盒自动取景、一条 VBO/IBO 按材质分桶、`--model/--loader/--yaw/--dump/--dump-after/--resize-after`（见 15.1） |
 | 资源 | `data/models/backpack/` | 背包资源入库（obj + mtl + diffuse.jpg），`source_attribution.txt` 记录来源 |
 | 构建 | 顶层 `CMakeLists.txt` + `examples/model_loading/CMakeLists.txt` | `RENDER_DEMO_ASSIMP_DIR` cache 变量（回退 `ASSIMP_DIR` 环境变量与自动探测），`external/assimp/include` 进 include，DLL 路径以 `RENDER_DEMO_ASSIMP_DLL_HINT` 编译期注入，POST_BUILD 拷 DLL 到 exe 目录；找不到时只提示不报错（见 15.2） |
-| 修复 | `examples/model_loading/test21.cpp` | 参考实现硬编码的 `scale(0.25)` 与相机 `(0,3,5)` 都会让模型落在视锥外或比例错误；改为 `normalizeSize` + `frameModel()`，并把取景距离加上 `0.5*size.z` 保证最近面不裁切（见 15.1） |
+| 修复 | `examples/model_loading/model_loading.cpp` | 参考实现硬编码的 `scale(0.25)` 与相机 `(0,3,5)` 都会让模型落在视锥外或比例错误；改为 `normalizeSize` + `frameModel()`，并把取景距离加上 `0.5*size.z` 保证最近面不裁切（见 15.1） |
 | 扩展 | `src/GraphicsPipeline.h/.cpp` | **逐颜色附件混合**：`ColorBlendAttachment` + `GraphicsPipelineConfig::blendAttachments`（含 `alphaBlend/additive/revealage` 三个预设），列表短于附件数时重复末项；空列表保持老的 `blendEnable` 路径不变（见 17.2） |
 | 扩展 | `src/typedefs.h` + `PhysicalDeviceUtils.cpp` + `RenderManager.cpp` | `DeviceRequirement::independentBlend`（默认 **true**）：逐附件不同的 blend factor 必须先启用该特性，否则建管线报 VUID-00605（见 17.2） |
 | 结构 | `src/TextureSamplerCombine.h` | 新增 `setImageView()`：附件重建后重定向视图并配合 `RefreshDescriptors()` 重写描述符（与 `InputAttachmentView` 一致，见 17.6） |
@@ -4779,7 +4838,7 @@ grep -rn "data/\(models\|textures\|fonts\|levels\|heightmaps\)" --exclude-dir={b
 | 示例 | `examples/text_rendering/`（test36） | 文字渲染：实例 SSBO + `gl_VertexIndex` 展开的一次 draw、正交投影、`--verify` 回读实例缓冲、`--dump` 自动比对布局包围盒（见 23.3 / 23.4） |
 | 扩展 | `src/ImageReadback.cpp` + `examples/common/ImageDump.*` | `R8Unorm` 进格式表（`texelSize`/`layoutOf`/`readTexel` 单通道复制成灰度），新增 `DumpEncoding::eCoverage`（见 23.5） |
 | 示例 | `examples/breakout/`（test37）+ `data/levels/` + `data/textures/breakout/` | 2D 打砖块：游戏状态机原样移植（不含 Vulkan）、示例侧 `SceneAttachmentDetail` 给**非交换链**颜色目标加 MSAA + resolve、11 条按纹理分组的实例化精灵管线 + 加法混合粒子、全屏三角形后处理器（shake/confuse/chaos/边缘检测）、+y 向下的 HUD 文字、`std::mt19937` 固定种子（见 24.1–24.6） |
-| 示例侧扩展 | `examples/breakout/test37.cpp` 的 `SceneAttachmentDetail` | 本轮**没有改动框架层**：`IAttachmentDetail` 已经支持 `samples`/`resolveAttachments`/多份 `OffscreenTargetSpec`。关键是 resolve 附件必须单独再给一份 `OffscreenTargetSpec`（其默认 `extraUsage = eSampled`），否则它只有 `COLOR_ATTACHMENT|TRANSFER_SRC`，能 dump 但被 shader 采样时是全黑（见 24.2） |
+| 示例侧扩展 | `examples/breakout/breakout.cpp` 的 `SceneAttachmentDetail` | 本轮**没有改动框架层**：`IAttachmentDetail` 已经支持 `samples`/`resolveAttachments`/多份 `OffscreenTargetSpec`。关键是 resolve 附件必须单独再给一份 `OffscreenTargetSpec`（其默认 `extraUsage = eSampled`），否则它只有 `COLOR_ATTACHMENT|TRANSFER_SRC`，能 dump 但被 shader 采样时是全黑（见 24.2） |
 | 扩展 | `src/QueryPool.h/.cpp` + `src/CmdOpQuery.h` + `src/typedefs.h` + `src/RenderManager.cpp` + `src/PhysicalDeviceUtils.cpp` | **通用查询池**：occlusion / pipeline-statistics 两类的创建、非阻塞（WITH_AVAILABILITY）与阻塞（WAIT）结果回读；`CmdOpQuery` 把 reset/begin/end 拆成三个 `CmdOpBase`，让 reset 落在 render pass 外、begin/end 包住 draws；`DeviceRequirement::pipelineStatisticsQuery` 打通「选设备时校验 → 建设备时启用」（见 25.2） |
 | 扩展 | `src/typedefs.h` + `src/BufferObject.cpp` + `src/IVertexInputStateGroup.h` + `examples/common/VertexInputStateConfig.h` + `src/RenderManager.cpp` | **多 vertex binding**：新增 `ResourceTypes::eInstanceVertex`（binding 1、`eInstance` 输入率），`VertexInputAtlas` 可声明逐实例属性并与逐顶点 location 连续编号；`CreatePipeline` 自动多建一份设备缓冲。全部默认关闭，旧示例零改动（见 25.3） |
 | 扩展 | `src/ShaderAssetGroup.h/.cpp` + `src/OnceSequence.h/.cpp` | **输入资源回读**：此前只有 descriptor 资源能 `ReadBack`；补齐 `InputResource` / `RecordInputResourceReadback` / `ReadStagedInputResource` 与 `OnceSequence::ReadBack(asset, ResourceTypes, ...)`，逐实例 VBO 才能与 CPU 数组逐字节对拍（见 25.3） |
@@ -4787,26 +4846,27 @@ grep -rn "data/\(models\|textures\|fonts\|levels\|heightmaps\)" --exclude-dir={b
 | 重构 | `examples/common/ModelLoader.*` + `ModelLoaderPlugin.h` + `ModelPostProcess.*` + `BuiltinModelLoaders.cpp` | **模型加载框架三处解耦**：① 插件式工厂——注册表只认 `ModelLoaderDescriptor`，`ModelLoader.cpp` 不再 include 任何具体 loader，新增格式只改内置工厂表一行；② 责任链内容嗅探——`IModelLoader::probe(header)` 让 magic 头优先于扩展名，错扩展名/无扩展名也能分派；③ 后处理流水线——8 个硬编码 `if` 变成可查询、可插拔的 `PostProcessPipeline`，末尾接 `IModelLoader::postProcess()` 模板方法钩子。全部通过「新增带默认实现的虚函数」保持 14 个既有 `loadModel()` 调用点零改动（见 16.2） |
 | 扩展 | `ModelBuilder.h` + `ModelBinaryReader.h` + `ModelFormatsCommon.h` + `ModelAsset.h` | **四种新格式共用基础设施**：Builder 统一保证 primitive 索引窗口自包含与 skin 并行数组对齐；小端安全读取器统一边界检查/1·2·4 字节变长索引/UTF-16LE/Shift-JIS；Phong 材质语义与名字寻址动画绑定；`Material::shininess`、`AnimationChannel::nodeName` 两个向后兼容字段（见 16.3） |
 | 示例 | `examples/model_formats/`（test41）+ `data/models/formats/` + `tools/gen_model_formats.py` | Saba `Model/` 迁移：PMX 2.0/2.1（BDEF1/2/4/SDEF/QDEF 权重→`skins`）、PMD、DirectX X 文本（Frame→`nodes`）、VMD（→`AnimationClip`）；`--list`/`--probe`/`--self-test 65 项`/`--verify`/`--stats`/`--dump` 全链路验证（见 16.4 / 16.6） |
-| 修复 | `examples/breakout/test37.cpp` | **breakout（2026-12-11）**：现象：强制 Validation（或 Debug）运行时退出报 `VUID-vkDestroyDevice-device-05137`，`VkSampler 0x…` 在 `vkDestroyDevice()` 前未销毁。根因：后处理采样场景 resolve 图的采样器用 `std::make_shared<vk::Sampler>` 包装，而 `vk::Sampler` 是**非拥有句柄**，`shared_ptr` 默认删除器不会调用 `vkDestroySampler`（其余示例均用自定义删除器）。修复：改为捕获 `shared_ptr<vk::Device>` 的自定义删除器，析构时显式 `destroySampler`；仅改示例层，未动 `src/`。验证：`--demo --frames 120 --dump`、`--self-test`、`--verify`、`--effect chaos` 全部 **0 VUID / 0 Validation Error**，帧均值与修复前逐位一致（`0.224658 / 0.32496 / 0.220033`），无新增脚本或资源 |
+| 修复 | `examples/breakout/breakout.cpp` | **breakout（2026-12-11）**：现象：强制 Validation（或 Debug）运行时退出报 `VUID-vkDestroyDevice-device-05137`，`VkSampler 0x…` 在 `vkDestroyDevice()` 前未销毁。根因：后处理采样场景 resolve 图的采样器用 `std::make_shared<vk::Sampler>` 包装，而 `vk::Sampler` 是**非拥有句柄**，`shared_ptr` 默认删除器不会调用 `vkDestroySampler`（其余示例均用自定义删除器）。修复：改为捕获 `shared_ptr<vk::Device>` 的自定义删除器，析构时显式 `destroySampler`；仅改示例层，未动 `src/`。验证：`--demo --frames 120 --dump`、`--self-test`、`--verify`、`--effect chaos` 全部 **0 VUID / 0 Validation Error**，帧均值与修复前逐位一致（`0.224658 / 0.32496 / 0.220033`），无新增脚本或资源 |
 | 修复 | `examples/common/VertexInputStateConfig.h` | **breakout（2026-12-11）**：现象：sprite/particle/post/text 四条 `emptyInput=true` 管线仍声明 binding 0（`stride=sizeof(Vertex)=64`）及组件属性，而绘制路径按空输入跳过 `vkCmdBindVertexBuffers`，管线输入状态与实际绑定不一致（着色器只用 `gl_VertexIndex`，实例数据走 SSBO）。根因：`VertexInputAtlas::rebuildInputState()` 无条件构造 binding/attribute，`m_emptyInput` 只参与绘制分支。修复：将 binding/attribute 构造整体包进 `if (!m_emptyInput)`，空输入时 binding/attribute 计数均为 0，产出真正的空 vertex input state；仅改示例层公共配置，未动 `src/`，同时覆盖 bloom/deferred/ssao 等全部同模式管线。验证：`--demo --frames 120 --stats --dump` 返回码 0、**0 VUID / 0 Validation Error**，帧均值 `0.224658 / 0.32496 / 0.220033`（与上一轮记录一致），无新增脚本或资源 |
 | 验证 | `examples/` 下 12 个同源示例 | **空输入管线回归（2026-12-11）**：对全部其余 `emptyInput=true` 示例（bloom / deferred / gbuffer / hdr / offscreen / shadow_mapping / ssao / subpasses / particle / compute_shader / physically_based_bloom / text_rendering）重新构建并脚本化运行：`--dump`（gbuffer/offscreen 用 `--view 0 --capture 3`，particle 用 `--frames 60 --verify`）。全部返回码 0、**0 VUID / 0 Validation Error**，各例均实际产出 dump 回读结果；particle 8192 粒子全部更新、text_rendering 墨水包围盒零误差。确认空输入分支未改变各例渲染结果，无新增脚本或资源 |
-| 修复 | `examples/common/AttachmentDetailConfig.h` + `examples/oit/test22.cpp` | **oit（2026-12-12）**：现象：OIT pass 声明 `swapChainSized=true`，所有 in-flight 帧共用一套离屏附件（启动日志 `x1 frame set(s)`），开启同步校验的 shader 访问启发式与 submit-time validation 后报两类冲突：① `vkCmdDraw` 采样 opaque 时与 `vkCmdEndRenderPass` 的 layout 转换 READ_AFTER_WRITE（binding 0）；② 下一帧 `vkCmdNextSubpass` 对 accum/reveal 的转换+clear 与上一帧 screen pass 的采样读 WRITE_AFTER_READ。根因：subpass 依赖不完整——`EXTERNAL→0` 只覆盖 subpass 0，且源作用域缺 `FRAGMENT_SHADER`/`SHADER_READ`；accum/reveal 首次使用于 subpass 1，缺 `EXTERNAL→1`；opaque 只被 subpass 0 使用（subpass 1 仅 preserve），缺 `0→EXTERNAL` 释放其写入与结尾转换。修复：补全 `OitAttachmentDetail` 的三处依赖（扩大 `EXTERNAL→0` 源作用域；新增 `EXTERNAL→1`；新增 `0→EXTERNAL`），保留原有 `0→1`/`1→EXTERNAL`；两个源文件加 UTF-8 BOM，使 MSVC 在 codepage 936 下正确解析新增中文注释；未改 `src/`。验证：Debug/Release 重编 0 error；同步校验连跑 8 帧 hazard=0；默认/关深度/反序 dump 哈希保持 `0x53a818c42425e3a3`/`0x756bb90821cd8703`，反序 PPM 逐字节一致；resize 1024×600 两序 hash `0xe671d967d6d804df` 且逐字节一致；标准 Validation 0 VUID / 0 Error。无新增脚本或资源 |
-| 修复 | `examples/particle/test5.cpp` | **particle（2026-12-12）**：现象：开启 `syncval_shader_accesses_heuristic` + submit-time validation 后，60 帧运行每帧在 `vkQueueSubmit` 报 `vkCmdCopyBuffer`（graphics 队列）与 `vkCmdDispatch`（compute 队列）的 WRITE_AFTER_READ；默认 Validation 为 0 错误。根因：本帧参数 UBO 的 `frameSync` 被录进 graphics 命令缓冲，而 compute 提交先于 graphics，dispatch 读到上一帧（首帧为未上传）的参数；graphics 的拷贝又在 `computeFinished` 信号量的 `VertexInput` 等待阶段之外执行。修复：把 `frameSync` 移到 `beginComputeRecording()` 内、dispatch 之前（与 compute_shader 一致），拷贝后的 transferWrite→shaderRead 屏障由 `BufferObject::recordCopyFromStagingToDevice` 提供；`test5.cpp` 加 UTF-8 BOM 以解析新增中文注释；仅改示例，未动 `src/`。验证：同步校验 60 帧 hazard=0；`--frames 1 --verify` untouched 0/8192（证明首帧即用本帧参数）；`--local-size 96/256/1024` 各 60 帧 untouched 0；标准 Validation 0 VUID / 0 Error；Debug/Release 重编 0 error。无新增脚本或资源 |
-| 重构 | `examples/pipeline_statistics/{test39.cpp,shader/,CMakeLists.txt}` + `src/{GraphicsPipeline.*,typedefs.h,SwapChain.*,RenderManager.cpp}` + `extensions/debug/ImageDump.*` + `assets/models/{torusknot,venus}.gltf` | **pipeline_statistics（2026-12-12）**：现象：示例默认 120 帧后自行关窗；场景只画 1~4 个平色立方体（默认 1 个在视锥左缘），与参考的 4 模型网格完全不同。根因：首版迁移只做了查询对拍的最小场景；`Options.frames` 默认 120 且循环无条件按该帧数 break；参考的模型加载/网格/相机/交换链颜色通路/光照/细分/线框/混合/丢弃/剔除逻辑均未迁移。修复：按 `D:/Vulkan-Samples/examples/pipelinestatistics` 逐项复刻——模型 `PreTransformVertices + FlipY`（不去重、不生成法线/切线、不归一化）；每网格单元一个 draw，逐 draw push `vec3` 偏移（`(i - grid/2) * 2.5`，y 外层/x 内层）；相机用参考 firstperson 矩阵的等价 lookAt（eye `(3,-1,2.75)`、yaw `-136.5°`、pitch `15.25°`）；投影 `60°/0.1/256`、Vulkan [0,1] 深度且不翻 Y；交换链 `B8G8R8A8_UNORM`（`DeviceRequirement::swapchainFormat`）；shader 逐字对齐（alpha 0.5）；clear color `(0.025,0.025,0.025)`、深度 `LESS_OR_EQUAL`、混合因子与参考一致；`ImageDump` 增加 `alphaIsCoverage`（本示例关闭，避免 alpha 0.5 被写成黑色）；discard 管线省略 frag stage 绕开 VUID-06894；新增 scene.tesc/scene.tese；query 默认 6 位、细分时 8 位，`--verify` 用索引数 × 实例数对拍 IA 计数；默认 `frames=0` 运行到关窗。新增资源：`assets/models/torusknot.gltf`（93,170 B）与 `venus.gltf`（1,484,113 B），与 `D:/Vulkan-samples/data/models` 逐字节一致；sphere/teapot 原已存在。验证：Debug/Release 0 error、全量 Debug 构建 0 error；默认画面与参考截图（去掉 ImGui 面板）目视一致；UIOverlay 审计确认参考面板为 ImGui 1.65、绘制在 `vkCmdEndQuery` 之后，不进入计数器，本工程无 ImGui/UI 层故面板未迁移（需新增依赖与字体/ui 着色器）；IA/VS/clipping 与参考截图逐项一致（847746 / 282582 / 531864），FS 129021 vs 参考 129024；18 组变体 `--dump --verify` 全通过；细分 patches=282582、evaluations=1130328（grid 3 venus）；`--frames 300` 按 300 帧退出，默认窗口 5 s 后仍存活；标准 Validation 与同步校验（shader 启发式 + submit-time）全部 0 VUID / hazard；OIT 回归 hash 保持 `0x53a818c42425e3a3`。无新增脚本 |
-| 重构 | `examples/pipeline_statistics/test39.cpp` + `extensions/ui/{UIOverlay.h,UIOverlay.cpp,shader/ui.vert,shader/ui.frag}` + `extensions/CMakeLists.txt` + `examples/common/GLFWwindow.{h,cpp}` + `tools/setup_imgui.ps1` + `assets/fonts/{Roboto-Medium.ttf,Roboto-Medium-license.txt,source_attribution.txt}` | **pipeline_statistics UI（2026-12-12）**：现象与根因：① 参考的 ImGui 面板此前未迁移（工程无 UI 层）；② 首次接入 UIOverlay 后场景全黑——IA vertices/primitives 仍为 847746/282582，但 VS invocations=8838、FS=0。根因是几何上传早于 `CreatePipeline()`：顶点/索引设备缓冲在 `CreatePipeline()` 中才创建，`CmdSyncDevice::OnUpdateRawData` 找不到输入资源而静默丢弃数据，随后管线创建出空缓冲（索引全 0 的退化三角形），故 IA 计数正常而 VS/FS 归零；③ UI 顶点/索引缓冲原先经分配器子分配共享同一 `VkDeviceMemory`，持久映射触发 VUID-vkMapMemory-memory-00678 与 VUID-vkUnmapMemory-memory-00689。修复：启动时先建 asset/描述符，`refreshDraw()` 内先 `CreatePipeline`（创建输入缓冲）再 `uploadModel()`；UI 改设置重建管线后清空 pipeline 缓存并对所选模型重新上传，object 切换则复用已建管线并按需上传；UI 顶点/索引缓冲改为每个缓冲独立 `vkAllocateMemory`；`UIOverlay` 一次性提交检查 `vkQueueSubmit` 返回值。实现：新增 `extensions/ui/UIOverlay`（ImGui 1.65 上下文/风格、Roboto 字体图集、字体描述符、UI 管线、逐帧 host-visible 缓冲）与 ui.vert/frag；CMake 在 `external/imgui/imgui.h` 缺失时 FATAL_ERROR 并提示脚本，ImGui include 为 PRIVATE、其源码 `/w`；`GLFWwindow` 增加 UI 光标模式、鼠标按键/位置/滚轮与 `deltaTime`；示例接入面板（Object/Grid/Cull/Blending/Wireframe/Tessellation/Discard + 8 行统计）、`F1` 开关与 `--no-ui`，UI 绘制在 `vkCmdEndQuery` 之后；4 模型启动加载、query 固定 8 位。验证：Debug/Release 0 error；`--no-ui` 与 UI 路径计数器一致（847746 / 282582 / 531864，FS 129021），dump 均值 0.0847836；UI 路径 0 VUID；16 组 CLI 变体全通过（细分 patches=282582、evaluations=1130328；discard 的 clipping/FS=0）；脚本化运行时设置切换（wireframe→sphere→grid5→tess→discard→关-所有→blend）最终 IA 338400 / primitives 112800 精确匹配、0 VUID；`--frames 12` 面板与场景截图确认（球体 5×5、Cull None、Blending 勾选）。新增脚本 `tools/setup_imgui.ps1`（同时复制字体许可）；新增资源 `assets/fonts/Roboto-Medium.ttf`（162,588 B）、`Roboto-Medium-license.txt`，并更新 `source_attribution.txt`；`external/imgui` 由脚本生成、不入库 |
+| 修复 | `examples/common/AttachmentDetailConfig.h` + `examples/oit/oit.cpp` | **oit（2026-12-12）**：现象：OIT pass 声明 `swapChainSized=true`，所有 in-flight 帧共用一套离屏附件（启动日志 `x1 frame set(s)`），开启同步校验的 shader 访问启发式与 submit-time validation 后报两类冲突：① `vkCmdDraw` 采样 opaque 时与 `vkCmdEndRenderPass` 的 layout 转换 READ_AFTER_WRITE（binding 0）；② 下一帧 `vkCmdNextSubpass` 对 accum/reveal 的转换+clear 与上一帧 screen pass 的采样读 WRITE_AFTER_READ。根因：subpass 依赖不完整——`EXTERNAL→0` 只覆盖 subpass 0，且源作用域缺 `FRAGMENT_SHADER`/`SHADER_READ`；accum/reveal 首次使用于 subpass 1，缺 `EXTERNAL→1`；opaque 只被 subpass 0 使用（subpass 1 仅 preserve），缺 `0→EXTERNAL` 释放其写入与结尾转换。修复：补全 `OitAttachmentDetail` 的三处依赖（扩大 `EXTERNAL→0` 源作用域；新增 `EXTERNAL→1`；新增 `0→EXTERNAL`），保留原有 `0→1`/`1→EXTERNAL`；两个源文件加 UTF-8 BOM，使 MSVC 在 codepage 936 下正确解析新增中文注释；未改 `src/`。验证：Debug/Release 重编 0 error；同步校验连跑 8 帧 hazard=0；默认/关深度/反序 dump 哈希保持 `0x53a818c42425e3a3`/`0x756bb90821cd8703`，反序 PPM 逐字节一致；resize 1024×600 两序 hash `0xe671d967d6d804df` 且逐字节一致；标准 Validation 0 VUID / 0 Error。无新增脚本或资源 |
+| 修复 | `examples/particle/particle.cpp` | **particle（2026-12-12）**：现象：开启 `syncval_shader_accesses_heuristic` + submit-time validation 后，60 帧运行每帧在 `vkQueueSubmit` 报 `vkCmdCopyBuffer`（graphics 队列）与 `vkCmdDispatch`（compute 队列）的 WRITE_AFTER_READ；默认 Validation 为 0 错误。根因：本帧参数 UBO 的 `frameSync` 被录进 graphics 命令缓冲，而 compute 提交先于 graphics，dispatch 读到上一帧（首帧为未上传）的参数；graphics 的拷贝又在 `computeFinished` 信号量的 `VertexInput` 等待阶段之外执行。修复：把 `frameSync` 移到 `beginComputeRecording()` 内、dispatch 之前（与 compute_shader 一致），拷贝后的 transferWrite→shaderRead 屏障由 `BufferObject::recordCopyFromStagingToDevice` 提供；`particle.cpp` 加 UTF-8 BOM 以解析新增中文注释；仅改示例，未动 `src/`。验证：同步校验 60 帧 hazard=0；`--frames 1 --verify` untouched 0/8192（证明首帧即用本帧参数）；`--local-size 96/256/1024` 各 60 帧 untouched 0；标准 Validation 0 VUID / 0 Error；Debug/Release 重编 0 error。无新增脚本或资源 |
+| 重构 | `examples/pipeline_statistics/{pipeline_statistics.cpp,shader/,CMakeLists.txt}` + `src/{GraphicsPipeline.*,typedefs.h,SwapChain.*,RenderManager.cpp}` + `extensions/debug/ImageDump.*` + `assets/models/{torusknot,venus}.gltf` | **pipeline_statistics（2026-12-12）**：现象：示例默认 120 帧后自行关窗；场景只画 1~4 个平色立方体（默认 1 个在视锥左缘），与参考的 4 模型网格完全不同。根因：首版迁移只做了查询对拍的最小场景；`Options.frames` 默认 120 且循环无条件按该帧数 break；参考的模型加载/网格/相机/交换链颜色通路/光照/细分/线框/混合/丢弃/剔除逻辑均未迁移。修复：按 `D:/Vulkan-Samples/examples/pipelinestatistics` 逐项复刻——模型 `PreTransformVertices + FlipY`（不去重、不生成法线/切线、不归一化）；每网格单元一个 draw，逐 draw push `vec3` 偏移（`(i - grid/2) * 2.5`，y 外层/x 内层）；相机用参考 firstperson 矩阵的等价 lookAt（eye `(3,-1,2.75)`、yaw `-136.5°`、pitch `15.25°`）；投影 `60°/0.1/256`、Vulkan [0,1] 深度且不翻 Y；交换链 `B8G8R8A8_UNORM`（`DeviceRequirement::swapchainFormat`）；shader 逐字对齐（alpha 0.5）；clear color `(0.025,0.025,0.025)`、深度 `LESS_OR_EQUAL`、混合因子与参考一致；`ImageDump` 增加 `alphaIsCoverage`（本示例关闭，避免 alpha 0.5 被写成黑色）；discard 管线省略 frag stage 绕开 VUID-06894；新增 scene.tesc/scene.tese；query 默认 6 位、细分时 8 位，`--verify` 用索引数 × 实例数对拍 IA 计数；默认 `frames=0` 运行到关窗。新增资源：`assets/models/torusknot.gltf`（93,170 B）与 `venus.gltf`（1,484,113 B），与 `D:/Vulkan-samples/data/models` 逐字节一致；sphere/teapot 原已存在。验证：Debug/Release 0 error、全量 Debug 构建 0 error；默认画面与参考截图（去掉 ImGui 面板）目视一致；UIOverlay 审计确认参考面板为 ImGui 1.65、绘制在 `vkCmdEndQuery` 之后，不进入计数器，本工程无 ImGui/UI 层故面板未迁移（需新增依赖与字体/ui 着色器）；IA/VS/clipping 与参考截图逐项一致（847746 / 282582 / 531864），FS 129021 vs 参考 129024；18 组变体 `--dump --verify` 全通过；细分 patches=282582、evaluations=1130328（grid 3 venus）；`--frames 300` 按 300 帧退出，默认窗口 5 s 后仍存活；标准 Validation 与同步校验（shader 启发式 + submit-time）全部 0 VUID / hazard；OIT 回归 hash 保持 `0x53a818c42425e3a3`。无新增脚本 |
+| 重构 | `examples/pipeline_statistics/pipeline_statistics.cpp` + `extensions/ui/{UIOverlay.h,UIOverlay.cpp,shader/ui.vert,shader/ui.frag}` + `extensions/CMakeLists.txt` + `examples/common/GLFWwindow.{h,cpp}` + `tools/setup_imgui.ps1` + `assets/fonts/{Roboto-Medium.ttf,Roboto-Medium-license.txt,source_attribution.txt}` | **pipeline_statistics UI（2026-12-12）**：现象与根因：① 参考的 ImGui 面板此前未迁移（工程无 UI 层）；② 首次接入 UIOverlay 后场景全黑——IA vertices/primitives 仍为 847746/282582，但 VS invocations=8838、FS=0。根因是几何上传早于 `CreatePipeline()`：顶点/索引设备缓冲在 `CreatePipeline()` 中才创建，`CmdSyncDevice::OnUpdateRawData` 找不到输入资源而静默丢弃数据，随后管线创建出空缓冲（索引全 0 的退化三角形），故 IA 计数正常而 VS/FS 归零；③ UI 顶点/索引缓冲原先经分配器子分配共享同一 `VkDeviceMemory`，持久映射触发 VUID-vkMapMemory-memory-00678 与 VUID-vkUnmapMemory-memory-00689。修复：启动时先建 asset/描述符，`refreshDraw()` 内先 `CreatePipeline`（创建输入缓冲）再 `uploadModel()`；UI 改设置重建管线后清空 pipeline 缓存并对所选模型重新上传，object 切换则复用已建管线并按需上传；UI 顶点/索引缓冲改为每个缓冲独立 `vkAllocateMemory`；`UIOverlay` 一次性提交检查 `vkQueueSubmit` 返回值。实现：新增 `extensions/ui/UIOverlay`（ImGui 1.65 上下文/风格、Roboto 字体图集、字体描述符、UI 管线、逐帧 host-visible 缓冲）与 ui.vert/frag；CMake 在 `external/imgui/imgui.h` 缺失时 FATAL_ERROR 并提示脚本，ImGui include 为 PRIVATE、其源码 `/w`；`GLFWwindow` 增加 UI 光标模式、鼠标按键/位置/滚轮与 `deltaTime`；示例接入面板（Object/Grid/Cull/Blending/Wireframe/Tessellation/Discard + 8 行统计）、`F1` 开关与 `--no-ui`，UI 绘制在 `vkCmdEndQuery` 之后；4 模型启动加载、query 固定 8 位。验证：Debug/Release 0 error；`--no-ui` 与 UI 路径计数器一致（847746 / 282582 / 531864，FS 129021），dump 均值 0.0847836；UI 路径 0 VUID；16 组 CLI 变体全通过（细分 patches=282582、evaluations=1130328；discard 的 clipping/FS=0）；脚本化运行时设置切换（wireframe→sphere→grid5→tess→discard→关-所有→blend）最终 IA 338400 / primitives 112800 精确匹配、0 VUID；`--frames 12` 面板与场景截图确认（球体 5×5、Cull None、Blending 勾选）。新增脚本 `tools/setup_imgui.ps1`（同时复制字体许可）；新增资源 `assets/fonts/Roboto-Medium.ttf`（162,588 B）、`Roboto-Medium-license.txt`，并更新 `source_attribution.txt`；`external/imgui` 由脚本生成、不入库 |
 
 | 构建 | `.gitignore` + 顶层 `CMakeLists.txt` + `extensions/CMakeLists.txt` + `examples/skeletal_animation/CMakeLists.txt` + `tools/setup_*.ps1` + `assets/fonts/source_attribution.txt` | **三方依赖脚本化（2026-12-12）**：现象：`external/` 共 583 个跟踪文件（约 8.9 MB），glm/glfw 整包入库、assimp/freetype 仅头文件、`tools/setup_imgui.ps1` 从 `D:/Vulkan-samples` 复制 ImGui，assimp DLL 与 freetype.lib 依赖 LearnOpenGL 本机路径；fresh clone 无法独立构建，且预编译库与头文件存在版本错配风险。根因：早期采用「三方源码入库」策略，脚本只做本地复制而非下载/编译。修复：`.gitignore` 改为整体忽略 `/external/`；新增 `tools/setup_common.ps1`（下载、SHA256 校验、解压、CMake 多配置构建）、`tools/setup_external.ps1`（一键/按库调度，支持 `-Clean`）以及 `setup_glm/glfw/freetype/assimp/imgui/tinygltf/tinyobjloader/stb_image.ps1`；锁定 GLM 1.0.2、GLFW 3.4.0、FreeType 2.10.2、assimp 5.4.3、ImGui 1.65、tinygltf v2.4.2（commit 3639a23）、tinyobjloader v1.0.6、stb_image v2.21（commit c963e40），下载缓存 `%TEMP%\render_demo-deps`，重复执行复用；CMake 配置期检查必需头并在缺失时提示运行脚本，移除 `RENDER_DEMO_FREETYPE_DIR` / `RENDER_DEMO_ASSIMP_DIR` 等本机路径探测、固定使用 `external/` 脚本产物，FreeType/GLFW 同时生成 Debug/Release 静态库按配置链接（消除 LNK4098），assimp DLL 固定从 `external/assimp/bin` 发现并把 `RENDER_DEMO_ASSIMP_DLL` 提升到父作用域使 POST_BUILD 拷贝生效；ImGui 脚本改为下载官方 1.65 源码包，不再复制字体；`git rm -r --cached external` 取消 583 个文件的跟踪。验证：`setup_external.ps1 -Clean` 全量重建 rc=0；Release/Debug 全量构建 0 error、0 LNK4098；`model_formats --list` 7 个 loader、`--self-test` 65/65；`model_loading --model assets/models/vampire/dancing_vampire.dae --dump` 45066 顶点/3 贴图；`skeletal_animation --static --dump` 正常；`text_rendering --stats --dump` 墨迹包围盒 0 px 误差；`pipeline_statistics --frames 5 --stats --dump` IA 847746/282582、VS 531864、FS 129021；上述 Debug 运行 0 VUID / 0 Validation Error / 0 Warning。无新增资源 |
-| 重构 | `extensions/interaction/{InputSnapshot.h/.cpp,RawInputState.h,InteractionSystem.h/.cpp}` + `extensions/CMakeLists.txt` + `examples/common/{GLFWwindow.h/.cpp,DebugViewMode.h}` + `examples/{geometryshader/test7,gltfscenerendering/test13,heightmap_terrain/test25,terraintessellation/test11,parallaxmapping/test17,texture/test14,texture3d/test18,texturecubemap/test15,gbuffer/test4,offscreen/test3,particle/test5,pipeline_statistics/test39,stencil/test20,subpasses/test19,breakout/test37}.cpp` | **交互/IO 抽象阶段 1（2026-12-12）**：现象/目标：8 个示例各自实现 `justPressed`，复合键 `EQUAL \|\| KP_ADD` 的边沿语义不统一；`GLFWwindow` 没有统一输入快照。根因：输入采集、边沿检测与消费者直接耦合，且 `isKeyDown` 每次实时查询。修复：新增 `InputSnapshot`（`down/pressed/released/anyPressed`）、`RawInputState` 与 `InteractionSystem`；`GLFWwindow::processInputEvents` 在事件泵之后构建一次快照，新增 `input()/keyPressed()/keyReleased()/anyPressed()`，`isKeyDown` 保持直接 `glfwGetKey` 以维持 47 个示例的读取时序；迁移 test7/13/25/11 的四份函数、test17/14/18/15 的四份 lambda（复合键改用 `anyPressed`），以及 DebugView/F1/stencil/subpasses/breakout 调用点；`DebugViewMode` 增加 `InputSnapshot` 重载。验证：Debug 全量构建 0 error；gbuffer 4 张、text_rendering 2 张、breakout 2 张、pipeline_statistics 1 张 PPM 与阶段 0 基线逐字节一致；`breakout --self-test` 全过；临时 CPU 自测覆盖单键边沿、复合键交接、越界键码，全部通过；0 VUID / 0 Validation Error；`src/` 零改动。无新增脚本或资源 |
-| 重构 | `extensions/interaction/{Camera.h,CameraController.h/.cpp,InteractionSystem.h/.cpp}` + `examples/common/GLFWwindow.h/.cpp` + `examples/breakout/test37.cpp` | **交互/IO 抽象阶段 2（2026-12-12）**：现象/目标：`GLFWwindow::processInputEvents` 内直接读 WASD 并调用 `Camera::ProcessKeyboard`，鼠标回调直接 `ProcessMouseMovement/Scroll`，相机策略与窗口采集耦合。根因：窗口类同时承担 `IUnifiedWindow` 平台适配与第一人称相机驱动。修复：`Camera.h` 以 `git mv` 迁入 `extensions/interaction/`（48 个示例的 `#include "Camera.h"` 不变）；新增 `ICameraController`/`FirstPersonCameraController`，把 WASD、鼠标视角（pitch ±89）、滚轮 Zoom（1..45）、UI 模式跳过视角等行为原样迁入；`InteractionSystem` 持有相机策略并提供 `updateCamera()`；`GLFWwindow` 只采集 `RawInputState`、构建快照并默认调用 `updateCamera()`，新增 `interaction()/setAutoCameraUpdate()`；`GLFWwindow` 允许空相机，breakout 改为传 `nullptr`。验证：Debug 全量构建 0 error；gbuffer/text_rendering/breakout/pipeline_statistics 的 PPM 与阶段 0 基线逐字节一致；`breakout --self-test` 全过；CPU 自测新增 WASD 位移、鼠标 Yaw/Pitch、UI 模式跳过视角、滚轮 Zoom、pitch 钳制、空相机路径，全部通过；simplest/texture 5 s 冒烟与 pipeline_statistics UI `--frames 30 --verify` 0 VUID / 0 Validation Error；`src/` 零改动。无新增脚本或资源 |
-| 重构 | `extensions/interaction/platform/{GLFWwindow.h,GLFWwindow.cpp}` + `extensions/ui/UIInputAdapter.h` + `extensions/CMakeLists.txt` + `CMakeLists.txt` + `examples/pipeline_statistics/test39.cpp` | **交互/IO 抽象阶段 3（2026-12-12）**：现象/目标：`GLFWwindow` 仍留在 `examples/common/`，与“三方库隔离在 extensions”红线不一致；`pipeline_statistics` 仍从 `MouseState/consumeScrollY/deltaTime` 手工拼 `UIInputState`。根因：阶段 2 只迁移了逻辑，平台适配器与 UI 适配器仍在示例胶水层。修复：`GLFWwindow.h/.cpp` 以 `git mv` 迁入 `extensions/interaction/platform/`，`extensions/CMakeLists.txt` 增加 `interaction/platform/*.cpp` 与 PUBLIC include 根；`example_common` 保留 `FontAtlas.cpp` 与 FreeType 策略不变；新增 header-only `UIInputAdapter.h`（`InputSnapshot → UIInputState`，按键索引 0/1/2=左/右/中，dt 下限 1 ms），pipeline_statistics 改为一行适配。48 个示例的 `#include "GLFWwindow.h"` 与 CMake 不变。验证：Debug 全量构建 0 error；gbuffer/text_rendering/breakout/pipeline_statistics(no-ui) PPM 与阶段 0 基线逐字节一致；pipeline_statistics UI `--frames 30 --verify` 返回 0、IA/VS 计数一致；0 VUID / 0 Validation Error；`breakout --self-test` 全过；`src/` 零改动。无新增脚本或资源 |
+| 重构 | `extensions/interaction/{InputSnapshot.h/.cpp,RawInputState.h,InteractionSystem.h/.cpp}` + `extensions/CMakeLists.txt` + `examples/common/{GLFWwindow.h/.cpp,DebugViewMode.h}` + `examples/{geometryshader/geometryshader,gltfscenerendering/gltfscenerendering,heightmap_terrain/heightmap_terrain,terraintessellation/terraintessellation,parallaxmapping/parallaxmapping,texture/texture,texture3d/texture3d,texturecubemap/texturecubemap,gbuffer/gbuffer,offscreen/offscreen,particle/particle,pipeline_statistics/pipeline_statistics,stencil/stencil,subpasses/subpasses,breakout/breakout}.cpp` | **交互/IO 抽象阶段 1（2026-12-12）**：现象/目标：8 个示例各自实现 `justPressed`，复合键 `EQUAL \|\| KP_ADD` 的边沿语义不统一；`GLFWwindow` 没有统一输入快照。根因：输入采集、边沿检测与消费者直接耦合，且 `isKeyDown` 每次实时查询。修复：新增 `InputSnapshot`（`down/pressed/released/anyPressed`）、`RawInputState` 与 `InteractionSystem`；`GLFWwindow::processInputEvents` 在事件泵之后构建一次快照，新增 `input()/keyPressed()/keyReleased()/anyPressed()`，`isKeyDown` 保持直接 `glfwGetKey` 以维持 47 个示例的读取时序；迁移 test7/13/25/11 的四份函数、test17/14/18/15 的四份 lambda（复合键改用 `anyPressed`），以及 DebugView/F1/stencil/subpasses/breakout 调用点；`DebugViewMode` 增加 `InputSnapshot` 重载。验证：Debug 全量构建 0 error；gbuffer 4 张、text_rendering 2 张、breakout 2 张、pipeline_statistics 1 张 PPM 与阶段 0 基线逐字节一致；`breakout --self-test` 全过；临时 CPU 自测覆盖单键边沿、复合键交接、越界键码，全部通过；0 VUID / 0 Validation Error；`src/` 零改动。无新增脚本或资源 |
+| 重构 | `extensions/interaction/{Camera.h,CameraController.h/.cpp,InteractionSystem.h/.cpp}` + `examples/common/GLFWwindow.h/.cpp` + `examples/breakout/breakout.cpp` | **交互/IO 抽象阶段 2（2026-12-12）**：现象/目标：`GLFWwindow::processInputEvents` 内直接读 WASD 并调用 `Camera::ProcessKeyboard`，鼠标回调直接 `ProcessMouseMovement/Scroll`，相机策略与窗口采集耦合。根因：窗口类同时承担 `IUnifiedWindow` 平台适配与第一人称相机驱动。修复：`Camera.h` 以 `git mv` 迁入 `extensions/interaction/`（48 个示例的 `#include "Camera.h"` 不变）；新增 `ICameraController`/`FirstPersonCameraController`，把 WASD、鼠标视角（pitch ±89）、滚轮 Zoom（1..45）、UI 模式跳过视角等行为原样迁入；`InteractionSystem` 持有相机策略并提供 `updateCamera()`；`GLFWwindow` 只采集 `RawInputState`、构建快照并默认调用 `updateCamera()`，新增 `interaction()/setAutoCameraUpdate()`；`GLFWwindow` 允许空相机，breakout 改为传 `nullptr`。验证：Debug 全量构建 0 error；gbuffer/text_rendering/breakout/pipeline_statistics 的 PPM 与阶段 0 基线逐字节一致；`breakout --self-test` 全过；CPU 自测新增 WASD 位移、鼠标 Yaw/Pitch、UI 模式跳过视角、滚轮 Zoom、pitch 钳制、空相机路径，全部通过；simplest/texture 5 s 冒烟与 pipeline_statistics UI `--frames 30 --verify` 0 VUID / 0 Validation Error；`src/` 零改动。无新增脚本或资源 |
+| 重构 | `extensions/interaction/platform/{GLFWwindow.h,GLFWwindow.cpp}` + `extensions/ui/UIInputAdapter.h` + `extensions/CMakeLists.txt` + `CMakeLists.txt` + `examples/pipeline_statistics/pipeline_statistics.cpp` | **交互/IO 抽象阶段 3（2026-12-12）**：现象/目标：`GLFWwindow` 仍留在 `examples/common/`，与“三方库隔离在 extensions”红线不一致；`pipeline_statistics` 仍从 `MouseState/consumeScrollY/deltaTime` 手工拼 `UIInputState`。根因：阶段 2 只迁移了逻辑，平台适配器与 UI 适配器仍在示例胶水层。修复：`GLFWwindow.h/.cpp` 以 `git mv` 迁入 `extensions/interaction/platform/`，`extensions/CMakeLists.txt` 增加 `interaction/platform/*.cpp` 与 PUBLIC include 根；`example_common` 保留 `FontAtlas.cpp` 与 FreeType 策略不变；新增 header-only `UIInputAdapter.h`（`InputSnapshot → UIInputState`，按键索引 0/1/2=左/右/中，dt 下限 1 ms），pipeline_statistics 改为一行适配。48 个示例的 `#include "GLFWwindow.h"` 与 CMake 不变。验证：Debug 全量构建 0 error；gbuffer/text_rendering/breakout/pipeline_statistics(no-ui) PPM 与阶段 0 基线逐字节一致；pipeline_statistics UI `--frames 30 --verify` 返回 0、IA/VS 计数一致；0 VUID / 0 Validation Error；`breakout --self-test` 全过；`src/` 零改动。无新增脚本或资源 |
 | 重构 | `extensions/interaction/{ActionMap.h,InputSnapshot.h/.cpp,CameraController.h/.cpp}` | **交互/IO 抽象阶段 4a（2026-12-12）**：现象/目标：相机键位仍由 `Bindings` 硬编码为四个 int，无法改键或把多个键绑到同一语义动作。根因：控制器只认识“哪个键是 W/S/A/D”，没有语义动作层。修复：新增 header-only `ActionMap`（`Action{MoveForward..}`，一动作多键，`isDown`/`wasPressed` 对整组键取整体边沿）；`InputSnapshot` 增加指针版 `anyPressed(keys,count)`；`FirstPersonCameraController` 改为持有 `ActionMap`，`Bindings` 构造仅作为兼容入口；暴露 `actionMap()` 支持运行期改键。验证：Debug 全量构建 0 error；CPU 自测新增 ActionMap isDown/首次边沿/按住无重复/复合键交接/改键驱动相机，全过；gbuffer/breakout PPM 与基线逐字节一致；0 VUID / 0 Validation Error；`src/` 零改动。无新增脚本或资源 |
-| 重构 | `extensions/interaction/StateMachine.h` + `examples/breakout/test37.cpp` | **交互/IO 抽象阶段 4b（2026-12-12）**：现象/目标：breakout 的 `GameState{eMenu,eActive,eWin}` 由 `processInput`/`update` 内的 if/else 驱动，新增状态必须改两个函数与主循环。根因：状态转移与状态内行为没有多态边界。修复：新增通用 `StateMachine<Context,Input>` + `IState`（onEnter/onUpdate/onExit，transition 幂等）；breakout 改为 `MenuState/ActiveState/WinState` 三个无成员状态，`stateForPointer()` 返回函数内静态对象，`Game::tick()` 多态分发；`Game::setState()` 同步 `state` 镜像；`MenuState` 在 ENTER 切换后的同一帧调用 `applyActiveInput()+update()`，复刻迁移前“processInput + 条件 update”的帧内顺序；`Game` 仍可按值复制（自测的 return by value 安全）。验证：Debug 全量构建 0 error；`breakout --self-test` 23 项全过（新增 ENTER 进活动、W 选关、胜利 ENTER 回菜单）；`--demo --dump --frames 150` 两张 PPM 与基线逐字节一致；0 VUID / 0 Validation Error；`src/` 零改动。无新增脚本或资源 |
+| 重构 | `extensions/interaction/StateMachine.h` + `examples/breakout/breakout.cpp` | **交互/IO 抽象阶段 4b（2026-12-12）**：现象/目标：breakout 的 `GameState{eMenu,eActive,eWin}` 由 `processInput`/`update` 内的 if/else 驱动，新增状态必须改两个函数与主循环。根因：状态转移与状态内行为没有多态边界。修复：新增通用 `StateMachine<Context,Input>` + `IState`（onEnter/onUpdate/onExit，transition 幂等）；breakout 改为 `MenuState/ActiveState/WinState` 三个无成员状态，`stateForPointer()` 返回函数内静态对象，`Game::tick()` 多态分发；`Game::setState()` 同步 `state` 镜像；`MenuState` 在 ENTER 切换后的同一帧调用 `applyActiveInput()+update()`，复刻迁移前“processInput + 条件 update”的帧内顺序；`Game` 仍可按值复制（自测的 return by value 安全）。验证：Debug 全量构建 0 error；`breakout --self-test` 23 项全过（新增 ENTER 进活动、W 选关、胜利 ENTER 回菜单）；`--demo --dump --frames 150` 两张 PPM 与基线逐字节一致；0 VUID / 0 Validation Error；`src/` 零改动。无新增脚本或资源 |
 | 重构 | `extensions/ui/FontAtlas.h/.cpp` + `CMakeLists.txt` + `extensions/CMakeLists.txt` + `examples/CMakeLists.txt` | **交互/IO 抽象阶段 4c（2026-12-12）**：现象/目标：`FontAtlas` 仍在 `examples/common/`，FreeType 链接挂在 `example_common`，与“三方依赖隔离在 extensions”红线不一致；缺失 FreeType 时 `breakout` 仍会构建但在运行期抛异常。根因：历史准入判据把链接期强依赖挡在拓展层之外，且 skip 条件只覆盖 `text_rendering`。修复：`FontAtlas.h/.cpp` 以 `git mv` 迁入 `extensions/ui/`，由 `frameworkExtensions` 的 `ui/*.cpp` GLOB 编译；FreeType include/宏改为 `frameworkExtensions` PRIVATE、链接 PUBLIC；`example_common` 转为 INTERFACE 仅转发 `globalConfig` + `frameworkExtensions`；`examples/CMakeLists.txt` 的 skip 条件扩展为 `text_rendering` + `breakout`；CMake 注释与 DESIGN 26.1/26.2/26.4/26.6/26.7/29.1 同步更新。验证：Debug/Release 全量构建 0 error；text_rendering 2 张 PPM、breakout 2 张 PPM 与阶段 0 基线逐字节一致；`breakout --self-test` 23 项全过；0 VUID / 0 Validation Error；`src/` 零改动。无新增脚本或资源 |
 | 重构 | `extensions/interaction/{Camera.h,Camera.cpp,CameraController.h,CameraController.cpp,InteractionSystem.h/.cpp}` + `extensions/CMakeLists.txt` + `examples/common/RenderCommon.h` + 25 个示例 `test*.cpp` | **Camera 封装与内聚优化（2026-12-12）**：现象/目标：`Camera` 的 Position/Front/Yaw/Pitch/Zoom/MovementSpeed 等字段全部公开，示例可绕过 pitch/FOV 约束直接改状态；`ProcessKeyboard/ProcessMouseMovement/ProcessMouseScroll` 与数据模型耦合，`MouseSensitivity` 等输入参数也留在 Camera 内。根因：阶段 2 只把相机驱动从 GLFWwindow 迁到控制器，保留了 LearnOpenGL 的公开字段形状。修复：字段私有化，新增只读访问器、`Config` 构造参数与受约束 setter（pitch ±89、FOV 1..45、速度非负、worldUp 归一化/退化回退），`setYawPitchDegrees/rotateBy/moveLocal/setFovDegrees` 统一维护 Front/Right/Up 与状态不变量；删除 `CameraMovement` 与 `Process*`，输入解释（鼠标灵敏度、滚轮步长）下沉到 `FirstPersonCameraController::Settings`，`InteractionSystem` 构造透传 Settings；实现移入新增 `Camera.cpp`；保留原 4 参数构造函数，25 个示例与 `RenderCommon` 的字段/`GetViewMatrix` 调用机械迁移到 `position()/front()/fovDegrees()/viewMatrix()/setMovementSpeed()/setFovDegrees()`；DESIGN 4.8 / 10 / 29.1 与目录树同步更新。验证：Debug 全量构建 0 error；临时 CPU 自测覆盖初始基向量、pitch/FOV/速度约束、W/D 位移、鼠标灵敏度与 Y 轴符号、UI 模式跳过视角/滚轮、滚轮 FOV、pitch 上限，全部通过；oit `--dump` hash=`0x53a818c42425e3a3` 与既有基线一致；pipeline_statistics `--frames 5 --stats --dump` IA/VS/clipping/FS=`847746/531864/282582/129021` 与基线一致；gbuffer/heightmap_terrain/multi-lighting/csm/text_rendering `--dump`、simplest 6 s 冒烟、breakout `--self-test` 全部返回预期；0 VUID / 0 Validation Error/Warning；`src/` 零改动。无新增脚本或资源 |
-| 示例 | `examples/terraintessellation/{test11.cpp,CMakeLists.txt,shader/terrain.*,shader/skysphere.*,shader/*.hpp}` + `assets/textures/{terrain_heightmap_r16.ktx,terrain_texturearray_rgba.ktx,skysphere_rgba.ktx,terraintessellation_source_attribution.txt}` + `DESIGN.md` | **terraintessellation 完整迁移（2026-12-12）**：现象/目标：首批 test11 是程序化高度场简化版，缺参考的 KTX 高度图位移、6 层纹理数组、天空球、视锥剔除、pipeline statistics 与 UI；直接运行简化版（实体/线框）未复现 VUID/Validation Error。根因：首批为规避 KTX/纹理数组依赖做了降级。修复：按参考重写 4 个地形着色器并新增 skyvert/skyfrag；64×64 控制点 / 3969 patch / 15876 索引；TCS 屏幕空间细分 + 6 平面剔除；6 层纹理数组 + 天空球；QueryPool/UIOverlay；相机按 pipeline_statistics 的等价关系换算；交换链改 B8G8R8A8_UNORM；新增 `--no-tessellation/--no-ui/--dump/--dump-after/--frames/--stats`。验证：默认 VS=9042/TE=104666 与参考实机一致，PPM 与官方截图 meanAbsDiff=1.72/255；wireframe/无细分 PPM 正常；四路径 0 VUID / 0 Validation Error/Warning；`src/`、`extensions/` 零改动；会话中 VS 更新至 18.13 暂用 Ninja/cl 构建。新增资源如上 |
-| 重构 | `extensions/raytracing/{AccelerationStructureView.h,AccelerationStructureView.cpp,RayTracingCommon.h,RayTracingCommon.cpp}` + `examples/common/DescriptorLayoutConfig.h` + `src/SwapChain.cpp` + `examples/ray_query/{test47.cpp,CMakeLists.txt,shader/scene.vert,shader/scene.frag}` + `examples/{raytracing_basic/test42.cpp,raytracing_shadows/test43.cpp,raytracing_callable/test44.cpp,raytracing_sbtdata/test45.cpp,raytracing_reflections/test46.cpp,compute_raytracing/test48.cpp}` + `DESIGN.md` | **raytracing 家族整理与加速结构描述符能力（2026-12-12）**：现象/目标：① `ray_query` 因公共描述符层没有 acceleration-structure 组件，只能在 compute 阶段做 query（27.7 的刻意偏差）；② Debug + Validation 下 6 个 RT 示例报 `B8G8R8A8_SRGB` 不支持 storage image / 与 `layout(rgba8)` 不匹配、交换链图像缺 `TRANSFER_DST`、`RecordCopyToSwapchain` 在零光追设备上引用 RT stage（VUID-07949）；③ `sbtdata` 收尾只销毁管线/SBT，描述符池/布局/存储图/AS/缓冲全泄漏，`reflections` 未 `waitIdle` 就销毁在途管线（VUID-00765）。根因：描述符层没有 AS 资源类型；`StorageImage` 直接复用 sRGB 交换链格式；`SwapChain` usage 缺拷贝目标；屏障生产者阶段写死；两个示例收尾不完整。修复：新增 `rt::AccelerationStructureView`（`IDeviceResource`，`pNext` 生命周期由成员保证）与 `RayTracingComponent{eTopLevelAS,eInstanceRecords}` 组件表，`ray_query` 改为 `GraphicsPipeline` 光栅化 + fragment 阴影 query；RT 示例统一请求 `eR8G8B8A8Unorm` 交换链，`StorageImage::Create` 预检 `STORAGE_IMAGE|TRANSFER_SRC`；交换链 usage 补 `eTransferDst`；两个拷贝入口新增 `producerStage`（compute 示例传 `eComputeShader`）；补齐两个示例的完整 teardown。验证：Debug 全量 429 步 0 error；7 个 RT 示例 `--verify --frames 3` 全部 `rc=0` 且 0 VUID/Validation Error，`--verify` 数值与旧记录一致（如 basic hit ratio 0.46225、reflections asymmetry 37.0697）；两次 `--dump` PPM MD5 一致（新 MD5 与变化原因见 27.3 / 27.6）。 |
-| 验证 | `examples/ssao/{test32.cpp,shader/*}` + `DESIGN.md` | **SSAO 回归（2026-12-12，旧实现）**：现象/目标：确认四段式延迟管线（G-Buffer → SSAO → blur → composite）在 Debug + Validation 下的稳定性、帧槽位一致性与文档数值。修改文件：仅 `DESIGN.md`（无代码改动）。验证：Debug 构建 `ssao` 目标 0 error；`--dump --dump-after 1/2/3/4` 四次的 5 张 PPM MD5 逐字节一致（frame `47acc70b…`、raw AO `cdf929eb…`、blur `8225b35b…`、position `9859e6cc…`、normal `df5e9595…`），全部 `rc=0` 且 0 VUID / Validation Error；AO 缓冲统计 mean=0.99724、min=0.502（byte 128）、AO<0.99 占比 4.52%，与 21.11 / 21.14 记录一致；`--no-ssao` 帧均值 0.448524 vs 默认 0.448060、`--debug-ao` 帧均值 0.998884，两变体均 `rc=0`、0 VUID。无新增脚本或资源。该 LearnOpenGL 简化版随后被同日完成的 Vulkan-Samples 完整迁移替换，见下一条记录。 |
-| 重构 | `examples/ssao/{test32.cpp,shader/gbuffer.vert,shader/gbuffer.frag,shader/ssao.frag,shader/blur.frag,shader/composite.frag}` + `extensions/model/GltfModelLoader.cpp` + `assets/models/sponza/{sponza.gltf,sponza.bin,*.ktx,source_attribution.txt}` + `DESIGN.md` | **ssao 完整迁移（2026-12-12）**：现象/目标：用户要求把 `D:/Vulkan-samples/examples/ssao` 完整迁移；现有 `examples/ssao` 是 LearnOpenGL 简化版（盒子场景、RGBA16F MRT、SSBO kernel、无材质），与参考的 Sponza + 三张固定格式 MRT + R8 AO + 特化常量不一致；参考模型 49 张贴图全为 KTX，现有 `GltfModelLoader` 的 stb 通路会整包加载失败。根因：旧示例为规避大资源/KTX 做了降级；tinygltf 外部图片解码只认 stb 格式。修复：按参考重写四段——`SsaoAttachmentDetail`（RGBA32F position+depth / RGBA8 normal / RGBA8 albedo）→ 全分辨率 R8 SSAO（64 样本 UBO + 4×4 噪声 + kernel/radius 特化常量）→ 4×4 box blur → 参考合成语义（`NdotL = max(0.5, dot)`，AO 乘整项，ssaoOnly/ssaoBlur）；`GltfModelLoader` 定义 `TINYGLTF_NO_EXTERNAL_IMAGE`，在 `decodeImage()` 中按扩展名把 `.ktx` 交给 `loadKtx`（只取基础 mip，GPU 生成 mip 链）；25 张 baseColor 去重成 `sampler2DArray`，逐 primitive 用 DrawRange push constant 选层；模型按 `PreTransformVertices` 加载、不去重/不生成法线切线；交换链 `B8G8R8A8_UNORM`，相机 60°/0.1/64，初始 eye `(1,0.75,0)`、yaw 180°（与参考截图同向）；UIOverlay 复刻三个 ImGui 复选框，CLI `--no-ssao/--no-blur/--ssao-only/--no-ui/--frames/--dump/--dump-after`；kernel/noise 固定种子 12345/98765，dump 六张 PPM。新增资源 `assets/models/sponza`（sponza.gltf 85,622 B、sponza.bin 11,887,940 B、49 张 KTX，约 268 MB；KTX 与 sponza.bin 和 `D:/Vulkan-samples/data/models/sponza` 逐字节一致，sponza.gltf 内容相同、入库时按 `.gitattributes` 统一为 LF）与 `source_attribution.txt`（Crytek / Frank Meinl，CC BY 3.0）。验证：Debug 构建 0 error、0 warning；`--no-ui --dump --dump-after 1/2/3/4` 六张 PPM MD5 逐字节一致（frame `3765b7fa…`、raw AO `3b935b5b…`、blur `54e24a5d…`、position `1adae107…`、normal `c7f772f0…`、albedo `52c94bb2…`），rc=0 且 0 VUID / Validation Error / Warning；AO 均值 0.968157、最暗 0.051、35.15% <0.99、9.19% <0.90；模糊前后 meanAbsDiff 3.116/255；`--no-ssao` meanAbsDiff 2.401/255（max 101）、`--no-blur` 0.863/255；UI 路径 `--frames 30` 0 VUID；`src/` 零改动。 |
-| 恢复 | `src/Event.h` + `src/RenderManager.cpp` + `src/QueryPool.cpp` + `src/LoopSequence.cpp` + `src/GraphicsPipeline.h` + `examples/pipeline_statistics/test39.cpp` | **基线大更新回退的本地修复恢复（2026-12-21）**：① `EventManager` 恢复为 `(type, subtype)` 复合键 + `add/remove/notify` 的通用总线，`WindowEvent` 恢复纯信号，`RenderManager` 恢复 typed `addListener/notify` 并删除 `reCreateSwapChain()`/`checkAndResetResize()` 中未使用的 `getFramebufferSize()` 与 ≤0 clamp 死代码；② `QueryPool::fetchBlocking()` 恢复 Intel ICD 对 `VK_QUERY_RESULT_WAIT_BIT` 返回 `VK_NOT_READY` 时的 `waitIdle()` 回退；③ `LoopSequence::beginRecording()` 恢复 compute → graphics 的 acquire 屏障。保留基线新增的 `SwapChain` preferredFormat、交换链 `TRANSFER_DST` 等特性。验证：`myEngine` 与全量可构建示例 Debug 0 error；`pipeline_statistics --frames 3 --verify --no-ui` 计数精确匹配；`particle --frames 3 --verify` untouched 0/8192；无 Validation Error/VUID；④ `GraphicsPipelineConfig::addTessellationStage` 恢复，`test39` 细分路径改回调用它（patch-list 拓扑与 3 控制点由 helper 统一设置），`--tessellation --frames 3 --verify` 输出 patches=282582/evaluations=1130328 |
+| 示例 | `examples/terraintessellation/{terraintessellation.cpp,CMakeLists.txt,shader/terrain.*,shader/skysphere.*,shader/*.hpp}` + `assets/textures/{terrain_heightmap_r16.ktx,terrain_texturearray_rgba.ktx,skysphere_rgba.ktx,terraintessellation_source_attribution.txt}` + `DESIGN.md` | **terraintessellation 完整迁移（2026-12-12）**：现象/目标：首批 test11 是程序化高度场简化版，缺参考的 KTX 高度图位移、6 层纹理数组、天空球、视锥剔除、pipeline statistics 与 UI；直接运行简化版（实体/线框）未复现 VUID/Validation Error。根因：首批为规避 KTX/纹理数组依赖做了降级。修复：按参考重写 4 个地形着色器并新增 skyvert/skyfrag；64×64 控制点 / 3969 patch / 15876 索引；TCS 屏幕空间细分 + 6 平面剔除；6 层纹理数组 + 天空球；QueryPool/UIOverlay；相机按 pipeline_statistics 的等价关系换算；交换链改 B8G8R8A8_UNORM；新增 `--no-tessellation/--no-ui/--dump/--dump-after/--frames/--stats`。验证：默认 VS=9042/TE=104666 与参考实机一致，PPM 与官方截图 meanAbsDiff=1.72/255；wireframe/无细分 PPM 正常；四路径 0 VUID / 0 Validation Error/Warning；`src/`、`extensions/` 零改动；会话中 VS 更新至 18.13 暂用 Ninja/cl 构建。新增资源如上 |
+| 重构 | `extensions/raytracing/{AccelerationStructureView.h,AccelerationStructureView.cpp,RayTracingCommon.h,RayTracingCommon.cpp}` + `examples/common/DescriptorLayoutConfig.h` + `src/SwapChain.cpp` + `examples/ray_query/{ray_query.cpp,CMakeLists.txt,shader/scene.vert,shader/scene.frag}` + `examples/{raytracing_basic/raytracing_basic.cpp,raytracing_shadows/raytracing_shadows.cpp,raytracing_callable/raytracing_callable.cpp,raytracing_sbtdata/raytracing_sbtdata.cpp,raytracing_reflections/raytracing_reflections.cpp,compute_raytracing/compute_raytracing.cpp}` + `DESIGN.md` | **raytracing 家族整理与加速结构描述符能力（2026-12-12）**：现象/目标：① `ray_query` 因公共描述符层没有 acceleration-structure 组件，只能在 compute 阶段做 query（27.7 的刻意偏差）；② Debug + Validation 下 6 个 RT 示例报 `B8G8R8A8_SRGB` 不支持 storage image / 与 `layout(rgba8)` 不匹配、交换链图像缺 `TRANSFER_DST`、`RecordCopyToSwapchain` 在零光追设备上引用 RT stage（VUID-07949）；③ `sbtdata` 收尾只销毁管线/SBT，描述符池/布局/存储图/AS/缓冲全泄漏，`reflections` 未 `waitIdle` 就销毁在途管线（VUID-00765）。根因：描述符层没有 AS 资源类型；`StorageImage` 直接复用 sRGB 交换链格式；`SwapChain` usage 缺拷贝目标；屏障生产者阶段写死；两个示例收尾不完整。修复：新增 `rt::AccelerationStructureView`（`IDeviceResource`，`pNext` 生命周期由成员保证）与 `RayTracingComponent{eTopLevelAS,eInstanceRecords}` 组件表，`ray_query` 改为 `GraphicsPipeline` 光栅化 + fragment 阴影 query；RT 示例统一请求 `eR8G8B8A8Unorm` 交换链，`StorageImage::Create` 预检 `STORAGE_IMAGE|TRANSFER_SRC`；交换链 usage 补 `eTransferDst`；两个拷贝入口新增 `producerStage`（compute 示例传 `eComputeShader`）；补齐两个示例的完整 teardown。验证：Debug 全量 429 步 0 error；7 个 RT 示例 `--verify --frames 3` 全部 `rc=0` 且 0 VUID/Validation Error，`--verify` 数值与旧记录一致（如 basic hit ratio 0.46225、reflections asymmetry 37.0697）；两次 `--dump` PPM MD5 一致（新 MD5 与变化原因见 27.3 / 27.6）。 |
+| 验证 | `examples/ssao/{ssao.cpp,shader/*}` + `DESIGN.md` | **SSAO 回归（2026-12-12，旧实现）**：现象/目标：确认四段式延迟管线（G-Buffer → SSAO → blur → composite）在 Debug + Validation 下的稳定性、帧槽位一致性与文档数值。修改文件：仅 `DESIGN.md`（无代码改动）。验证：Debug 构建 `ssao` 目标 0 error；`--dump --dump-after 1/2/3/4` 四次的 5 张 PPM MD5 逐字节一致（frame `47acc70b…`、raw AO `cdf929eb…`、blur `8225b35b…`、position `9859e6cc…`、normal `df5e9595…`），全部 `rc=0` 且 0 VUID / Validation Error；AO 缓冲统计 mean=0.99724、min=0.502（byte 128）、AO<0.99 占比 4.52%，与 21.11 / 21.14 记录一致；`--no-ssao` 帧均值 0.448524 vs 默认 0.448060、`--debug-ao` 帧均值 0.998884，两变体均 `rc=0`、0 VUID。无新增脚本或资源。该 LearnOpenGL 简化版随后被同日完成的 Vulkan-Samples 完整迁移替换，见下一条记录。 |
+| 重构 | `examples/ssao/{ssao.cpp,shader/gbuffer.vert,shader/gbuffer.frag,shader/ssao.frag,shader/blur.frag,shader/composite.frag}` + `extensions/model/GltfModelLoader.cpp` + `assets/models/sponza/{sponza.gltf,sponza.bin,*.ktx,source_attribution.txt}` + `DESIGN.md` | **ssao 完整迁移（2026-12-12）**：现象/目标：用户要求把 `D:/Vulkan-samples/examples/ssao` 完整迁移；现有 `examples/ssao` 是 LearnOpenGL 简化版（盒子场景、RGBA16F MRT、SSBO kernel、无材质），与参考的 Sponza + 三张固定格式 MRT + R8 AO + 特化常量不一致；参考模型 49 张贴图全为 KTX，现有 `GltfModelLoader` 的 stb 通路会整包加载失败。根因：旧示例为规避大资源/KTX 做了降级；tinygltf 外部图片解码只认 stb 格式。修复：按参考重写四段——`SsaoAttachmentDetail`（RGBA32F position+depth / RGBA8 normal / RGBA8 albedo）→ 全分辨率 R8 SSAO（64 样本 UBO + 4×4 噪声 + kernel/radius 特化常量）→ 4×4 box blur → 参考合成语义（`NdotL = max(0.5, dot)`，AO 乘整项，ssaoOnly/ssaoBlur）；`GltfModelLoader` 定义 `TINYGLTF_NO_EXTERNAL_IMAGE`，在 `decodeImage()` 中按扩展名把 `.ktx` 交给 `loadKtx`（只取基础 mip，GPU 生成 mip 链）；25 张 baseColor 去重成 `sampler2DArray`，逐 primitive 用 DrawRange push constant 选层；模型按 `PreTransformVertices` 加载、不去重/不生成法线切线；交换链 `B8G8R8A8_UNORM`，相机 60°/0.1/64，初始 eye `(1,0.75,0)`、yaw 180°（与参考截图同向）；UIOverlay 复刻三个 ImGui 复选框，CLI `--no-ssao/--no-blur/--ssao-only/--no-ui/--frames/--dump/--dump-after`；kernel/noise 固定种子 12345/98765，dump 六张 PPM。新增资源 `assets/models/sponza`（sponza.gltf 85,622 B、sponza.bin 11,887,940 B、49 张 KTX，约 268 MB；KTX 与 sponza.bin 和 `D:/Vulkan-samples/data/models/sponza` 逐字节一致，sponza.gltf 内容相同、入库时按 `.gitattributes` 统一为 LF）与 `source_attribution.txt`（Crytek / Frank Meinl，CC BY 3.0）。验证：Debug 构建 0 error、0 warning；`--no-ui --dump --dump-after 1/2/3/4` 六张 PPM MD5 逐字节一致（frame `3765b7fa…`、raw AO `3b935b5b…`、blur `54e24a5d…`、position `1adae107…`、normal `c7f772f0…`、albedo `52c94bb2…`），rc=0 且 0 VUID / Validation Error / Warning；AO 均值 0.968157、最暗 0.051、35.15% <0.99、9.19% <0.90；模糊前后 meanAbsDiff 3.116/255；`--no-ssao` meanAbsDiff 2.401/255（max 101）、`--no-blur` 0.863/255；UI 路径 `--frames 30` 0 VUID；`src/` 零改动。 |
+| 恢复 | `src/Event.h` + `src/RenderManager.cpp` + `src/QueryPool.cpp` + `src/LoopSequence.cpp` + `src/GraphicsPipeline.h` + `examples/pipeline_statistics/pipeline_statistics.cpp` | **基线大更新回退的本地修复恢复（2026-12-21）**：① `EventManager` 恢复为 `(type, subtype)` 复合键 + `add/remove/notify` 的通用总线，`WindowEvent` 恢复纯信号，`RenderManager` 恢复 typed `addListener/notify` 并删除 `reCreateSwapChain()`/`checkAndResetResize()` 中未使用的 `getFramebufferSize()` 与 ≤0 clamp 死代码；② `QueryPool::fetchBlocking()` 恢复 Intel ICD 对 `VK_QUERY_RESULT_WAIT_BIT` 返回 `VK_NOT_READY` 时的 `waitIdle()` 回退；③ `LoopSequence::beginRecording()` 恢复 compute → graphics 的 acquire 屏障。保留基线新增的 `SwapChain` preferredFormat、交换链 `TRANSFER_DST` 等特性。验证：`myEngine` 与全量可构建示例 Debug 0 error；`pipeline_statistics --frames 3 --verify --no-ui` 计数精确匹配；`particle --frames 3 --verify` untouched 0/8192；无 Validation Error/VUID；④ `GraphicsPipelineConfig::addTessellationStage` 恢复，`test39` 细分路径改回调用它（patch-list 拓扑与 3 控制点由 helper 统一设置），`--tessellation --frames 3 --verify` 输出 patches=282582/evaluations=1130328 |
 
 | 重构 | `examples/common/{CommandLine,ExampleHarness,FrameRunner,VerifyContext,CapabilityGate,GoldenCheck}.{h,cpp}` + `extensions/debug/{ImageCompare,TestReport}.{h,cpp}` + `src/GraphicsDebugger.{h,cpp}` + `cmake/render_test.cmake` + `CMakeLists.txt` + 48 个 `examples/*/{test*.cpp,CMakeLists.txt}` + `extensions/interaction/platform/GLFWwindow.{h,cpp}` + `tests/{manifest.json,check_manifest.cmake,golden/**}` | **示例测试框架 P0–P3（2026-12-21）**：现象/目标：48 个示例各自重复 main/参数解析/帧循环/退出语义，`--frames/--verify` 行为不一致，缺金图与机器可读报告。修复：新增 `examples/common` 宿主层（`RunMain` 统一退出码 0/1/77、`CommandLine` 共享 19 个测试标志、`FrameRunner` 统一帧数/确定性时钟/脚本化 resize、`VerifyContext` 统一断言、`CapabilityGate`、`GoldenCheck`）；`extensions/debug` 新增纯 CPU `ImageCompare`（PPM 比较/哈希）与 `TestReport`（JSON / `.xml` JUnit）；`GraphicsDebugger` 增加 validation 错误/警告静态计数；`cmake/render_test.cmake` 提供 `add_render_test`（48 个 smoke，标签 `smoke/gpu/raytracing`，`SKIP_RETURN_CODE 77`、`RESOURCE_LOCK gpu`）与 `add_render_golden_test`（`golden`）；全部 48 个示例迁移为新式 `RunMain` + `FrameRunner`（旧 `parseOptions` 清零），保留各示例原默认（`widthSet/heightSet/seedSet/dumpAfterSet`）与私有开关；5 个确定性强示例入库 L4 金图基线（simplest/offscreen/deferred/compute_shader/pipeline_statistics，12 张 PPM 约 2.3 MB，gbuffer 因 2048² 基线约 50 MB 仅保留本地 `--golden` 能力）；新增 `tests/manifest.json`（48 示例 / 58 资产 / 8 金图）与 `tests/check_manifest.cmake`（CTest `manifest_check`）。验证：Debug 全量构建 0 error；`ctest -L smoke` 48/48（100.23 s）、`-L golden` 5/5（5.63 s）、`manifest_check` 1/1（0.13 s）；`--json`/`.xml` 报告实测正常，缺基线返回 1 并给出提示。无新增 Python 脚本或三方依赖 |
+| 重构 | 48 个 `examples/*/test*.cpp` → `examples/*/<example>.cpp` + 48 个 `examples/*/CMakeLists.txt` + 9 个 `examples/*/shader/*` 注释与 2 个 `assets/**/source_attribution.txt`（共 11 个文件） + `DESIGN.md`/`examples-test-framework-analysis.md` → `doc/` + `CLAUDE.md` + `assets/diagrams/README.md` + 删除误入库的 `tatus` | **示例源文件语义化命名与文档归档（2026-12-22）**：现象/目标：48 个示例入口仍按迁移顺序命名 `test1.cpp..test48.cpp`，与所在目录/CMake 目标名不对应，检索与阅读都需靠序号表；设计文档散落在仓库根目录。修复：全部 `git mv` 为 `examples/<name>/<name>.cpp`（`multi-lighting` → `multi_lighting.cpp`），更新 48 个 `CMakeLists.txt` 的 `add_render_example`、9 个 shader 注释与 2 个资源来源说明中的文件名引用；`DESIGN.md` 与 `examples-test-framework-analysis.md` 移入 `doc/` 并更新 `CLAUDE.md` 引用与目录树；删除上一提交误暂存的 `tatus`。验证：Debug 全量重建 0 error；`ctest -C Debug` 54/54 通过（smoke 48/48、golden 5/5、manifest_check 1/1），金图基线未重生成仍按容差通过。无新增脚本或资源 |

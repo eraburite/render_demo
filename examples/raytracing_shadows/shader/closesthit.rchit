@@ -14,7 +14,7 @@ layout(location = 1) rayPayloadEXT float shadowVisibility;
 // constant is deliberate: the shadow test is about the secondary ray, not about
 // interpolation.
 const vec3 kNormal = vec3(0.0, 0.0, 1.0);
-// Direction *towards* the light.  Mirrored by kLightDirection in test43.cpp so
+// Direction *towards* the light.  Mirrored by kLightDirection in raytracing_shadows.cpp so
 // --verify can predict where the shadow lands.
 const vec3 kLightDirection = normalize(vec3(0.5, 0.6, 0.7));
 

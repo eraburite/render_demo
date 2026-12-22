@@ -1,6 +1,6 @@
 # assets/diagrams —— 设计书的插图
 
-`DESIGN.md` 里的 8 张架构图/时序图在这里以 **预渲染 SVG + mermaid 源码** 的形式入库。
+`doc/DESIGN.md` 里的 8 张架构图/时序图在这里以 **预渲染 SVG + mermaid 源码** 的形式入库。
 
 ## 为什么不用 GitHub 的 mermaid 渲染
 

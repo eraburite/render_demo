@@ -5,7 +5,7 @@
 // single instanced draw.  Same mechanism as csm/depth.geom, with 6 instead of 5.
 //
 // The invocation count is a SPIR-V execution mode fixed by the `invocations = 6`
-// literal below.  It must equal the layer count in test31.cpp and nothing checks
+// literal below.  It must equal the layer count in point_shadow.cpp and nothing checks
 // that agreement at run time.
 layout(triangles, invocations = 6) in;
 layout(triangle_strip, max_vertices = 3) out;

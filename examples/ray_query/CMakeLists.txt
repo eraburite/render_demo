@@ -4,7 +4,7 @@ vulkan_compile_shader(INFILE shader/scene.vert OUTFILE shader/scene_vert.hpp NAM
 vulkan_compile_shader(INFILE shader/scene.frag OUTFILE shader/scene_frag.hpp NAMESPACE "shader"
     TARGET_ENV "vulkan1.2")
 
-add_render_example(ray_query test47.cpp
+add_render_example(ray_query ray_query.cpp
     shader/scene_vert.hpp
     shader/scene_frag.hpp)
 add_render_test(ray_query LABELS "smoke;gpu;raytracing")
