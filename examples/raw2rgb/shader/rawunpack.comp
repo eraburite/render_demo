@@ -1,6 +1,7 @@
 #version 450
-// Unpack 12-bit RAW (two 12-bit samples per uint32 word) into 16-bit samples
-// packed two-per-word: each output uint32 holds two left-aligned 16-bit values.
+// Unpack MIPI RAW12 (two 12-bit samples per 3 bytes, as stored by the sensor)
+// into two 12-bit samples per uint32: low half = first pixel, high half =
+// second pixel.  This matches the legacy rawunpack.comp byte order exactly.
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 layout(std430, set = 0, binding = 0) readonly buffer RawImage { uint raw[]; };
 layout(std430, set = 0, binding = 1) writeonly buffer UnpackedImage { uint unpacked[]; };
@@ -10,8 +11,11 @@ void main() {
     uint index = gl_GlobalInvocationID.x;
     uint totalWords = (params.width * params.height) / 2u;
     if (index >= totalWords) return;
+
+    // The host expands the compact 3-byte stream into one uint32 per pair:
+    // bits 0..11 = first pixel, bits 12..23 = second pixel.
     uint word = raw[index];
-    uint a = (word & 0x00000FFFu) << 4u;
-    uint b = (word >> 12u) << 4u;
-    unpacked[index] = a | (b << 16u);
+    uint p1 = word & 0x00000FFFu;
+    uint p2 = (word >> 12u) & 0x00000FFFu;
+    unpacked[index] = (p2 << 16u) | (p1 & 0xFFFFu);
 }

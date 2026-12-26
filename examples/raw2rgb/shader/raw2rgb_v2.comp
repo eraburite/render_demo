@@ -1,15 +1,20 @@
 #version 450
-// Minimal Bayer demosaic + normalized RGB float output (3 floats per pixel).
+// Bayer demosaic matching the reference implementation:
+// - pattern: BGGR (top-left and bottom-right are green)
+// - 3x3 neighbourhood interpolation for all channels
+// - 12-bit normalization (unpacked values are not left-aligned)
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 layout(std430, set = 0, binding = 1) readonly buffer UnpackedImage { uint unpacked[]; };
 layout(std430, set = 0, binding = 2) writeonly buffer RgbImage { float rgb[]; };
 layout(push_constant) uniform Params { uint width; uint height; } params;
 
-float sample16(uint x, uint y) {
-    uint wordIndex = (y * params.width + x) / 2u;
+float sample12(uint x, uint y) {
+    x = min(x, params.width - 1u);
+    y = min(y, params.height - 1u);
+    uint wordIndex = (y * params.width + x) >> 1u;
     uint word = unpacked[wordIndex];
     uint value = ((x & 1u) == 0u) ? (word & 0x0000FFFFu) : (word >> 16u);
-    return float(value) / 65535.0;
+    return float(value) / 4095.0;
 }
 
 void main() {
@@ -17,23 +22,47 @@ void main() {
     if (index >= params.width * params.height) return;
     uint x = index % params.width;
     uint y = index / params.width;
-    uint xm = x > 0u ? x - 1u : x;
-    uint xp = x < params.width - 1u ? x + 1u : x;
-    uint ym = y > 0u ? y - 1u : y;
-    uint yp = y < params.height - 1u ? y + 1u : y;
 
-    float g = 0.25 * (sample16(xm, y) + sample16(xp, y) + sample16(x, ym) + sample16(x, yp));
-    float base = sample16(x, y);
-    float r, gr, b;
-    if ((y & 1u) == 0u) {
-        if ((x & 1u) == 0u) { r = base; b = g; gr = g; }
-        else { r = g; b = g; gr = base; }
-    } else {
-        if ((x & 1u) == 0u) { r = g; b = g; gr = base; }
-        else { r = g; b = base; gr = g; }
+    // Clamp in the unsigned domain: x - 1 would wrap otherwise.
+    uint xm = x > 0u ? x - 1u : 0u;
+    uint xp = min(x + 1u, params.width - 1u);
+    uint ym = y > 0u ? y - 1u : 0u;
+    uint yp = min(y + 1u, params.height - 1u);
+
+    float p11 = sample12(x, y);
+    float p01 = sample12(x, ym);
+    float p21 = sample12(x, yp);
+    float p10 = sample12(xm, y);
+    float p12 = sample12(xp, y);
+    float p00 = sample12(xm, ym);
+    float p02 = sample12(xp, ym);
+    float p20 = sample12(xm, yp);
+    float p22 = sample12(xp, yp);
+
+    // selector = (y&1)*2 + (x&1): BGGR phase.
+    uint selector = (y & 1u) * 2u + (x & 1u);
+    float r;
+    float g;
+    float b;
+    if (selector == 0u) { // G1 (top-left green)
+        g = p11;
+        b = (p10 + p12) * 0.5;
+        r = (p01 + p21) * 0.5;
+    } else if (selector == 1u) { // B
+        b = p11;
+        g = (p01 + p21 + p10 + p12) * 0.25;
+        r = (p00 + p02 + p20 + p22) * 0.25;
+    } else if (selector == 2u) { // R
+        r = p11;
+        g = (p01 + p21 + p10 + p12) * 0.25;
+        b = (p00 + p02 + p20 + p22) * 0.25;
+    } else { // G2 (bottom-right green)
+        g = p11;
+        r = (p10 + p12) * 0.5;
+        b = (p01 + p21) * 0.5;
     }
     uint outIndex = index * 3u;
     rgb[outIndex + 0u] = r;
-    rgb[outIndex + 1u] = gr;
+    rgb[outIndex + 1u] = g;
     rgb[outIndex + 2u] = b;
 }

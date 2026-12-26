@@ -5,10 +5,10 @@
 // writes of the unpack stage only become visible to the demosaic stage after a
 // memory dependency.
 //
-// The GPU output is compared against a CPU reference of the exact same unpack +
-// bilinear demosaic, so this is a test and not just a file dump: a wrong word
-// order, a swapped Bayer phase, a broken row stride or an off-by-one read all
-// show up as a non-zero error in the log.
+// The GPU output is compared against a CPU reference of the exact same MIPI
+// unpack + BGGR 3x3 demosaic, so this is a test and not just a file dump: a
+// wrong word order, a swapped Bayer phase, a broken row stride or an off-by-one
+// read all show up as a non-zero error in the log.
 //
 // Command line:
 //   --width <n> --height <n>   image size, both even (default 64 x 64)
@@ -103,10 +103,9 @@ std::filesystem::path defaultOutputDir()
     return base / "render_demo" / "raw2rgb";
 }
 
-// Smooth per-channel ramps, mosaiced as RGGB.  Smoothness matters: the shader's
-// green estimate is a 4-tap average, so on a smooth image it is almost exact and
-// the CPU/GPU comparison can use a tight tolerance.  A checkerboard would make
-// the two differ legitimately at the edges.
+// Smooth per-channel ramps, mosaiced as BGGR.  Smoothness matters: the 3x3
+// interpolation is exact on a plane, so the CPU/GPU comparison can use a tight
+// tolerance.  A checkerboard would make the two differ legitimately at edges.
 std::vector<uint8_t> makeSyntheticRaw12(const ImageSize &size)
 {
     std::vector<uint16_t> samples(size.pixelCount());
@@ -119,41 +118,42 @@ std::vector<uint8_t> makeSyntheticRaw12(const ImageSize &size)
             const float b = 0.05f + 0.90f * (1.0f - 0.5f * (u + v));
             const bool evenX = (x & 1u) == 0u;
             const bool evenY = (y & 1u) == 0u;
-            // RGGB: (even,even) = R, (odd,odd) = B, everything else = G.
-            const float value = (evenX && evenY) ? r : ((!evenX && !evenY) ? b : g);
+            // BGGR: (even,even) and (odd,odd) = G, (odd,even) = B, (even,odd) = R.
+            const float value = ((evenX == evenY)) ? g : (evenY ? b : r);
             samples[static_cast<size_t>(y) * size.width + x] =
                 static_cast<uint16_t>(std::lround(std::clamp(value, 0.0f, 1.0f) * 4095.0f));
         }
     }
 
-    // Packed RAW12: two 12-bit samples per 3 bytes, little-endian, low sample
-    // first -- the layout a sensor dump actually has on disk.
+    // MIPI RAW12: two 12-bit samples per 3 bytes.  Byte 0/1 are the high 8 bits
+    // of the two samples; byte 2 packs their low nibbles (low nibble = first).
     std::vector<uint8_t> raw(static_cast<size_t>(size.raw12Bytes()), 0u);
     for (uint32_t word = 0; word < size.wordCount(); ++word) {
         const uint32_t a = samples[static_cast<size_t>(word) * 2u + 0u];
         const uint32_t b = samples[static_cast<size_t>(word) * 2u + 1u];
-        const uint32_t packed = a | (b << 12u);
-        raw[static_cast<size_t>(word) * 3u + 0u] = static_cast<uint8_t>(packed & 0xFFu);
-        raw[static_cast<size_t>(word) * 3u + 1u] = static_cast<uint8_t>((packed >> 8u) & 0xFFu);
-        raw[static_cast<size_t>(word) * 3u + 2u] = static_cast<uint8_t>((packed >> 16u) & 0xFFu);
+        raw[static_cast<size_t>(word) * 3u + 0u] = static_cast<uint8_t>((a >> 4u) & 0xFFu);
+        raw[static_cast<size_t>(word) * 3u + 1u] = static_cast<uint8_t>((b >> 4u) & 0xFFu);
+        raw[static_cast<size_t>(word) * 3u + 2u] =
+            static_cast<uint8_t>((a & 0x0Fu) | ((b & 0x0Fu) << 4u));
     }
     return raw;
 }
 
 // The shaders address the packed input as uint32 words (one word per two
-// samples), so the compact 3-byte-per-word stream is expanded to one word per
-// pair before upload: `a` in bits 0..11, `b` in bits 12..23, top byte zero.
-// Doing this on the host keeps rawunpack.comp assuming a word array, which is
-// what the SSBO binding guarantees anyway.
+// samples), so the compact 3-byte MIPI stream is expanded to one word per pair
+// before upload: `a` in bits 0..11, `b` in bits 12..23, top byte zero.
+// Byte order follows MIPI RAW12: byte 0/1 are the high bytes, byte 2 holds both
+// low nibbles.
 std::vector<uint8_t> expandRaw12ToWords(const std::vector<uint8_t> &raw12, uint32_t wordCount)
 {
     std::vector<uint8_t> words(static_cast<size_t>(wordCount) * sizeof(uint32_t), 0u);
     for (uint32_t word = 0; word < wordCount; ++word) {
         const size_t byteIndex = static_cast<size_t>(word) * 3u;
-        const uint32_t a = static_cast<uint32_t>(raw12[byteIndex + 0u]) |
-                           ((static_cast<uint32_t>(raw12[byteIndex + 1u]) & 0x0Fu) << 8u);
-        const uint32_t b = (static_cast<uint32_t>(raw12[byteIndex + 1u]) >> 4u) |
-                           (static_cast<uint32_t>(raw12[byteIndex + 2u]) << 4u);
+        const uint32_t b0 = raw12[byteIndex + 0u];
+        const uint32_t b1 = raw12[byteIndex + 1u];
+        const uint32_t b2 = raw12[byteIndex + 2u];
+        const uint32_t a = (b0 << 4u) | (b2 & 0x0Fu);
+        const uint32_t b = (b1 << 4u) | (b2 >> 4u);
         const uint32_t packed = a | (b << 12u);
         words[static_cast<size_t>(word) * 4u + 0u] = static_cast<uint8_t>(packed & 0xFFu);
         words[static_cast<size_t>(word) * 4u + 1u] = static_cast<uint8_t>((packed >> 8u) & 0xFFu);
@@ -190,8 +190,8 @@ std::vector<uint32_t> unpackReference(const std::vector<uint8_t> &raw)
     std::vector<uint32_t> unpacked(words.size(), 0u);
     for (size_t i = 0; i < words.size(); ++i) {
         const uint32_t word = words[i];
-        const uint32_t a = (word & 0x00000FFFu) << 4u;
-        const uint32_t b = (word >> 12u) << 4u;
+        const uint32_t a = word & 0x00000FFFu;
+        const uint32_t b = (word >> 12u) & 0x00000FFFu;
         unpacked[i] = a | (b << 16u);
     }
     return unpacked;
@@ -199,50 +199,57 @@ std::vector<uint32_t> unpackReference(const std::vector<uint8_t> &raw)
 
 std::vector<float> demosaicReference(const std::vector<uint32_t> &unpacked, const ImageSize &size)
 {
-    const auto sample16 = [&](uint32_t x, uint32_t y) {
+    const auto sample12 = [&](uint32_t x, uint32_t y) {
+        x = std::min(x, size.width - 1u);
+        y = std::min(y, size.height - 1u);
         const uint32_t wordIndex = (y * size.width + x) / 2u;
         const uint32_t word = unpacked[wordIndex];
         const uint32_t value = ((x & 1u) == 0u) ? (word & 0x0000FFFFu) : (word >> 16u);
-        return static_cast<float>(value) / 65535.0f;
+        return static_cast<float>(value) / 4095.0f;
     };
 
     std::vector<float> rgb(static_cast<size_t>(size.rgbFloatCount()), 0.0f);
     for (uint32_t y = 0; y < size.height; ++y) {
         for (uint32_t x = 0; x < size.width; ++x) {
-            const uint32_t xm = x > 0u ? x - 1u : x;
-            const uint32_t xp = x < size.width - 1u ? x + 1u : x;
-            const uint32_t ym = y > 0u ? y - 1u : y;
-            const uint32_t yp = y < size.height - 1u ? y + 1u : y;
+            const uint32_t xm = x > 0u ? x - 1u : 0u;
+            const uint32_t xp = std::min(x + 1u, size.width - 1u);
+            const uint32_t ym = y > 0u ? y - 1u : 0u;
+            const uint32_t yp = std::min(y + 1u, size.height - 1u);
 
-            const float g = 0.25f * (sample16(xm, y) + sample16(xp, y) + sample16(x, ym) + sample16(x, yp));
-            const float base = sample16(x, y);
+            const float p11 = sample12(x, y);
+            const float p01 = sample12(x, ym);
+            const float p21 = sample12(x, yp);
+            const float p10 = sample12(xm, y);
+            const float p12 = sample12(xp, y);
+            const float p00 = sample12(xm, ym);
+            const float p02 = sample12(xp, ym);
+            const float p20 = sample12(xm, yp);
+            const float p22 = sample12(xp, yp);
+
+            const uint32_t selector = (y & 1u) * 2u + (x & 1u);
             float r = 0.0f;
-            float gr = 0.0f;
+            float g = 0.0f;
             float b = 0.0f;
-            if ((y & 1u) == 0u) {
-                if ((x & 1u) == 0u) {
-                    r = base;
-                    b = g;
-                    gr = g;
-                } else {
-                    r = g;
-                    b = g;
-                    gr = base;
-                }
-            } else {
-                if ((x & 1u) == 0u) {
-                    r = g;
-                    b = g;
-                    gr = base;
-                } else {
-                    r = g;
-                    b = base;
-                    gr = g;
-                }
+            if (selector == 0u) { // G1 (top-left green)
+                g = p11;
+                b = (p10 + p12) * 0.5f;
+                r = (p01 + p21) * 0.5f;
+            } else if (selector == 1u) { // B
+                b = p11;
+                g = (p01 + p21 + p10 + p12) * 0.25f;
+                r = (p00 + p02 + p20 + p22) * 0.25f;
+            } else if (selector == 2u) { // R
+                r = p11;
+                g = (p01 + p21 + p10 + p12) * 0.25f;
+                b = (p00 + p02 + p20 + p22) * 0.25f;
+            } else { // G2 (bottom-right green)
+                g = p11;
+                r = (p10 + p12) * 0.5f;
+                b = (p01 + p21) * 0.5f;
             }
             const size_t index = (static_cast<size_t>(y) * size.width + x) * 3u;
             rgb[index + 0u] = r;
-            rgb[index + 1u] = gr;
+            rgb[index + 1u] = g;
             rgb[index + 2u] = b;
         }
     }
@@ -277,7 +284,7 @@ ChannelDelta compareFloats(const std::vector<float> &gpu, const std::vector<floa
 
 uint8_t toByte(float value)
 {
-    return static_cast<uint8_t>(std::clamp(value, 0.0f, 1.0f) * 255.0f);
+    return static_cast<uint8_t>(std::clamp(value, 0.0f, 1.0f) * 255.0f + 0.5f);
 }
 
 std::string formatFloat(float value)
@@ -390,7 +397,7 @@ void test(const AppOptions &options, const examples::RunOptions &run)
     const std::vector<float> referenceRgb = demosaicReference(referenceUnpacked, size);
     const ChannelDelta delta = compareFloats(gpuRgb, referenceRgb);
 
-    std::cout << "[raw2rgb] " << size.toString() << " (" << (synthetic ? "synthetic RGGB" : options.inputPath)
+    std::cout << "[raw2rgb] " << size.toString() << " (" << (synthetic ? "synthetic BGGR" : options.inputPath)
               << ")\n"
               << "[raw2rgb] unpack: " << unpackMismatches << " / " << size.wordCount() << " words differ\n"
               << "[raw2rgb] demosaic: max |gpu-cpu| = " << formatFloat(delta.maxAbs)
@@ -425,9 +432,9 @@ void test(const AppOptions &options, const examples::RunOptions &run)
     }
     std::vector<std::string> comments = {
         "render_demo raw2rgb",
-        std::string("source: ") + (synthetic ? "synthetic RGGB pattern" : options.inputPath),
-        "layout: RAW12 packed 2-per-word -> RAW16 2-per-word -> 3 x float32",
-        "demosaic: bilinear green, base sample for the pixel colour",
+        std::string("source: ") + (synthetic ? "synthetic BGGR pattern" : options.inputPath),
+        "layout: MIPI RAW12 (3 bytes/2 pixels) -> 12-bit 2-per-word -> 3 x float32",
+        "demosaic: BGGR 3x3 neighbourhood interpolation",
         "demosaic max |gpu-cpu|: " + formatFloat(delta.maxAbs),
         "row order: image row 0 first (no vertical flip)",
     };
@@ -494,7 +501,7 @@ int main(int argc, char **argv)
             options.size.height = height;
         }, "输入 RAW 高度（偶数且 >=4，默认 64）", "N");
         cli.onOption("--input", [&](const std::string &value) { options.inputPath = value; },
-                     "输入 RAW12 文件（默认合成 RGGB 图案）", "PATH");
+                     "输入 RAW12 文件（默认合成 BGGR 图案）", "PATH");
         cli.onOption("--out", [&](const std::string &value) { options.outputDir = value; },
                      "输出目录（默认系统临时目录）", "DIR");
         const examples::RunOptions &run = cli.parse();

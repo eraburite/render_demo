@@ -9,7 +9,7 @@
 #include "IDescriptorSetDetail.h"
 #include "typedefs.h"
 
-// Three single-buffered SSBOs on set 0: packed RAW12 words, unpacked 16-bit
+// Three single-buffered SSBOs on set 0: packed RAW12 words, unpacked 12-bit
 // samples (two per uint32) and the final 3-float RGB image.
 enum class Raw2RgbComponent { eRawImage, eUnpackedImage, eRgbImage };
 
