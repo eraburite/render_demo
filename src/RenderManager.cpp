@@ -650,10 +650,6 @@ bool RenderManager::checkAndResetResize()
 
 void RenderManager::reCreateSwapChain()
 {
-    int width = 0;
-    int height = 0;
-    int depth = 0;
-    std::tie(width, height, depth) = m_window.getFramebufferSize();
     // A minimised / unfocused window reports 0x0.  SwapChain re-queries the
     // window size and chooseSwapExtent() clamps it to the device's
     // min/maxImageExtent, so a 0x0 request still produces a valid (small)
