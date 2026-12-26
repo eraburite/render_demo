@@ -106,6 +106,10 @@ int RunMain(int argc, char **argv, const char *exampleName, ExampleMain body)
         std::cerr << "[" << name << "] skip: " << error.what() << "\n";
         exitCode = 77;
         note = std::string("skip: ") + error.what();
+    } catch (const UsageError &error) {
+        std::cerr << "[" << name << "] usage: " << error.what() << "\n";
+        exitCode = 2;
+        note = std::string("usage: ") + error.what();
     } catch (const std::exception &error) {
         std::cerr << error.what() << "\n";
         exitCode = 1;
@@ -196,6 +200,10 @@ int RunMain(int argc, char **argv, const char *exampleName, LegacyExampleMain bo
         std::cerr << "[" << name << "] skip: " << error.what() << "\n";
         exitCode = 77;
         note = std::string("skip: ") + error.what();
+    } catch (const UsageError &error) {
+        std::cerr << "[" << name << "] usage: " << error.what() << "\n";
+        exitCode = 2;
+        note = std::string("usage: ") + error.what();
     } catch (const std::exception &error) {
         std::cerr << error.what() << "\n";
         exitCode = 1;

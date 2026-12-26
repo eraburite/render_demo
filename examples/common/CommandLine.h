@@ -18,9 +18,16 @@
 
 namespace examples {
 
-class CommandLineError : public std::runtime_error {
+// Misuse of the command line (bad syntax / unknown switch) -- mapped to exit
+// code 2 by the harness instead of 1 (which means "ran and failed").
+class UsageError : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
+};
+
+class CommandLineError : public UsageError {
+public:
+    using UsageError::UsageError;
 };
 
 // Thrown by parse() after printing usage for --help; RunMain turns it into
@@ -69,6 +76,17 @@ struct RunOptions {
 
     bool json = false;
     std::filesystem::path jsonPath;
+
+    // 示例私有选项：class-based 示例（Run<E>）不在 CommandLine 上逐个注册，
+    // 解析时未识别的 "--name [value]" 原样收进这里，configure() 通过 get*() 读取。
+    std::map<std::string, std::string> custom;
+
+    bool hasCustom(const std::string &name) const { return custom.find(name) != custom.end(); }
+    std::string getString(const std::string &name, const std::string &fallback = {}) const;
+    uint32_t getU32(const std::string &name, uint32_t fallback = 0) const;
+    int32_t getI32(const std::string &name, int32_t fallback = 0) const;
+    float getFloat(const std::string &name, float fallback = 0.0f) const;
+    bool getFlag(const std::string &name) const { return hasCustom(name); }
 
     // True when any test-style switch is active.  Used to default
     // --strict-validation on in test mode.
@@ -125,6 +143,11 @@ public:
 
     void setDescription(std::string description) { m_description = std::move(description); }
 
+    // When enabled, unknown switches are stored in RunOptions::custom instead
+    // of being rejected (used by examples::Run<E> so examples can read their
+    // private switches from RunOptions in configure()).
+    void setCollectUnknown(bool collect) { m_collectUnknown = collect; }
+
     // Register an example-specific switch.  Names include the leading "--".
     CommandLine &onFlag(const std::string &name, FlagHandler handler, const std::string &help = {});
     CommandLine &onOption(const std::string &name, ValueHandler handler, const std::string &help = {},
@@ -164,6 +187,7 @@ private:
     std::string m_description;
     RunOptions m_options;
     bool m_parsed = false;
+    bool m_collectUnknown = false;
     std::map<std::string, CustomSwitch> m_custom;
 };
 

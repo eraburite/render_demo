@@ -372,7 +372,18 @@ const RunOptions &CommandLine::parse()
         } else {
             const auto custom = m_custom.find(name);
             if (custom == m_custom.end()) {
-                throw CommandLineError(m_programName + ": unknown argument " + raw);
+                if (!m_collectUnknown) {
+                    throw CommandLineError(m_programName + ": unknown argument " + raw);
+                }
+                if (hasInline) {
+                    m_options.custom[name] = inlineValue;
+                } else if (i + 1 < m_argc && m_argv[i + 1] != nullptr &&
+                           std::string(m_argv[i + 1]).rfind("--", 0) != 0) {
+                    m_options.custom[name] = m_argv[++i];
+                } else {
+                    m_options.custom[name] = "1";
+                }
+                continue;
             }
             const CustomSwitch &entry = custom->second;
             if (!entry.takesValue) {
@@ -415,6 +426,51 @@ const RunOptions &CommandLine::parse()
     }
     m_parsed = true;
     return m_options;
+}
+
+std::string RunOptions::getString(const std::string &name, const std::string &fallback) const
+{
+    const auto it = custom.find(name);
+    return it == custom.end() ? fallback : it->second;
+}
+
+uint32_t RunOptions::getU32(const std::string &name, uint32_t fallback) const
+{
+    const auto it = custom.find(name);
+    if (it == custom.end()) {
+        return fallback;
+    }
+    try {
+        return ParseU32(name, it->second);
+    } catch (const std::exception &error) {
+        throw UsageError(error.what());
+    }
+}
+
+int32_t RunOptions::getI32(const std::string &name, int32_t fallback) const
+{
+    const auto it = custom.find(name);
+    if (it == custom.end()) {
+        return fallback;
+    }
+    try {
+        return ParseI32(name, it->second);
+    } catch (const std::exception &error) {
+        throw UsageError(error.what());
+    }
+}
+
+float RunOptions::getFloat(const std::string &name, float fallback) const
+{
+    const auto it = custom.find(name);
+    if (it == custom.end()) {
+        return fallback;
+    }
+    try {
+        return ParseFloat(name, it->second);
+    } catch (const std::exception &error) {
+        throw UsageError(error.what());
+    }
 }
 
 } // namespace examples

@@ -12,6 +12,10 @@
 //     dump is reproducible without an external asset.
 //   * The light positions are expressed relative to a camera looking down -Z
 //     (Vulkan's forward direction here) rather than the reference's +Z tunnel.
+//
+// Class-based example: HDR owns the scene / tone-map passes, both assets and
+// their per-frame sync ops; AppHost / FrameRunner / DumpService / Run<HDR>
+// drive the frame loop, captures and exit codes.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -26,7 +30,6 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include "Camera.h"
-#include "GLFWwindow.h"
 #include "RenderCommon.h"
 
 #include "AttachmentDetailConfig.h"
@@ -40,16 +43,20 @@
 #include "LoopSequence.h"
 #include "OnceSequence.h"
 #include "RenderManager.h"
+#include "ShaderAssetGroup.h"
+#include "SwapChain.h"
 #include "TextureSamplerCombine.h"
+
+#include "harness/AppHost.h"
+#include "harness/Example.h"
+#include "harness/Run.h"
+
+#include "VerifyContext.h"
 
 #include "shader/scene_frag.hpp"
 #include "shader/scene_vert.hpp"
 #include "shader/screen_vert.hpp"
 #include "shader/tonemap_frag.hpp"
-#include "CommandLine.h"
-#include "ExampleHarness.h"
-#include "FrameRunner.h"
-#include "VerifyContext.h"
 
 namespace {
 
@@ -78,29 +85,21 @@ static_assert(sizeof(Instance) == 80, "Instance must be model(64) + material(16)
 
 enum class SceneComponent { eSceneBlock };
 using SceneConfig = DescriptorComponentSpec<SceneComponent>;
-inline constexpr auto SceneComponentTable = std::make_tuple(SceneConfig{
-    SceneComponent::eSceneBlock, vk::DescriptorType::eUniformBuffer, 1,
-    vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment});
+inline constexpr auto SceneComponentTable =
+    std::make_tuple(SceneConfig{SceneComponent::eSceneBlock, vk::DescriptorType::eUniformBuffer, 1,
+                                vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment});
 
 enum class SceneInstanceComponent { eInstances };
 using SceneInstanceConfig = DescriptorComponentSpec<SceneInstanceComponent>;
 inline constexpr auto SceneInstanceComponentTable = std::make_tuple(SceneInstanceConfig{
-    SceneInstanceComponent::eInstances, vk::DescriptorType::eStorageBuffer, 1,
-    vk::ShaderStageFlagBits::eVertex});
+    SceneInstanceComponent::eInstances, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eVertex});
 
 enum class ToneComponent { eParams, eHdrColor };
 using ToneConfig = DescriptorComponentSpec<ToneComponent>;
 inline constexpr auto ToneComponentTable = std::make_tuple(
-    ToneConfig{ToneComponent::eParams, vk::DescriptorType::eUniformBuffer, 1,
-               vk::ShaderStageFlagBits::eFragment},
+    ToneConfig{ToneComponent::eParams, vk::DescriptorType::eUniformBuffer, 1, vk::ShaderStageFlagBits::eFragment},
     ToneConfig{ToneComponent::eHdrColor, vk::DescriptorType::eCombinedImageSampler, 1,
                vk::ShaderStageFlagBits::eFragment});
-
-struct Options {
-    float exposure = 1.0f;
-    bool noHdr = false;
-    bool debugRaw = false;
-};
 
 // Same cube winding as examples/csm: 36 vertices, CCW from outside.  The
 // tunnel is this cube seen from inside with culling disabled, so normals also
@@ -113,14 +112,13 @@ std::vector<Vertex> makeCubeVertices()
                                               glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(0.0f, -1.0f, 0.0f),
                                               glm::vec3(0.0f, 0.0f, 1.0f), glm::vec3(0.0f, 0.0f, -1.0f)};
     for (const glm::vec3 &normal : normals) {
-        const glm::vec3 up = std::abs(normal.y) > 0.9f ? glm::vec3(0.0f, 0.0f, 1.0f)
-                                                        : glm::vec3(0.0f, 1.0f, 0.0f);
+        const glm::vec3 up = std::abs(normal.y) > 0.9f ? glm::vec3(0.0f, 0.0f, 1.0f) : glm::vec3(0.0f, 1.0f, 0.0f);
         const glm::vec3 right = glm::normalize(glm::cross(up, normal));
         const glm::vec3 up2 = glm::cross(normal, right);
-        const std::array<glm::vec2, 4> uvs = {glm::vec2(0.0f, 0.0f), glm::vec2(1.0f, 0.0f),
-                                              glm::vec2(1.0f, 1.0f), glm::vec2(0.0f, 1.0f)};
-        const std::array<glm::vec3, 4> corners = {(-right - up2) * 0.5f, (right - up2) * 0.5f,
-                                                  (right + up2) * 0.5f, (-right + up2) * 0.5f};
+        const std::array<glm::vec2, 4> uvs = {glm::vec2(0.0f, 0.0f), glm::vec2(1.0f, 0.0f), glm::vec2(1.0f, 1.0f),
+                                              glm::vec2(0.0f, 1.0f)};
+        const std::array<glm::vec3, 4> corners = {(-right - up2) * 0.5f, (right - up2) * 0.5f, (right + up2) * 0.5f,
+                                                  (-right + up2) * 0.5f};
         for (uint32_t index : {0u, 1u, 2u, 0u, 2u, 3u}) {
             Vertex vertex;
             vertex.position = corners[index] + normal * 0.5f;
@@ -187,221 +185,243 @@ std::shared_ptr<vk::Sampler> makeLinearSampler(const std::shared_ptr<vk::Device>
 
 } // namespace
 
-void test(const Options &options, const examples::RunOptions &run)
-{
-    auto camera = std::make_shared<Camera>(glm::vec3(0.0f, 0.0f, 12.0f));
-    camera->setMovementSpeed(6.0f);
-    GLFWwindow window(run.width, run.height, camera, run.hidden);
-    auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
-
-    const vk::Format depthFormat = mgr->DefaultDepthFormat();
-    const std::vector<Vertex> vertices = makeCubeVertices();
-    const std::vector<Instance> instances = makeScene();
-    const uint32_t instanceCount = static_cast<uint32_t>(instances.size());
-    const vk::Format hdrFormat = vk::Format::eR16G16B16A16Sfloat;
-
-    std::cout << "[hdr] " << instanceCount << " instances (1 tunnel + " << (instanceCount - 1)
-              << " emissive lights), RGBA16F target, exposure " << options.exposure << "\n";
-
-    // ----- render passes ----------------------------------------------------
-    auto hdrDetail = std::make_shared<SimpleAttachmentDetail>(SimpleAttachmentDetail::Mode::eOffscreen, hdrFormat,
-                                                              depthFormat, vk::ImageLayout::eShaderReadOnlyOptimal,
-                                                              DependencyPreset::eOffscreen);
-    auto hdrPass = mgr->CreateRenderPass(hdrDetail);
-    hdrPass->createFramebuffers({}, hdrPass->extent());
-
-    auto screenPass = mgr->CreateRenderPass(std::make_shared<SimpleAttachmentDetail>(
-        SimpleAttachmentDetail::Mode::eDirect, *mgr->getSwapChain()->getImageFormat(), depthFormat));
-
-    // ----- descriptor layouts ----------------------------------------------
-    auto sceneLayout = std::make_shared<DescriptorLayoutAtlas>(MAX_FRAMES_IN_FLIGHT);
-    auto sceneBlockSet = DescriptorLayoutAtlas::makeSet<SceneComponent, SceneComponentTable>(
-        0, {SceneComponent::eSceneBlock}, UpdateFrequency::eEachFrame, false);
-    sceneBlockSet.specs[0] = GBufferSpec{1, static_cast<uint32_t>(sizeof(HdrSceneUBO)), DataTypes::eCustom};
-    auto sceneInstanceSet = DescriptorLayoutAtlas::makeSet<SceneInstanceComponent, SceneInstanceComponentTable>(
-        1, {SceneInstanceComponent::eInstances}, UpdateFrequency::eStatic, true);
-    sceneInstanceSet.specs[0] = GBufferSpec{instanceCount, static_cast<uint32_t>(sizeof(Instance)),
-                                            DataTypes::eCustom};
-    sceneLayout->setDetails({sceneBlockSet, sceneInstanceSet});
-
-    auto toneLayout = std::make_shared<DescriptorLayoutAtlas>(MAX_FRAMES_IN_FLIGHT);
-    auto toneBlockSet = DescriptorLayoutAtlas::makeSet<ToneComponent, ToneComponentTable>(
-        0, {ToneComponent::eParams}, UpdateFrequency::eEachFrame, false);
-    toneBlockSet.specs[0] = GBufferSpec{1, static_cast<uint32_t>(sizeof(ToneUBO)), DataTypes::eCustom};
-    auto toneColorSet = DescriptorLayoutAtlas::makeSet<ToneComponent, ToneComponentTable>(
-        1, {ToneComponent::eHdrColor}, UpdateFrequency::eEachFrame, false);
-    toneLayout->setDetails({toneBlockSet, toneColorSet});
-
-    // ----- assets -----------------------------------------------------------
-    auto sceneAsset = mgr->CreateShaderAssetGroup(sceneLayout);
-    sceneAsset->addShaderSpirvCode("vert", std::vector<uint32_t>(shader::SCENE_VERT_SPV.begin(),
-                                                                  shader::SCENE_VERT_SPV.end()));
-    sceneAsset->addShaderSpirvCode("frag", std::vector<uint32_t>(shader::SCENE_FRAG_SPV.begin(),
-                                                                  shader::SCENE_FRAG_SPV.end()));
-
-    auto toneAsset = mgr->CreateShaderAssetGroup(toneLayout);
-    toneAsset->addShaderSpirvCode("vert", std::vector<uint32_t>(shader::SCREEN_VERT_SPV.begin(),
-                                                                 shader::SCREEN_VERT_SPV.end()));
-    toneAsset->addShaderSpirvCode("frag", std::vector<uint32_t>(shader::TONEMAP_FRAG_SPV.begin(),
-                                                                 shader::TONEMAP_FRAG_SPV.end()));
-
-    // The HDR target view must be bound before pipeline creation: descriptor
-    // sets are written once, when the pipeline is built.
-    auto hdrSampler = makeLinearSampler(mgr->getLogicalDevice());
-    const std::vector<vk::ImageView> &hdrViews = hdrPass->offscreenViews();
-    if (hdrViews.size() != MAX_FRAMES_IN_FLIGHT || hdrPass->offscreenColorCountPerSet() != 1) {
-        throw std::runtime_error("hdr: expected one HDR target per in-flight frame");
-    }
-    std::vector<std::shared_ptr<TextureSamplerCombine>> hdrResources(MAX_FRAMES_IN_FLIGHT);
-    for (uint32_t frame = 0; frame < MAX_FRAMES_IN_FLIGHT; ++frame) {
-        auto combine = std::shared_ptr<TextureSamplerCombine>(
-            new TextureSamplerCombine(hdrViews[frame], *hdrSampler, vk::ImageLayout::eShaderReadOnlyOptimal),
-            [hdrSampler](TextureSamplerCombine *pointer) { delete pointer; });
-        toneAsset->addDescriptorResource(ResourceKey::make_key(ResourceId(1, 0), frame), combine);
-        hdrResources[frame] = std::move(combine);
-    }
-
-    // ----- pipelines --------------------------------------------------------
-    auto sceneVertexInput = std::make_shared<VertexInputAtlas>(
-        0,
-        std::vector<VertexComponent>{VertexComponent::ePosition, VertexComponent::eNormal, VertexComponent::eUV},
-        static_cast<uint32_t>(vertices.size()), 0u, DataTypes::eUnsignedInt, false, 0u, instanceCount);
-    GraphicsPipelineConfig sceneConfig;
-    // The tunnel is seen from inside; back-face culling would remove every wall.
-    sceneConfig.cullMode = vk::CullModeFlagBits::eNone;
-    auto scenePipeline =
-        mgr->CreatePipeline(sceneVertexInput, sceneLayout, sceneAsset, hdrPass, 0, sceneConfig);
-
-    auto emptyVertexInput = std::make_shared<VertexInputAtlas>(0, std::vector<VertexComponent>{}, 0u, 0u,
-                                                               DataTypes::eUnsignedInt, true, 0u);
-    GraphicsPipelineConfig toneConfig;
-    toneConfig.depthTestEnable = false;
-    toneConfig.depthWriteEnable = false;
-    auto tonePipeline =
-        mgr->CreatePipeline(emptyVertexInput, toneLayout, toneAsset, screenPass, 0, toneConfig);
-
-    // ----- uploads ----------------------------------------------------------
-    auto upload = mgr->UploadSequence();
+class HDR final : public examples::Example {
+public:
+    HDR() : m_camera(std::make_shared<Camera>(glm::vec3(0.0f, 0.0f, 12.0f)))
     {
-        auto sync = std::make_shared<CmdSyncDevice>(sceneAsset);
-        sync->OnUpdateRawData(ResourceTypes::eVertex, vertices);
-        sync->OnUpdateRawData(ResourceId(1, 0), 0u, instances);
-        upload->submit(sync, sceneAsset);
+        m_camera->setMovementSpeed(6.0f);
     }
 
-    // ----- frame loop -------------------------------------------------------
-    auto sequence = mgr->DrawFrameSequence();
-    auto sceneDraw = std::make_shared<CmdOpDrawFrame>(scenePipeline);
-    auto toneDraw = std::make_shared<CmdOpDrawFrame>(tonePipeline);
-    // Uniform data changes when the user presses a key, so the per-frame
-    // copies must be recorded every frame (a one-shot upload is not enough).
-    auto sceneFrameSync = std::make_shared<CmdSyncDevice>(sceneAsset);
-    auto toneFrameSync = std::make_shared<CmdSyncDevice>(toneAsset);
+    std::shared_ptr<Camera> camera() const override
+    {
+        return m_camera;
+    }
 
-    uint32_t dumpsWritten = 0;
-    examples::FrameRunner runner(run);
-    while (!window.shouldClose() && runner.shouldContinue()) {
-        window.poolEvents();
-        runner.applyScriptedResize(window);
-        float currentTime = 0.0f;
-        window.processInputEvents(currentTime);
-        currentTime = runner.frameTime(currentTime);
+    void defineOptions(examples::CommandLine &cli) override
+    {
+        cli.onOption(
+            "--exposure",
+            [this](const std::string &value) {
+                m_exposure = std::clamp(examples::ParseFloat("--exposure", value), 0.0f, 100.0f);
+            },
+            "曝光（clamp 0..100，默认 1）", "F");
+        cli.onFlag("--no-hdr", [this]() { m_noHdr = true; }, "关闭 HDR 管线");
+        cli.onFlag("--debug-raw", [this]() { m_debugRaw = true; }, "输出原始 HDR 视图");
+    }
 
-        if (!sequence->prepareFrame()) {
-            continue;
+    void configure(examples::RunOptions &opts) override
+    {
+        if (!opts.widthSet) {
+            opts.width = 1280;
         }
-        const uint32_t frame = sequence->getFrameInFlight();
-        const vk::Extent2D extent = *mgr->getSwapChain()->getExtent2D();
-        const float aspect = static_cast<float>(extent.width) / static_cast<float>(extent.height > 0 ? extent.height : 1);
+        if (!opts.heightSet) {
+            opts.height = 720;
+        }
+    }
 
-        const glm::mat4 view = camera->viewMatrix();
-        glm::mat4 projection = glm::perspective(glm::radians(camera->fovDegrees()), aspect, kNearPlane, kFarPlane);
+    void setup(examples::AppHost &host) override
+    {
+        RenderManager &mgr = host.manager();
+
+        const vk::Format depthFormat = mgr.DefaultDepthFormat();
+        const std::vector<Vertex> vertices = makeCubeVertices();
+        const std::vector<Instance> instances = makeScene();
+        const uint32_t instanceCount = static_cast<uint32_t>(instances.size());
+
+        std::cout << "[hdr] " << instanceCount << " instances (1 tunnel + " << (instanceCount - 1)
+                  << " emissive lights), RGBA16F target, exposure " << m_exposure << "\n";
+
+        // ----- render passes ----------------------------------------------------
+        auto hdrDetail = std::make_shared<SimpleAttachmentDetail>(SimpleAttachmentDetail::Mode::eOffscreen, kHdrFormat,
+                                                                  depthFormat, vk::ImageLayout::eShaderReadOnlyOptimal,
+                                                                  DependencyPreset::eOffscreen);
+        m_hdrPass = mgr.CreateRenderPass(hdrDetail);
+        m_hdrPass->createFramebuffers({}, m_hdrPass->extent());
+
+        m_screenPass = mgr.CreateRenderPass(std::make_shared<SimpleAttachmentDetail>(
+            SimpleAttachmentDetail::Mode::eDirect, *mgr.getSwapChain()->getImageFormat(), depthFormat));
+
+        // ----- descriptor layouts ----------------------------------------------
+        auto sceneLayout = std::make_shared<DescriptorLayoutAtlas>(MAX_FRAMES_IN_FLIGHT);
+        auto sceneBlockSet = DescriptorLayoutAtlas::makeSet<SceneComponent, SceneComponentTable>(
+            0, {SceneComponent::eSceneBlock}, UpdateFrequency::eEachFrame, false);
+        sceneBlockSet.specs[0] = GBufferSpec{1, static_cast<uint32_t>(sizeof(HdrSceneUBO)), DataTypes::eCustom};
+        auto sceneInstanceSet = DescriptorLayoutAtlas::makeSet<SceneInstanceComponent, SceneInstanceComponentTable>(
+            1, {SceneInstanceComponent::eInstances}, UpdateFrequency::eStatic, true);
+        sceneInstanceSet.specs[0] =
+            GBufferSpec{instanceCount, static_cast<uint32_t>(sizeof(Instance)), DataTypes::eCustom};
+        sceneLayout->setDetails({sceneBlockSet, sceneInstanceSet});
+
+        auto toneLayout = std::make_shared<DescriptorLayoutAtlas>(MAX_FRAMES_IN_FLIGHT);
+        auto toneBlockSet = DescriptorLayoutAtlas::makeSet<ToneComponent, ToneComponentTable>(
+            0, {ToneComponent::eParams}, UpdateFrequency::eEachFrame, false);
+        toneBlockSet.specs[0] = GBufferSpec{1, static_cast<uint32_t>(sizeof(ToneUBO)), DataTypes::eCustom};
+        auto toneColorSet = DescriptorLayoutAtlas::makeSet<ToneComponent, ToneComponentTable>(
+            1, {ToneComponent::eHdrColor}, UpdateFrequency::eEachFrame, false);
+        toneLayout->setDetails({toneBlockSet, toneColorSet});
+
+        // ----- assets -----------------------------------------------------------
+        m_sceneAsset = mgr.CreateShaderAssetGroup(sceneLayout);
+        m_sceneAsset->addShaderSpirvCode(
+            "vert", std::vector<uint32_t>(shader::SCENE_VERT_SPV.begin(), shader::SCENE_VERT_SPV.end()));
+        m_sceneAsset->addShaderSpirvCode(
+            "frag", std::vector<uint32_t>(shader::SCENE_FRAG_SPV.begin(), shader::SCENE_FRAG_SPV.end()));
+
+        m_toneAsset = mgr.CreateShaderAssetGroup(toneLayout);
+        m_toneAsset->addShaderSpirvCode(
+            "vert", std::vector<uint32_t>(shader::SCREEN_VERT_SPV.begin(), shader::SCREEN_VERT_SPV.end()));
+        m_toneAsset->addShaderSpirvCode(
+            "frag", std::vector<uint32_t>(shader::TONEMAP_FRAG_SPV.begin(), shader::TONEMAP_FRAG_SPV.end()));
+
+        // The HDR target view must be bound before pipeline creation: descriptor
+        // sets are written once, when the pipeline is built.
+        // 采样器挂在成员上：combine 只保存裸 VkSampler，必须活过整个帧循环。
+        m_sampler = makeLinearSampler(mgr.getLogicalDevice());
+        const std::vector<vk::ImageView> &hdrViews = m_hdrPass->offscreenViews();
+        if (hdrViews.size() != MAX_FRAMES_IN_FLIGHT || m_hdrPass->offscreenColorCountPerSet() != 1) {
+            throw std::runtime_error("hdr: expected one HDR target per in-flight frame");
+        }
+        m_hdrSetCount = static_cast<uint32_t>(hdrViews.size());
+        m_hdrResources.resize(MAX_FRAMES_IN_FLIGHT);
+        for (uint32_t frame = 0; frame < MAX_FRAMES_IN_FLIGHT; ++frame) {
+            auto combine = std::shared_ptr<TextureSamplerCombine>(
+                new TextureSamplerCombine(hdrViews[frame], *m_sampler, vk::ImageLayout::eShaderReadOnlyOptimal),
+                [](TextureSamplerCombine *pointer) { delete pointer; });
+            m_toneAsset->addDescriptorResource(ResourceKey::make_key(ResourceId(1, 0), frame), combine);
+            m_hdrResources[frame] = std::move(combine);
+        }
+
+        // ----- pipelines --------------------------------------------------------
+        auto sceneVertexInput = std::make_shared<VertexInputAtlas>(
+            0, std::vector<VertexComponent>{VertexComponent::ePosition, VertexComponent::eNormal, VertexComponent::eUV},
+            static_cast<uint32_t>(vertices.size()), 0u, DataTypes::eUnsignedInt, false, 0u, instanceCount);
+        GraphicsPipelineConfig sceneConfig;
+        // The tunnel is seen from inside; back-face culling would remove every wall.
+        sceneConfig.cullMode = vk::CullModeFlagBits::eNone;
+        auto scenePipeline = mgr.CreatePipeline(sceneVertexInput, sceneLayout, m_sceneAsset, m_hdrPass, 0, sceneConfig);
+
+        auto emptyVertexInput = std::make_shared<VertexInputAtlas>(0, std::vector<VertexComponent>{}, 0u, 0u,
+                                                                   DataTypes::eUnsignedInt, true, 0u);
+        GraphicsPipelineConfig toneConfig;
+        toneConfig.depthTestEnable = false;
+        toneConfig.depthWriteEnable = false;
+        auto tonePipeline = mgr.CreatePipeline(emptyVertexInput, toneLayout, m_toneAsset, m_screenPass, 0, toneConfig);
+
+        // ----- uploads ----------------------------------------------------------
+        auto upload = mgr.UploadSequence();
+        {
+            auto sync = std::make_shared<CmdSyncDevice>(m_sceneAsset);
+            sync->OnUpdateRawData(ResourceTypes::eVertex, vertices);
+            sync->OnUpdateRawData(ResourceId(1, 0), 0u, instances);
+            upload->submit(sync, m_sceneAsset);
+        }
+
+        // ----- frame ops --------------------------------------------------------
+        m_sceneDraw = std::make_shared<CmdOpDrawFrame>(scenePipeline);
+        m_toneDraw = std::make_shared<CmdOpDrawFrame>(tonePipeline);
+        // Uniform data changes when the user presses a key, so the per-frame
+        // copies must be recorded every frame (a one-shot upload is not enough).
+        m_sceneFrameSync = std::make_shared<CmdSyncDevice>(m_sceneAsset);
+        m_toneFrameSync = std::make_shared<CmdSyncDevice>(m_toneAsset);
+    }
+
+    void record(examples::AppHost &host, const examples::FrameContext &frame) override
+    {
+        LoopSequence &sequence = host.sequence();
+        const uint32_t slot = frame.frameInFlight;
+        const vk::Extent2D extent = frame.extent;
+        const float aspect =
+            static_cast<float>(extent.width) / static_cast<float>(extent.height > 0 ? extent.height : 1);
+
+        const glm::mat4 view = m_camera->viewMatrix();
+        glm::mat4 projection = glm::perspective(glm::radians(m_camera->fovDegrees()), aspect, kNearPlane, kFarPlane);
         projection[1][1] *= -1.0f; // Vulkan NDC is y-down
 
         HdrSceneUBO sceneUbo;
         sceneUbo.viewProj = projection * view;
-        sceneUbo.eye = glm::vec4(camera->position(), 1.0f);
+        sceneUbo.eye = glm::vec4(m_camera->position(), 1.0f);
         // w = inverted normals: the camera is inside the tunnel cube.
-        sceneUbo.params = glm::vec4(options.exposure, options.noHdr ? 0.0f : 1.0f, options.debugRaw ? 1.0f : 0.0f,
-                                    1.0f);
+        sceneUbo.params = glm::vec4(m_exposure, m_noHdr ? 0.0f : 1.0f, m_debugRaw ? 1.0f : 0.0f, 1.0f);
         ToneUBO toneUbo;
         toneUbo.params = sceneUbo.params;
 
-        sceneDraw->OnUpdateRawData(ResourceId(0, 0), frame, sceneUbo);
-        toneDraw->OnUpdateRawData(ResourceId(0, 0), frame, toneUbo);
+        m_sceneDraw->OnUpdateRawData(ResourceId(0, 0), slot, sceneUbo);
+        m_toneDraw->OnUpdateRawData(ResourceId(0, 0), slot, toneUbo);
 
-        sequence->beginRecording();
-        sequence->record(sceneFrameSync);
-        sequence->record(toneFrameSync);
-        sequence->recordPass(hdrPass, [&]() { sequence->record(sceneDraw); });
-        sequence->recordPass(screenPass, [&]() { sequence->record(toneDraw); });
-        sequence->endRecording();
-        sequence->submitFrame();
+        sequence.record(m_sceneFrameSync);
+        sequence.record(m_toneFrameSync);
+        sequence.recordPass(m_hdrPass, [&]() { sequence.record(m_sceneDraw); });
+        sequence.recordPass(m_screenPass, [&]() { sequence.record(m_toneDraw); });
+    }
 
-        if (runner.dumpDue(runner.rendered())) {
-            auto readback = ImageReadback(mgr->getLogicalDevice(), mgr->memoryProperties(),
-                                          mgr->getMemoryAllocator(), mgr->getGraphicsQueue(),
-                                          *mgr->getQueueFamilyIndices().graphicsFamily);
-            DumpRequest frameRequest;
-            frameRequest.label = options.noHdr ? "frame-no-hdr" : options.debugRaw ? "frame-raw" : "frame";
-            frameRequest.image = mgr->getSwapChain()->getImages()[sequence->getImageIndex()];
-            frameRequest.format = *mgr->getSwapChain()->getImageFormat();
-            frameRequest.extent = extent;
-            frameRequest.layout = vk::ImageLayout::ePresentSrcKHR;
-            frameRequest.encoding = DumpEncoding::eColor;
+    std::vector<DumpRequest> captureRequests(examples::AppHost &host, const examples::FrameContext &frame) override
+    {
+        RenderManager &mgr = host.manager();
 
-            DumpRequest hdrRequest;
-            hdrRequest.label = "hdr-color";
-            hdrRequest.image = hdrPass->offscreenImages()[frame % static_cast<uint32_t>(hdrViews.size())];
-            hdrRequest.format = hdrFormat;
-            hdrRequest.extent = hdrPass->extent();
-            hdrRequest.layout = vk::ImageLayout::eShaderReadOnlyOptimal;
-            // Reinhard is fixed and independent of the exposure switch, so the
-            // HDR capture is directly comparable across runs.
-            hdrRequest.encoding = DumpEncoding::eToneMap;
+        DumpRequest frameRequest;
+        frameRequest.label = m_noHdr ? "frame-no-hdr" : m_debugRaw ? "frame-raw" : "frame";
+        frameRequest.image = mgr.getSwapChain()->getImages()[frame.imageIndex];
+        frameRequest.format = *mgr.getSwapChain()->getImageFormat();
+        frameRequest.extent = frame.extent;
+        frameRequest.layout = vk::ImageLayout::ePresentSrcKHR;
+        frameRequest.encoding = DumpEncoding::eColor;
 
-            const auto results = DumpImages(readback, {frameRequest, hdrRequest}, run.dumpDir, 0);
-            for (const DumpResult &result : results) {
-                std::cout << "[dump] " << result.path.string() << " mean=(" << result.meanColor.r << ","
-                          << result.meanColor.g << "," << result.meanColor.b << ")\n";
-            }
-            ++dumpsWritten;
+        DumpRequest hdrRequest;
+        hdrRequest.label = "hdr-color";
+        hdrRequest.image = m_hdrPass->offscreenImages()[frame.frameInFlight % m_hdrSetCount];
+        hdrRequest.format = kHdrFormat;
+        hdrRequest.extent = m_hdrPass->extent();
+        hdrRequest.layout = vk::ImageLayout::eShaderReadOnlyOptimal;
+        // Reinhard is fixed and independent of the exposure switch, so the
+        // HDR capture is directly comparable across runs.
+        hdrRequest.encoding = DumpEncoding::eToneMap;
+
+        return {frameRequest, hdrRequest};
+    }
+
+    void verify(examples::AppHost *host, examples::VerifyContext &checks) override
+    {
+        const examples::RunOptions &run = host->options();
+        if (run.frameLimit() > 0) {
+            checks.checkEqual("presented frames", host->framesPresented(), run.frameLimit());
+        } else {
+            checks.check("presented frames", host->framesPresented() > 0,
+                         "rendered=" + std::to_string(host->framesPresented()));
         }
-
-        if (!sequence->presentFrame()) {
-            continue;
+        if (run.dump || run.capture) {
+            checks.check("capture written", host->dumpsWritten() > 0, "files=" + std::to_string(host->dumpsWritten()));
         }
-        runner.onFramePresented();
     }
 
-    auto &verify = examples::CurrentVerify();
-    if (run.frameLimit() > 0) {
-        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
-    } else {
-        verify.check("presented frames", runner.rendered() > 0,
-                     "rendered=" + std::to_string(runner.rendered()));
+    void stats(examples::AppHost &host) override
+    {
+        if (!host.options().stats) {
+            return;
+        }
+        std::cout << "[stats] frames=" << host.framesPresented() << " dumps=" << host.dumpsWritten() << "\n";
     }
-    if (run.dump) {
-        verify.check("capture written", dumpsWritten > 0, "batches=" + std::to_string(dumpsWritten));
-    }
-    if (run.stats) {
-        std::cout << "[stats] frames=" << runner.rendered() << "\n";
-    }
-}
+
+private:
+    static constexpr vk::Format kHdrFormat = vk::Format::eR16G16B16A16Sfloat;
+
+    std::shared_ptr<Camera> m_camera;
+    std::shared_ptr<IRenderPass> m_hdrPass;
+    std::shared_ptr<IRenderPass> m_screenPass;
+    std::shared_ptr<ShaderAssetGroup> m_sceneAsset;
+    std::shared_ptr<ShaderAssetGroup> m_toneAsset;
+    std::shared_ptr<CmdOpDrawFrame> m_sceneDraw;
+    std::shared_ptr<CmdOpDrawFrame> m_toneDraw;
+    std::shared_ptr<CmdSyncDevice> m_sceneFrameSync;
+    std::shared_ptr<CmdSyncDevice> m_toneFrameSync;
+    std::shared_ptr<vk::Sampler> m_sampler;
+    std::vector<std::shared_ptr<TextureSamplerCombine>> m_hdrResources;
+    uint32_t m_hdrSetCount = MAX_FRAMES_IN_FLIGHT;
+    float m_exposure = 1.0f;
+    bool m_noHdr = false;
+    bool m_debugRaw = false;
+};
 
 int main(int argc, char **argv)
 {
-    return examples::RunMain(argc, argv, "hdr", [](examples::CommandLine &cli) {
-        Options options;
-        cli.onOption("--exposure", [&](const std::string &value) {
-            options.exposure = std::clamp(examples::ParseFloat("--exposure", value), 0.0f, 100.0f);
-        }, "曝光（clamp 0..100，默认 1）", "F");
-        cli.onFlag("--no-hdr", [&]() { options.noHdr = true; }, "关闭 HDR 管线");
-        cli.onFlag("--debug-raw", [&]() { options.debugRaw = true; }, "输出原始 HDR 视图");
-        examples::RunOptions run = cli.parse();
-        if (!run.widthSet) run.width = 1280;
-        if (!run.heightSet) run.height = 720;
-        test(options, run);
-        return 0;
-    });
+    return examples::Run<HDR>(argc, argv, "hdr");
 }

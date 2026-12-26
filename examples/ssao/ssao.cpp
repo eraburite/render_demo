@@ -57,10 +57,10 @@
 #include "CmdOpDrawFrame.h"
 #include "CmdSyncDevice.h"
 #include "IRenderPass.h"
-#include "ImageReadback.h"
 #include "LoopSequence.h"
 #include "OnceSequence.h"
 #include "RenderManager.h"
+#include "ShaderAssetGroup.h"
 #include "TextureSamplerCombine.h"
 
 #include "shader/blur_frag.hpp"
@@ -69,9 +69,11 @@
 #include "shader/gbuffer_vert.hpp"
 #include "shader/screen_vert.hpp"
 #include "shader/ssao_frag.hpp"
+#include "harness/AppHost.h"
+#include "harness/Example.h"
+#include "harness/Run.h"
+
 #include "CommandLine.h"
-#include "ExampleHarness.h"
-#include "FrameRunner.h"
 #include "VerifyContext.h"
 
 namespace {
@@ -127,11 +129,11 @@ static_assert(sizeof(MaterialPush) == 12, "材质层号推送块必须是 12 B")
 
 enum class GBufferComponent { eScene, eColormap };
 using GBufferConfig = DescriptorComponentSpec<GBufferComponent>;
-inline constexpr auto GBufferComponentTable = std::make_tuple(
-    GBufferConfig{GBufferComponent::eScene, vk::DescriptorType::eUniformBuffer, 1,
-                  vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment},
-    GBufferConfig{GBufferComponent::eColormap, vk::DescriptorType::eCombinedImageSampler, 1,
-                  vk::ShaderStageFlagBits::eFragment});
+inline constexpr auto GBufferComponentTable =
+    std::make_tuple(GBufferConfig{GBufferComponent::eScene, vk::DescriptorType::eUniformBuffer, 1,
+                                  vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment},
+                    GBufferConfig{GBufferComponent::eColormap, vk::DescriptorType::eCombinedImageSampler, 1,
+                                  vk::ShaderStageFlagBits::eFragment});
 
 enum class SsaoComponent { ePosition, eNormal, eNoise, eKernel, eParams };
 using SsaoConfig = DescriptorComponentSpec<SsaoComponent>;
@@ -140,12 +142,9 @@ inline constexpr auto SsaoComponentTable = std::make_tuple(
                vk::ShaderStageFlagBits::eFragment},
     SsaoConfig{SsaoComponent::eNormal, vk::DescriptorType::eCombinedImageSampler, 1,
                vk::ShaderStageFlagBits::eFragment},
-    SsaoConfig{SsaoComponent::eNoise, vk::DescriptorType::eCombinedImageSampler, 1,
-               vk::ShaderStageFlagBits::eFragment},
-    SsaoConfig{SsaoComponent::eKernel, vk::DescriptorType::eUniformBuffer, 1,
-               vk::ShaderStageFlagBits::eFragment},
-    SsaoConfig{SsaoComponent::eParams, vk::DescriptorType::eUniformBuffer, 1,
-               vk::ShaderStageFlagBits::eFragment});
+    SsaoConfig{SsaoComponent::eNoise, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment},
+    SsaoConfig{SsaoComponent::eKernel, vk::DescriptorType::eUniformBuffer, 1, vk::ShaderStageFlagBits::eFragment},
+    SsaoConfig{SsaoComponent::eParams, vk::DescriptorType::eUniformBuffer, 1, vk::ShaderStageFlagBits::eFragment});
 
 enum class BlurComponent { eSource };
 using BlurConfig = DescriptorComponentSpec<BlurComponent>;
@@ -154,19 +153,19 @@ inline constexpr auto BlurComponentTable = std::make_tuple(BlurConfig{
 
 enum class CompositeComponent { ePosition, eNormal, eAlbedo, eSsao, eSsaoBlur, eParams };
 using CompositeConfig = DescriptorComponentSpec<CompositeComponent>;
-inline constexpr auto CompositeComponentTable = std::make_tuple(
-    CompositeConfig{CompositeComponent::ePosition, vk::DescriptorType::eCombinedImageSampler, 1,
-                    vk::ShaderStageFlagBits::eFragment},
-    CompositeConfig{CompositeComponent::eNormal, vk::DescriptorType::eCombinedImageSampler, 1,
-                    vk::ShaderStageFlagBits::eFragment},
-    CompositeConfig{CompositeComponent::eAlbedo, vk::DescriptorType::eCombinedImageSampler, 1,
-                    vk::ShaderStageFlagBits::eFragment},
-    CompositeConfig{CompositeComponent::eSsao, vk::DescriptorType::eCombinedImageSampler, 1,
-                    vk::ShaderStageFlagBits::eFragment},
-    CompositeConfig{CompositeComponent::eSsaoBlur, vk::DescriptorType::eCombinedImageSampler, 1,
-                    vk::ShaderStageFlagBits::eFragment},
-    CompositeConfig{CompositeComponent::eParams, vk::DescriptorType::eUniformBuffer, 1,
-                    vk::ShaderStageFlagBits::eFragment});
+inline constexpr auto CompositeComponentTable =
+    std::make_tuple(CompositeConfig{CompositeComponent::ePosition, vk::DescriptorType::eCombinedImageSampler, 1,
+                                    vk::ShaderStageFlagBits::eFragment},
+                    CompositeConfig{CompositeComponent::eNormal, vk::DescriptorType::eCombinedImageSampler, 1,
+                                    vk::ShaderStageFlagBits::eFragment},
+                    CompositeConfig{CompositeComponent::eAlbedo, vk::DescriptorType::eCombinedImageSampler, 1,
+                                    vk::ShaderStageFlagBits::eFragment},
+                    CompositeConfig{CompositeComponent::eSsao, vk::DescriptorType::eCombinedImageSampler, 1,
+                                    vk::ShaderStageFlagBits::eFragment},
+                    CompositeConfig{CompositeComponent::eSsaoBlur, vk::DescriptorType::eCombinedImageSampler, 1,
+                                    vk::ShaderStageFlagBits::eFragment},
+                    CompositeConfig{CompositeComponent::eParams, vk::DescriptorType::eUniformBuffer, 1,
+                                    vk::ShaderStageFlagBits::eFragment});
 
 // ---- 命令行 ----------------------------------------------------------------
 
@@ -205,7 +204,10 @@ public:
     {
     }
 
-    bool isSwapChainSized() const override { return false; }
+    bool isSwapChainSized() const override
+    {
+        return false;
+    }
 
     RenderPassBlueprint build(uint32_t, uint32_t, vk::SampleCountFlagBits) const override
     {
@@ -254,8 +256,7 @@ public:
 
         SubpassBlueprint subpass;
         for (uint32_t i = 0; i < 3; ++i) {
-            subpass.colorAttachments.push_back(
-                vk::AttachmentReference(i, vk::ImageLayout::eColorAttachmentOptimal));
+            subpass.colorAttachments.push_back(vk::AttachmentReference(i, vk::ImageLayout::eColorAttachmentOptimal));
         }
         subpass.depthStencil = vk::AttachmentReference(3, vk::ImageLayout::eDepthStencilAttachmentOptimal);
         blueprint.subpasses.push_back(subpass);
@@ -369,8 +370,8 @@ SceneData loadScene(const std::string &path)
     int whiteLayer = -1;
     for (size_t i = 0; i < model.materials.size(); ++i) {
         const int imageIndex = model.materials[i].baseColorTexture;
-        if (imageIndex >= 0 && imageIndex < static_cast<int>(model.images.size())
-            && model.images[imageIndex].width > 0 && !model.images[imageIndex].pixels.empty()) {
+        if (imageIndex >= 0 && imageIndex < static_cast<int>(model.images.size()) && model.images[imageIndex].width > 0
+            && !model.images[imageIndex].pixels.empty()) {
             if (imageLayer[imageIndex] < 0) {
                 imageLayer[imageIndex] = static_cast<int>(layerImages.size());
                 layerImages.push_back(&model.images[imageIndex]);
@@ -391,8 +392,8 @@ SceneData loadScene(const std::string &path)
     uint32_t textureSize = kSceneTextureFallback;
     for (const TextureImage *image : layerImages) {
         if (image != nullptr) {
-            textureSize = std::max({textureSize, static_cast<uint32_t>(image->width),
-                                    static_cast<uint32_t>(image->height)});
+            textureSize =
+                std::max({textureSize, static_cast<uint32_t>(image->width), static_cast<uint32_t>(image->height)});
         }
     }
     scene.textureSize = textureSize;
@@ -415,8 +416,7 @@ SceneData loadScene(const std::string &path)
                 throw std::runtime_error("ssao: a primitive index window exceeds the index buffer");
             }
             int layer = whiteLayer >= 0 ? whiteLayer : 0;
-            if (primitive.materialIndex >= 0
-                && primitive.materialIndex < static_cast<int>(materialLayer.size())
+            if (primitive.materialIndex >= 0 && primitive.materialIndex < static_cast<int>(materialLayer.size())
                 && materialLayer[primitive.materialIndex] >= 0) {
                 layer = materialLayer[primitive.materialIndex];
             }
@@ -433,12 +433,12 @@ SceneData loadScene(const std::string &path)
         throw std::runtime_error("ssao: model has no drawable primitive");
     }
 
-    std::cout << "[ssao] sponza: " << scene.vertices.size() << " vertices / " << scene.indices.size()
-              << " indices / " << primitiveCount << " primitives / " << scene.textureLayers << " texture layers @ "
-              << scene.textureSize << "^2\n";
-    std::cout << "[ssao] bounds min=(" << model.minBounds.x << ", " << model.minBounds.y << ", "
-              << model.minBounds.z << ") max=(" << model.maxBounds.x << ", " << model.maxBounds.y << ", "
-              << model.maxBounds.z << ")" << std::endl;
+    std::cout << "[ssao] sponza: " << scene.vertices.size() << " vertices / " << scene.indices.size() << " indices / "
+              << primitiveCount << " primitives / " << scene.textureLayers << " texture layers @ " << scene.textureSize
+              << "^2\n";
+    std::cout << "[ssao] bounds min=(" << model.minBounds.x << ", " << model.minBounds.y << ", " << model.minBounds.z
+              << ") max=(" << model.maxBounds.x << ", " << model.maxBounds.y << ", " << model.maxBounds.z << ")"
+              << std::endl;
     // 贴图已拷进数组，释放 glTF 加载器持有的 49 张基础图像（约 190 MB）。
     model.images.clear();
     model.images.shrink_to_fit();
@@ -514,7 +514,10 @@ std::shared_ptr<vk::Sampler> makeNearestSampler(const std::shared_ptr<vk::Device
 class UIDrawOp : public CmdOpBase {
 public:
     explicit UIDrawOp(std::shared_ptr<UIOverlay> ui) : m_ui(std::move(ui)) {}
-    UpdateFrequency GetFrequency() const override { return UpdateFrequency::eStatic; }
+    UpdateFrequency GetFrequency() const override
+    {
+        return UpdateFrequency::eStatic;
+    }
     void Record(const vk::CommandBuffer &cmd, uint32_t frame, DescriptorBindingState &) override
     {
         m_ui->draw(cmd, frame);
@@ -526,267 +529,294 @@ private:
 
 } // namespace
 
-void test(const Options &options, const examples::RunOptions &run)
-{
-    // 参考相机：position (1, 0.75, 0)、firstperson、rotation.y = 90°。
-    // 模型 FlipY 已改由投影承担，等价 eye 的 Y 取反。
-    auto camera = std::make_shared<Camera>(glm::vec3(1.0f, 0.75f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f), 180.0f, 0.0f);
-    camera->setMovementSpeed(2.5f);
-    GLFWwindow window(run.width, run.height, camera, run.hidden);
-
-    DeviceRequirement requirement;
-    // 参考交换链是 B8G8R8A8_UNORM，不是 sRGB；sRGB 会让贴图与输出二次编码。
-    requirement.swapchainFormat = vk::Format::eB8G8R8A8Unorm;
-    auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT, requirement);
-
-    const vk::Extent2D extent = *mgr->getSwapChain()->getExtent2D();
-    const vk::Format depthFormat = mgr->DefaultDepthFormat();
-    const vk::Format aoFormat = vk::Format::eR8Unorm;
-    const auto kernel = makeKernel();
-    const auto noise = makeNoise();
-    const SceneData scene = loadScene(PROJECT_ROOT_PATH "/assets/models/sponza/sponza.gltf");
-
-    const uint32_t vertexCount = static_cast<uint32_t>(scene.vertices.size());
-    const uint32_t indexCount = static_cast<uint32_t>(scene.indices.size());
-
-    // ----- 渲染通道 --------------------------------------------------------
-    // G-Buffer（3 MRT + 深度）-> SSAO -> blur -> 交换链合成。
-    auto gbufferPass = mgr->CreateRenderPass(
-        std::make_shared<SsaoAttachmentDetail>(depthFormat, extent.width, extent.height));
-    gbufferPass->createFramebuffers({}, gbufferPass->extent());
-    if (gbufferPass->offscreenColorCountPerSet() != 3) {
-        throw std::runtime_error("ssao: GBuffer pass did not expose three color targets");
-    }
-    auto ssaoPass = mgr->CreateRenderPass(std::make_shared<SimpleAttachmentDetail>(
-        SimpleAttachmentDetail::Mode::eOffscreen, aoFormat, vk::Format::eUndefined,
-        vk::ImageLayout::eShaderReadOnlyOptimal, DependencyPreset::eOffscreen));
-    ssaoPass->createFramebuffers({}, ssaoPass->extent());
-    auto blurPass = mgr->CreateRenderPass(std::make_shared<SimpleAttachmentDetail>(
-        SimpleAttachmentDetail::Mode::eOffscreen, aoFormat, vk::Format::eUndefined,
-        vk::ImageLayout::eShaderReadOnlyOptimal, DependencyPreset::eOffscreen));
-    blurPass->createFramebuffers({}, blurPass->extent());
-    auto screenPass = mgr->CreateRenderPass(std::make_shared<SimpleAttachmentDetail>(
-        SimpleAttachmentDetail::Mode::eDirect, *mgr->getSwapChain()->getImageFormat(), depthFormat));
-
-    // ----- G-Buffer 描述符 -------------------------------------------------
-    // set0 场景 UBO，set1 材质纹理数组（静态共享）。逐图元层号走 push constant。
-    auto gbufferLayout = std::make_shared<DescriptorLayoutAtlas>(MAX_FRAMES_IN_FLIGHT);
-    auto sceneSet = DescriptorLayoutAtlas::makeSet<GBufferComponent, GBufferComponentTable>(
-        0, {GBufferComponent::eScene}, UpdateFrequency::eEachFrame, false);
-    sceneSet.specs[0] = GBufferSpec{1, static_cast<uint32_t>(sizeof(SceneUBO)), DataTypes::eCustom};
-    auto colormapSet = DescriptorLayoutAtlas::makeSet<GBufferComponent, GBufferComponentTable>(
-        1, {GBufferComponent::eColormap}, UpdateFrequency::eStatic, true);
-    TextureImageSpec colormapSpec;
-    colormapSpec.width = scene.textureSize;
-    colormapSpec.height = scene.textureSize;
-    colormapSpec.channels = 4;
-    colormapSpec.miplevels = static_cast<uint32_t>(std::floor(std::log2(static_cast<float>(scene.textureSize)))) + 1u;
-    colormapSpec.layers = scene.textureLayers;
-    colormapSpec.format = vk::Format::eR8G8B8A8Unorm;
-    colormapSpec.mipsInData = false;
-    // 参考 vkglTF 的模型采样器是 MIRRORED_REPEAT + 线性 + mip + 各向异性。
-    colormapSpec.addressMode = vk::SamplerAddressMode::eMirroredRepeat;
-    colormapSpec.anisotropy = true;
-    colormapSet.specs[0] = colormapSpec;
-    gbufferLayout->setDetails({sceneSet, colormapSet});
-    gbufferLayout->setPushConstant(static_cast<uint32_t>(sizeof(MaterialPush)), vk::ShaderStageFlagBits::eFragment);
-
-    // ----- SSAO 描述符 -----------------------------------------------------
-    // 与参考的 binding 0..4 一一对应：position / normal / noise / kernel / params。
-    auto ssaoLayout = std::make_shared<DescriptorLayoutAtlas>(MAX_FRAMES_IN_FLIGHT);
-    auto ssaoSet = DescriptorLayoutAtlas::makeSet<SsaoComponent, SsaoComponentTable>(
-        0, {SsaoComponent::ePosition, SsaoComponent::eNormal, SsaoComponent::eNoise, SsaoComponent::eKernel,
-            SsaoComponent::eParams},
-        UpdateFrequency::eEachFrame, false);
-    TextureImageSpec noiseSpec;
-    noiseSpec.width = kNoiseDim;
-    noiseSpec.height = kNoiseDim;
-    noiseSpec.channels = 4;
-    noiseSpec.miplevels = 1;
-    noiseSpec.format = vk::Format::eR8G8B8A8Unorm;
-    noiseSpec.addressMode = vk::SamplerAddressMode::eRepeat;
-    noiseSpec.anisotropy = false;
-    ssaoSet.specs[2] = noiseSpec;
-    ssaoSet.specs[3] = GBufferSpec{kKernelSize, static_cast<uint32_t>(sizeof(SsaoSample)), DataTypes::eCustom};
-    ssaoSet.specs[4] = GBufferSpec{1, static_cast<uint32_t>(sizeof(SsaoParams)), DataTypes::eCustom};
-    ssaoLayout->setDetails({ssaoSet});
-
-    // ----- 模糊描述符 -------------------------------------------------------
-    auto blurLayout = std::make_shared<DescriptorLayoutAtlas>(MAX_FRAMES_IN_FLIGHT);
-    auto blurSet = DescriptorLayoutAtlas::makeSet<BlurComponent, BlurComponentTable>(
-        0, {BlurComponent::eSource}, UpdateFrequency::eEachFrame, false);
-    blurLayout->setDetails({blurSet});
-
-    // ----- 合成描述符 -------------------------------------------------------
-    auto compositeLayout = std::make_shared<DescriptorLayoutAtlas>(MAX_FRAMES_IN_FLIGHT);
-    auto compositeSet = DescriptorLayoutAtlas::makeSet<CompositeComponent, CompositeComponentTable>(
-        0, {CompositeComponent::ePosition, CompositeComponent::eNormal, CompositeComponent::eAlbedo,
-            CompositeComponent::eSsao, CompositeComponent::eSsaoBlur, CompositeComponent::eParams},
-        UpdateFrequency::eEachFrame, false);
-    compositeSet.specs[5] = GBufferSpec{1, static_cast<uint32_t>(sizeof(SsaoParams)), DataTypes::eCustom};
-    compositeLayout->setDetails({compositeSet});
-
-    // ----- 资源与管线 -------------------------------------------------------
-    auto gbufferAsset = mgr->CreateShaderAssetGroup(gbufferLayout);
-    gbufferAsset->addShaderSpirvCode("vert", std::vector<uint32_t>(shader::GBUFFER_VERT_SPV.begin(),
-                                                                   shader::GBUFFER_VERT_SPV.end()));
-    gbufferAsset->addShaderSpirvCode("frag", std::vector<uint32_t>(shader::GBUFFER_FRAG_SPV.begin(),
-                                                                   shader::GBUFFER_FRAG_SPV.end()));
-    auto ssaoAsset = mgr->CreateShaderAssetGroup(ssaoLayout);
-    ssaoAsset->addShaderSpirvCode("vert", std::vector<uint32_t>(shader::SCREEN_VERT_SPV.begin(),
-                                                                shader::SCREEN_VERT_SPV.end()));
-    ssaoAsset->addShaderSpirvCode("frag", std::vector<uint32_t>(shader::SSAO_FRAG_SPV.begin(),
-                                                                shader::SSAO_FRAG_SPV.end()));
-    auto blurAsset = mgr->CreateShaderAssetGroup(blurLayout);
-    blurAsset->addShaderSpirvCode("vert", std::vector<uint32_t>(shader::SCREEN_VERT_SPV.begin(),
-                                                                shader::SCREEN_VERT_SPV.end()));
-    blurAsset->addShaderSpirvCode("frag", std::vector<uint32_t>(shader::BLUR_FRAG_SPV.begin(),
-                                                                shader::BLUR_FRAG_SPV.end()));
-    auto compositeAsset = mgr->CreateShaderAssetGroup(compositeLayout);
-    compositeAsset->addShaderSpirvCode("vert", std::vector<uint32_t>(shader::SCREEN_VERT_SPV.begin(),
-                                                                     shader::SCREEN_VERT_SPV.end()));
-    compositeAsset->addShaderSpirvCode("frag", std::vector<uint32_t>(shader::COMPOSITE_FRAG_SPV.begin(),
-                                                                     shader::COMPOSITE_FRAG_SPV.end()));
-
-    // 跨 pass 采样视图必须在 CreatePipeline 之前挂到 asset 上。
-    auto sampler = makeNearestSampler(mgr->getLogicalDevice());
-    const auto bindView = [&](const std::shared_ptr<ShaderAssetGroup> &asset, uint32_t set, uint32_t binding,
-                              uint32_t frame, vk::ImageView view) {
-        auto combine = std::shared_ptr<TextureSamplerCombine>(
-            new TextureSamplerCombine(view, *sampler, vk::ImageLayout::eShaderReadOnlyOptimal),
-            [](TextureSamplerCombine *pointer) { delete pointer; });
-        asset->addDescriptorResource(ResourceKey::make_key(ResourceId(set, binding), frame), combine);
-    };
-
-    const uint32_t gbufferSets = static_cast<uint32_t>(gbufferPass->offscreenViews().size() / 3u);
-    for (uint32_t frame = 0; frame < MAX_FRAMES_IN_FLIGHT; ++frame) {
-        const uint32_t slot = frame % gbufferSets;
-        const auto &gbufferViews = gbufferPass->offscreenViews();
-        bindView(ssaoAsset, 0, 0, frame, gbufferViews[slot * 3u + 0u]);
-        bindView(ssaoAsset, 0, 1, frame, gbufferViews[slot * 3u + 1u]);
-        bindView(blurAsset, 0, 0, frame, ssaoPass->offscreenViews()[frame]);
-        bindView(compositeAsset, 0, 0, frame, gbufferViews[slot * 3u + 0u]);
-        bindView(compositeAsset, 0, 1, frame, gbufferViews[slot * 3u + 1u]);
-        bindView(compositeAsset, 0, 2, frame, gbufferViews[slot * 3u + 2u]);
-        bindView(compositeAsset, 0, 3, frame, ssaoPass->offscreenViews()[frame]);
-        bindView(compositeAsset, 0, 4, frame, blurPass->offscreenViews()[frame]);
-    }
-
-    auto vertexInput = std::make_shared<VertexInputAtlas>(
-        0,
-        std::vector<VertexComponent>{VertexComponent::ePosition, VertexComponent::eUV, VertexComponent::eColor,
-                                     VertexComponent::eNormal},
-        vertexCount, indexCount, DataTypes::eUnsignedInt);
-    GraphicsPipelineConfig gbufferConfig;
-    // 参考：背面剔除、CCW、深度 LESS_OR_EQUAL。
-    gbufferConfig.cullMode = vk::CullModeFlagBits::eBack;
-    gbufferConfig.frontFace = vk::FrontFace::eCounterClockwise;
-    gbufferConfig.depthCompareOp = vk::CompareOp::eLessOrEqual;
-    auto gbufferPipeline = mgr->CreatePipeline(vertexInput, gbufferLayout, gbufferAsset, gbufferPass, 0,
-                                               gbufferConfig);
-
-    auto emptyVertexInput = std::make_shared<VertexInputAtlas>(0, std::vector<VertexComponent>{}, 0u, 0u,
-                                                               DataTypes::eUnsignedInt, true, 0u);
-    GraphicsPipelineConfig postConfig;
-    postConfig.depthTestEnable = false;
-    postConfig.depthWriteEnable = false;
-    postConfig.cullMode = vk::CullModeFlagBits::eNone;
-
-    GraphicsPipelineConfig ssaoConfig = postConfig;
-    // 参考把 kernel 大小与半径烘进 SSAO 管线，移动端噪声尺寸除外。
-    ssaoConfig.addSpecialization("frag",
-                                 {makeSpecializationConstant(0, static_cast<int32_t>(kKernelSize)),
-                                  makeSpecializationConstant(1, kSsaoRadius)});
-    auto ssaoPipeline = mgr->CreatePipeline(emptyVertexInput, ssaoLayout, ssaoAsset, ssaoPass, 0, ssaoConfig);
-    auto blurPipeline = mgr->CreatePipeline(emptyVertexInput, blurLayout, blurAsset, blurPass, 0, postConfig);
-    auto compositePipeline =
-        mgr->CreatePipeline(emptyVertexInput, compositeLayout, compositeAsset, screenPass, 0, postConfig);
-
-    // ----- 静态上传 ---------------------------------------------------------
-    auto upload = mgr->UploadSequence();
+// 类式示例：SSAO 持有四级延迟管线的 pass / asset / 绘制与同步对象以及调试
+// UI；AppHost / FrameRunner / DumpService / Run<SSAO> 负责帧循环、捕获与退出码。
+class SSAO final : public examples::Example {
+public:
+    SSAO() : m_camera(std::make_shared<Camera>(glm::vec3(1.0f, 0.75f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f), 180.0f, 0.0f))
     {
-        auto sync = std::make_shared<CmdSyncDevice>(gbufferAsset);
-        sync->OnUpdateRawData(ResourceTypes::eVertex, scene.vertices);
-        sync->OnUpdateRawData(ResourceTypes::eIndex, scene.indices);
-        sync->OnUpdateRawData(ResourceId(1, 0), 0u, scene.textureData);
-        upload->submit(sync, gbufferAsset);
+        // 参考相机：position (1, 0.75, 0)、firstperson、rotation.y = 90°。
+        // 模型 FlipY 已改由投影承担，等价 eye 的 Y 取反。
+        m_camera->setMovementSpeed(2.5f);
     }
+
+    std::shared_ptr<Camera> camera() const override
     {
-        // SSAO 集合按帧非共享：noise / kernel 的每个 in-flight 槽位都要上传，
-        // 否则未上传的槽位仍处于 UNDEFINED，会触发 VUID-vkCmdDraw-None-09600。
-        auto sync = std::make_shared<CmdSyncDevice>(ssaoAsset);
+        return m_camera;
+    }
+
+    DeviceRequirement deviceRequirement() const override
+    {
+        DeviceRequirement requirement;
+        // 参考交换链是 B8G8R8A8_UNORM，不是 sRGB；sRGB 会让贴图与输出二次编码。
+        requirement.swapchainFormat = vk::Format::eB8G8R8A8Unorm;
+        return requirement;
+    }
+
+    void defineOptions(examples::CommandLine &cli) override
+    {
+        cli.onFlag("--no-ssao", [this]() { m_cli.noSsao = true; }, "关闭 SSAO 采样");
+        cli.onFlag("--no-blur", [this]() { m_cli.noBlur = true; }, "关闭 SSAO 模糊");
+        cli.onFlag("--ssao-only", [this]() { m_cli.ssaoOnly = true; }, "只输出 SSAO 结果");
+        cli.onFlag("--no-ui", [this]() { m_cli.noUi = true; }, "隐藏调试 UI");
+    }
+
+    void configure(examples::RunOptions &opts) override
+    {
+        m_ssaoOn = !m_cli.noSsao;
+        m_blurOn = !m_cli.noBlur;
+        m_onlyOn = m_cli.ssaoOnly;
+        m_uiOn = !m_cli.noUi;
+        if (!opts.widthSet) {
+            opts.width = kWindowWidth;
+        }
+        if (!opts.heightSet) {
+            opts.height = kWindowHeight;
+        }
+    }
+
+    void setup(examples::AppHost &host) override
+    {
+        RenderManager &mgr = host.manager();
+        const examples::RunOptions &run = host.options();
+        const vk::Extent2D extent = host.extent();
+        const vk::Format depthFormat = mgr.DefaultDepthFormat();
+        const vk::Format aoFormat = m_aoFormat;
+        const auto kernel = makeKernel();
+        const auto noise = makeNoise();
+        const SceneData scene = loadScene(PROJECT_ROOT_PATH "/assets/models/sponza/sponza.gltf");
+
+        const uint32_t vertexCount = static_cast<uint32_t>(scene.vertices.size());
+        const uint32_t indexCount = static_cast<uint32_t>(scene.indices.size());
+
+        // ----- 渲染通道 --------------------------------------------------------
+        // G-Buffer（3 MRT + 深度）-> SSAO -> blur -> 交换链合成。
+        m_gbufferPass =
+            mgr.CreateRenderPass(std::make_shared<SsaoAttachmentDetail>(depthFormat, extent.width, extent.height));
+        m_gbufferPass->createFramebuffers({}, m_gbufferPass->extent());
+        if (m_gbufferPass->offscreenColorCountPerSet() != 3) {
+            throw std::runtime_error("ssao: GBuffer pass did not expose three color targets");
+        }
+        m_ssaoPass = mgr.CreateRenderPass(std::make_shared<SimpleAttachmentDetail>(
+            SimpleAttachmentDetail::Mode::eOffscreen, aoFormat, vk::Format::eUndefined,
+            vk::ImageLayout::eShaderReadOnlyOptimal, DependencyPreset::eOffscreen));
+        m_ssaoPass->createFramebuffers({}, m_ssaoPass->extent());
+        m_blurPass = mgr.CreateRenderPass(std::make_shared<SimpleAttachmentDetail>(
+            SimpleAttachmentDetail::Mode::eOffscreen, aoFormat, vk::Format::eUndefined,
+            vk::ImageLayout::eShaderReadOnlyOptimal, DependencyPreset::eOffscreen));
+        m_blurPass->createFramebuffers({}, m_blurPass->extent());
+        m_screenPass = mgr.CreateRenderPass(std::make_shared<SimpleAttachmentDetail>(
+            SimpleAttachmentDetail::Mode::eDirect, *mgr.getSwapChain()->getImageFormat(), depthFormat));
+
+        // ----- G-Buffer 描述符 -------------------------------------------------
+        // set0 场景 UBO，set1 材质纹理数组（静态共享）。逐图元层号走 push constant。
+        auto gbufferLayout = std::make_shared<DescriptorLayoutAtlas>(MAX_FRAMES_IN_FLIGHT);
+        auto sceneSet = DescriptorLayoutAtlas::makeSet<GBufferComponent, GBufferComponentTable>(
+            0, {GBufferComponent::eScene}, UpdateFrequency::eEachFrame, false);
+        sceneSet.specs[0] = GBufferSpec{1, static_cast<uint32_t>(sizeof(SceneUBO)), DataTypes::eCustom};
+        auto colormapSet = DescriptorLayoutAtlas::makeSet<GBufferComponent, GBufferComponentTable>(
+            1, {GBufferComponent::eColormap}, UpdateFrequency::eStatic, true);
+        TextureImageSpec colormapSpec;
+        colormapSpec.width = scene.textureSize;
+        colormapSpec.height = scene.textureSize;
+        colormapSpec.channels = 4;
+        colormapSpec.miplevels =
+            static_cast<uint32_t>(std::floor(std::log2(static_cast<float>(scene.textureSize)))) + 1u;
+        colormapSpec.layers = scene.textureLayers;
+        colormapSpec.format = vk::Format::eR8G8B8A8Unorm;
+        colormapSpec.mipsInData = false;
+        // 参考 vkglTF 的模型采样器是 MIRRORED_REPEAT + 线性 + mip + 各向异性。
+        colormapSpec.addressMode = vk::SamplerAddressMode::eMirroredRepeat;
+        colormapSpec.anisotropy = true;
+        colormapSet.specs[0] = colormapSpec;
+        gbufferLayout->setDetails({sceneSet, colormapSet});
+        gbufferLayout->setPushConstant(static_cast<uint32_t>(sizeof(MaterialPush)), vk::ShaderStageFlagBits::eFragment);
+
+        // ----- SSAO 描述符 -----------------------------------------------------
+        // 与参考的 binding 0..4 一一对应：position / normal / noise / kernel / params。
+        auto ssaoLayout = std::make_shared<DescriptorLayoutAtlas>(MAX_FRAMES_IN_FLIGHT);
+        auto ssaoSet = DescriptorLayoutAtlas::makeSet<SsaoComponent, SsaoComponentTable>(
+            0,
+            {SsaoComponent::ePosition, SsaoComponent::eNormal, SsaoComponent::eNoise, SsaoComponent::eKernel,
+             SsaoComponent::eParams},
+            UpdateFrequency::eEachFrame, false);
+        TextureImageSpec noiseSpec;
+        noiseSpec.width = kNoiseDim;
+        noiseSpec.height = kNoiseDim;
+        noiseSpec.channels = 4;
+        noiseSpec.miplevels = 1;
+        noiseSpec.format = vk::Format::eR8G8B8A8Unorm;
+        noiseSpec.addressMode = vk::SamplerAddressMode::eRepeat;
+        noiseSpec.anisotropy = false;
+        ssaoSet.specs[2] = noiseSpec;
+        ssaoSet.specs[3] = GBufferSpec{kKernelSize, static_cast<uint32_t>(sizeof(SsaoSample)), DataTypes::eCustom};
+        ssaoSet.specs[4] = GBufferSpec{1, static_cast<uint32_t>(sizeof(SsaoParams)), DataTypes::eCustom};
+        ssaoLayout->setDetails({ssaoSet});
+
+        // ----- 模糊描述符 -------------------------------------------------------
+        auto blurLayout = std::make_shared<DescriptorLayoutAtlas>(MAX_FRAMES_IN_FLIGHT);
+        auto blurSet = DescriptorLayoutAtlas::makeSet<BlurComponent, BlurComponentTable>(
+            0, {BlurComponent::eSource}, UpdateFrequency::eEachFrame, false);
+        blurLayout->setDetails({blurSet});
+
+        // ----- 合成描述符 -------------------------------------------------------
+        auto compositeLayout = std::make_shared<DescriptorLayoutAtlas>(MAX_FRAMES_IN_FLIGHT);
+        auto compositeSet = DescriptorLayoutAtlas::makeSet<CompositeComponent, CompositeComponentTable>(
+            0,
+            {CompositeComponent::ePosition, CompositeComponent::eNormal, CompositeComponent::eAlbedo,
+             CompositeComponent::eSsao, CompositeComponent::eSsaoBlur, CompositeComponent::eParams},
+            UpdateFrequency::eEachFrame, false);
+        compositeSet.specs[5] = GBufferSpec{1, static_cast<uint32_t>(sizeof(SsaoParams)), DataTypes::eCustom};
+        compositeLayout->setDetails({compositeSet});
+
+        // ----- 资源与管线 -------------------------------------------------------
+        m_gbufferAsset = mgr.CreateShaderAssetGroup(gbufferLayout);
+        m_gbufferAsset->addShaderSpirvCode(
+            "vert", std::vector<uint32_t>(shader::GBUFFER_VERT_SPV.begin(), shader::GBUFFER_VERT_SPV.end()));
+        m_gbufferAsset->addShaderSpirvCode(
+            "frag", std::vector<uint32_t>(shader::GBUFFER_FRAG_SPV.begin(), shader::GBUFFER_FRAG_SPV.end()));
+        m_ssaoAsset = mgr.CreateShaderAssetGroup(ssaoLayout);
+        m_ssaoAsset->addShaderSpirvCode(
+            "vert", std::vector<uint32_t>(shader::SCREEN_VERT_SPV.begin(), shader::SCREEN_VERT_SPV.end()));
+        m_ssaoAsset->addShaderSpirvCode(
+            "frag", std::vector<uint32_t>(shader::SSAO_FRAG_SPV.begin(), shader::SSAO_FRAG_SPV.end()));
+        m_blurAsset = mgr.CreateShaderAssetGroup(blurLayout);
+        m_blurAsset->addShaderSpirvCode(
+            "vert", std::vector<uint32_t>(shader::SCREEN_VERT_SPV.begin(), shader::SCREEN_VERT_SPV.end()));
+        m_blurAsset->addShaderSpirvCode(
+            "frag", std::vector<uint32_t>(shader::BLUR_FRAG_SPV.begin(), shader::BLUR_FRAG_SPV.end()));
+        m_compositeAsset = mgr.CreateShaderAssetGroup(compositeLayout);
+        m_compositeAsset->addShaderSpirvCode(
+            "vert", std::vector<uint32_t>(shader::SCREEN_VERT_SPV.begin(), shader::SCREEN_VERT_SPV.end()));
+        m_compositeAsset->addShaderSpirvCode(
+            "frag", std::vector<uint32_t>(shader::COMPOSITE_FRAG_SPV.begin(), shader::COMPOSITE_FRAG_SPV.end()));
+
+        // 跨 pass 采样视图必须在 CreatePipeline 之前挂到 asset 上。
+        // 采样器挂在成员上：combine 只保存裸 VkSampler，必须活过整个帧循环。
+        m_sampler = makeNearestSampler(mgr.getLogicalDevice());
+        const auto bindView = [&](const std::shared_ptr<ShaderAssetGroup> &asset, uint32_t set, uint32_t binding,
+                                  uint32_t frame, vk::ImageView view) {
+            auto combine = std::shared_ptr<TextureSamplerCombine>(
+                new TextureSamplerCombine(view, *m_sampler, vk::ImageLayout::eShaderReadOnlyOptimal),
+                [](TextureSamplerCombine *pointer) { delete pointer; });
+            asset->addDescriptorResource(ResourceKey::make_key(ResourceId(set, binding), frame), combine);
+        };
+
+        m_gbufferSets = static_cast<uint32_t>(m_gbufferPass->offscreenViews().size() / 3u);
         for (uint32_t frame = 0; frame < MAX_FRAMES_IN_FLIGHT; ++frame) {
-            sync->OnUpdateRawData(ResourceId(0, 2), frame, noise);
-            sync->OnUpdateRawData(ResourceId(0, 3), frame, kernel);
+            const uint32_t slot = frame % m_gbufferSets;
+            const auto &gbufferViews = m_gbufferPass->offscreenViews();
+            bindView(m_ssaoAsset, 0, 0, frame, gbufferViews[slot * 3u + 0u]);
+            bindView(m_ssaoAsset, 0, 1, frame, gbufferViews[slot * 3u + 1u]);
+            bindView(m_blurAsset, 0, 0, frame, m_ssaoPass->offscreenViews()[frame]);
+            bindView(m_compositeAsset, 0, 0, frame, gbufferViews[slot * 3u + 0u]);
+            bindView(m_compositeAsset, 0, 1, frame, gbufferViews[slot * 3u + 1u]);
+            bindView(m_compositeAsset, 0, 2, frame, gbufferViews[slot * 3u + 2u]);
+            bindView(m_compositeAsset, 0, 3, frame, m_ssaoPass->offscreenViews()[frame]);
+            bindView(m_compositeAsset, 0, 4, frame, m_blurPass->offscreenViews()[frame]);
         }
-        upload->submit(sync, ssaoAsset);
+
+        auto vertexInput = std::make_shared<VertexInputAtlas>(
+            0,
+            std::vector<VertexComponent>{VertexComponent::ePosition, VertexComponent::eUV, VertexComponent::eColor,
+                                         VertexComponent::eNormal},
+            vertexCount, indexCount, DataTypes::eUnsignedInt);
+        GraphicsPipelineConfig gbufferConfig;
+        // 参考：背面剔除、CCW、深度 LESS_OR_EQUAL。
+        gbufferConfig.cullMode = vk::CullModeFlagBits::eBack;
+        gbufferConfig.frontFace = vk::FrontFace::eCounterClockwise;
+        gbufferConfig.depthCompareOp = vk::CompareOp::eLessOrEqual;
+        auto gbufferPipeline =
+            mgr.CreatePipeline(vertexInput, gbufferLayout, m_gbufferAsset, m_gbufferPass, 0, gbufferConfig);
+
+        auto emptyVertexInput = std::make_shared<VertexInputAtlas>(0, std::vector<VertexComponent>{}, 0u, 0u,
+                                                                   DataTypes::eUnsignedInt, true, 0u);
+        GraphicsPipelineConfig postConfig;
+        postConfig.depthTestEnable = false;
+        postConfig.depthWriteEnable = false;
+        postConfig.cullMode = vk::CullModeFlagBits::eNone;
+
+        GraphicsPipelineConfig ssaoConfig = postConfig;
+        // 参考把 kernel 大小与半径烘进 SSAO 管线，移动端噪声尺寸除外。
+        ssaoConfig.addSpecialization("frag", {makeSpecializationConstant(0, static_cast<int32_t>(kKernelSize)),
+                                              makeSpecializationConstant(1, kSsaoRadius)});
+        auto ssaoPipeline = mgr.CreatePipeline(emptyVertexInput, ssaoLayout, m_ssaoAsset, m_ssaoPass, 0, ssaoConfig);
+        auto blurPipeline = mgr.CreatePipeline(emptyVertexInput, blurLayout, m_blurAsset, m_blurPass, 0, postConfig);
+        auto compositePipeline =
+            mgr.CreatePipeline(emptyVertexInput, compositeLayout, m_compositeAsset, m_screenPass, 0, postConfig);
+
+        // ----- 静态上传 ---------------------------------------------------------
+        auto upload = mgr.UploadSequence();
+        {
+            auto sync = std::make_shared<CmdSyncDevice>(m_gbufferAsset);
+            sync->OnUpdateRawData(ResourceTypes::eVertex, scene.vertices);
+            sync->OnUpdateRawData(ResourceTypes::eIndex, scene.indices);
+            sync->OnUpdateRawData(ResourceId(1, 0), 0u, scene.textureData);
+            upload->submit(sync, m_gbufferAsset);
+        }
+        {
+            // SSAO 集合按帧非共享：noise / kernel 的每个 in-flight 槽位都要上传，
+            // 否则未上传的槽位仍处于 UNDEFINED，会触发 VUID-vkCmdDraw-None-09600。
+            auto sync = std::make_shared<CmdSyncDevice>(m_ssaoAsset);
+            for (uint32_t frame = 0; frame < MAX_FRAMES_IN_FLIGHT; ++frame) {
+                sync->OnUpdateRawData(ResourceId(0, 2), frame, noise);
+                sync->OnUpdateRawData(ResourceId(0, 3), frame, kernel);
+            }
+            upload->submit(sync, m_ssaoAsset);
+        }
+
+        // ----- 绘制 -------------------------------------------------------------
+        m_gbufferDraw = std::make_shared<CmdOpDrawFrame>(gbufferPipeline);
+        m_gbufferDraw->setDrawRanges(scene.ranges);
+        m_ssaoDraw = std::make_shared<CmdOpDrawFrame>(ssaoPipeline);
+        m_blurDraw = std::make_shared<CmdOpDrawFrame>(blurPipeline);
+        m_compositeDraw = std::make_shared<CmdOpDrawFrame>(compositePipeline);
+        m_gbufferFrameSync = std::make_shared<CmdSyncDevice>(m_gbufferAsset);
+        m_ssaoFrameSync = std::make_shared<CmdSyncDevice>(m_ssaoAsset);
+        m_compositeFrameSync = std::make_shared<CmdSyncDevice>(m_compositeAsset);
+
+        // ----- UIOverlay --------------------------------------------------------
+        UIOverlay::CreateInfo uiInfo{};
+        uiInfo.device = mgr.getLogicalDevice();
+        uiInfo.allocator = mgr.getMemoryAllocator();
+        uiInfo.memoryProperties = mgr.memoryProperties();
+        uiInfo.queue = *mgr.getGraphicsQueue();
+        uiInfo.queueFamilyIndex = mgr.getQueueFamilyIndices().graphicsFamily.value();
+        uiInfo.maxFrames = MAX_FRAMES_IN_FLIGHT;
+        uiInfo.renderPass = m_screenPass->handle();
+        uiInfo.sampleCount = m_screenPass->sampleCount();
+        uiInfo.pipelineCache = mgr.pipelineCache();
+        uiInfo.fontPath = PROJECT_ROOT_PATH "/assets/fonts/Roboto-Medium.ttf";
+        uiInfo.scale = 1.0f;
+        if (!m_cli.noUi) {
+            m_ui = std::make_shared<UIOverlay>(uiInfo);
+            m_uiDrawOp = std::make_shared<UIDrawOp>(m_ui);
+        }
+        m_deviceName = mgr.deviceProperties().deviceName.data();
+        // --dump / --frames 等自动化路径启用 UI 光标模式，避免鼠标移动改变相机
+        // 导致两次 dump 不一致。
+        const bool automatedRun = run.dump || run.frames > 0 || run.verify;
+        if (m_ui || automatedRun) {
+            host.window().setUICursorMode(true);
+        }
     }
 
-    // ----- 绘制 -------------------------------------------------------------
-    auto sequence = mgr->DrawFrameSequence();
-    auto gbufferDraw = std::make_shared<CmdOpDrawFrame>(gbufferPipeline);
-    gbufferDraw->setDrawRanges(scene.ranges);
-    auto ssaoDraw = std::make_shared<CmdOpDrawFrame>(ssaoPipeline);
-    auto blurDraw = std::make_shared<CmdOpDrawFrame>(blurPipeline);
-    auto compositeDraw = std::make_shared<CmdOpDrawFrame>(compositePipeline);
-    auto gbufferFrameSync = std::make_shared<CmdSyncDevice>(gbufferAsset);
-    auto ssaoFrameSync = std::make_shared<CmdSyncDevice>(ssaoAsset);
-    auto compositeFrameSync = std::make_shared<CmdSyncDevice>(compositeAsset);
-
-    // ----- UIOverlay --------------------------------------------------------
-    UIOverlay::CreateInfo uiInfo{};
-    uiInfo.device = mgr->getLogicalDevice();
-    uiInfo.allocator = mgr->getMemoryAllocator();
-    uiInfo.memoryProperties = mgr->memoryProperties();
-    uiInfo.queue = *mgr->getGraphicsQueue();
-    uiInfo.queueFamilyIndex = mgr->getQueueFamilyIndices().graphicsFamily.value();
-    uiInfo.maxFrames = MAX_FRAMES_IN_FLIGHT;
-    uiInfo.renderPass = screenPass->handle();
-    uiInfo.sampleCount = screenPass->sampleCount();
-    uiInfo.pipelineCache = mgr->pipelineCache();
-    uiInfo.fontPath = PROJECT_ROOT_PATH "/assets/fonts/Roboto-Medium.ttf";
-    uiInfo.scale = 1.0f;
-    std::shared_ptr<UIOverlay> ui;
-    std::shared_ptr<UIDrawOp> uiDrawOp;
-    if (!options.noUi) {
-        ui = std::make_shared<UIOverlay>(uiInfo);
-        uiDrawOp = std::make_shared<UIDrawOp>(ui);
-    }
-
-    bool ssaoEnabled = !options.noSsao;
-    bool ssaoBlur = !options.noBlur;
-    bool ssaoOnly = options.ssaoOnly;
-    const std::string deviceName = mgr->deviceProperties().deviceName.data();
-    bool uiVisible = !options.noUi;
-    // --dump / --frames 等自动化路径启用 UI 光标模式，避免鼠标移动改变相机
-    // 导致两次 dump 不一致。
-    const bool automatedRun = run.dump || run.frames > 0 || run.verify;
-    if (ui || automatedRun) {
-        window.setUICursorMode(true);
-    }
-
-    uint32_t dumpsWritten = 0;
-    examples::FrameRunner runner(run);
-    while (!window.shouldClose() && runner.shouldContinue()) {
-        window.poolEvents();
-        runner.applyScriptedResize(window);
-        float currentTime = 0.0f;
-        window.processInputEvents(currentTime);
-        currentTime = runner.frameTime(currentTime);
-        if (ui && window.keyPressed(GLFW_KEY_F1)) {
-            uiVisible = !uiVisible;
-            ui->setVisible(uiVisible);
-            window.setUICursorMode(uiVisible);
-        }
-        if (!sequence->prepareFrame()) {
-            continue;
-        }
-        const uint32_t frame = sequence->getFrameInFlight();
-        const vk::Extent2D swapExtent = *mgr->getSwapChain()->getExtent2D();
+    void record(examples::AppHost &host, const examples::FrameContext &frame) override
+    {
+        GLFWwindow &window = host.window();
+        LoopSequence &sequence = host.sequence();
+        const uint32_t slot = frame.frameInFlight;
+        const vk::Extent2D swapExtent = frame.extent;
         const float aspect =
             static_cast<float>(swapExtent.width) / static_cast<float>(swapExtent.height > 0 ? swapExtent.height : 1);
 
-        const glm::mat4 view = camera->viewMatrix();
+        if (m_ui && window.keyPressed(GLFW_KEY_F1)) {
+            m_uiOn = !m_uiOn;
+            m_ui->setVisible(m_uiOn);
+            window.setUICursorMode(m_uiOn);
+        }
+
+        const glm::mat4 view = m_camera->viewMatrix();
         const glm::mat4 projection = makeReferenceProjection(aspect);
 
         SceneUBO sceneUbo;
@@ -798,149 +828,165 @@ void test(const Options &options, const examples::RunOptions &run)
 
         SsaoParams params;
         params.projection = projection;
-        params.ssao = ssaoEnabled ? 1 : 0;
-        params.ssaoOnly = ssaoOnly ? 1 : 0;
-        params.ssaoBlur = ssaoBlur ? 1 : 0;
+        params.ssao = m_ssaoOn ? 1 : 0;
+        params.ssaoOnly = m_onlyOn ? 1 : 0;
+        params.ssaoBlur = m_blurOn ? 1 : 0;
 
         // ---- UI 面板 ------------------------------------------------------
-        if (ui && uiVisible) {
+        if (m_ui && m_uiOn) {
             const UIInputState input = makeUIInputState(window.input(), swapExtent.width, swapExtent.height);
             const float deltaTime = input.deltaTime;
-            ui->beginFrame(input);
-            ui->beginPanel("Screen space ambient occlusion", deviceName.c_str(), deltaTime * 1000.0f,
-                           1.0f / deltaTime);
-            if (ui->header("Settings")) {
-                ui->checkBox("Enable SSAO", &ssaoEnabled);
-                ui->checkBox("SSAO blur", &ssaoBlur);
-                ui->checkBox("SSAO pass only", &ssaoOnly);
+            m_ui->beginFrame(input);
+            m_ui->beginPanel("Screen space ambient occlusion", m_deviceName.c_str(), deltaTime * 1000.0f,
+                             1.0f / deltaTime);
+            if (m_ui->header("Settings")) {
+                m_ui->checkBox("Enable SSAO", &m_ssaoOn);
+                m_ui->checkBox("SSAO blur", &m_blurOn);
+                m_ui->checkBox("SSAO pass only", &m_onlyOn);
             }
-            ui->endPanel();
-            ui->endFrame(frame);
+            m_ui->endPanel();
+            m_ui->endFrame(slot);
             // UI 改值后本帧立即生效。
-            params.ssao = ssaoEnabled ? 1 : 0;
-            params.ssaoOnly = ssaoOnly ? 1 : 0;
-            params.ssaoBlur = ssaoBlur ? 1 : 0;
+            params.ssao = m_ssaoOn ? 1 : 0;
+            params.ssaoOnly = m_onlyOn ? 1 : 0;
+            params.ssaoBlur = m_blurOn ? 1 : 0;
         }
 
-        gbufferDraw->OnUpdateRawData(ResourceId(0, 0), frame, sceneUbo);
-        ssaoDraw->OnUpdateRawData(ResourceId(0, 4), frame, params);
-        compositeDraw->OnUpdateRawData(ResourceId(0, 5), frame, params);
+        m_gbufferDraw->OnUpdateRawData(ResourceId(0, 0), slot, sceneUbo);
+        m_ssaoDraw->OnUpdateRawData(ResourceId(0, 4), slot, params);
+        m_compositeDraw->OnUpdateRawData(ResourceId(0, 5), slot, params);
 
-        sequence->beginRecording();
-        sequence->record(gbufferFrameSync);
-        sequence->record(ssaoFrameSync);
-        sequence->record(compositeFrameSync);
-        sequence->recordPass(gbufferPass, [&]() { sequence->record(gbufferDraw); });
-        sequence->recordPass(ssaoPass, [&]() { sequence->record(ssaoDraw); });
-        sequence->recordPass(blurPass, [&]() { sequence->record(blurDraw); });
-        sequence->recordPass(screenPass, [&]() {
-            sequence->record(compositeDraw);
-            if (uiDrawOp && uiVisible) {
-                sequence->record(uiDrawOp);
+        sequence.record(m_gbufferFrameSync);
+        sequence.record(m_ssaoFrameSync);
+        sequence.record(m_compositeFrameSync);
+        sequence.recordPass(m_gbufferPass, [&]() { sequence.record(m_gbufferDraw); });
+        sequence.recordPass(m_ssaoPass, [&]() { sequence.record(m_ssaoDraw); });
+        sequence.recordPass(m_blurPass, [&]() { sequence.record(m_blurDraw); });
+        sequence.recordPass(m_screenPass, [&]() {
+            sequence.record(m_compositeDraw);
+            if (m_uiDrawOp && m_uiOn) {
+                sequence.record(m_uiDrawOp);
             }
         });
-        sequence->endRecording();
-        sequence->submitFrame();
+    }
 
-        if (runner.dumpDue(runner.rendered())) {
-            ImageReadback readback(mgr->getLogicalDevice(), mgr->memoryProperties(), mgr->getMemoryAllocator(),
-                                   mgr->getGraphicsQueue(), *mgr->getQueueFamilyIndices().graphicsFamily);
-            const uint32_t slot = frame % gbufferSets;
-            std::string frameLabel = "frame";
-            if (options.ssaoOnly) {
-                frameLabel = "frame-ssao-only";
-            } else if (options.noSsao) {
-                frameLabel = "frame-no-ssao";
-            } else if (options.noBlur) {
-                frameLabel = "frame-no-blur";
-            }
-
-            DumpRequest frameRequest;
-            frameRequest.label = frameLabel;
-            frameRequest.image = mgr->getSwapChain()->getImages()[sequence->getImageIndex()];
-            frameRequest.format = *mgr->getSwapChain()->getImageFormat();
-            frameRequest.extent = swapExtent;
-            frameRequest.layout = vk::ImageLayout::ePresentSrcKHR;
-            frameRequest.encoding = DumpEncoding::eColor;
-            // 参考合成 shader 只写 rgb，交换链 alpha 未定义；不能按覆盖掩码
-            // 判黑，否则 dump 的帧均值永远是 0。
-            frameRequest.alphaIsCoverage = false;
-
-            DumpRequest rawAo;
-            rawAo.label = "ssao-raw";
-            rawAo.image = ssaoPass->offscreenImages()[frame];
-            rawAo.format = aoFormat;
-            rawAo.extent = ssaoPass->extent();
-            rawAo.layout = vk::ImageLayout::eShaderReadOnlyOptimal;
-            rawAo.encoding = DumpEncoding::eCoverage;
-
-            DumpRequest blurAo = rawAo;
-            blurAo.label = "ssao-blur";
-            blurAo.image = blurPass->offscreenImages()[frame];
-
-            DumpRequest position = rawAo;
-            position.label = "ssao-position";
-            position.image = gbufferPass->offscreenImages()[slot * 3u + 0u];
-            position.format = vk::Format::eR32G32B32A32Sfloat;
-            position.encoding = DumpEncoding::ePosition;
-            position.referenceScale = 8.0f;
-            // 参考把线性深度放在 w，不能当 alpha 覆盖掩码。
-            position.alphaIsCoverage = false;
-
-            DumpRequest normal = rawAo;
-            normal.label = "ssao-normal";
-            normal.image = gbufferPass->offscreenImages()[slot * 3u + 1u];
-            normal.format = vk::Format::eR8G8B8A8Unorm;
-            normal.encoding = DumpEncoding::eColor; // G-Buffer 已编码为 n*0.5+0.5
-
-            DumpRequest albedo = rawAo;
-            albedo.label = "ssao-albedo";
-            albedo.image = gbufferPass->offscreenImages()[slot * 3u + 2u];
-            albedo.format = vk::Format::eR8G8B8A8Unorm;
-            albedo.encoding = DumpEncoding::eColor;
-
-            const auto results =
-                DumpImages(readback, {frameRequest, rawAo, blurAo, position, normal, albedo}, run.dumpDir, 0);
-            for (const DumpResult &result : results) {
-                std::cout << "[dump] " << result.path.string() << " mean=(" << result.meanColor.r << ","
-                          << result.meanColor.g << "," << result.meanColor.b << ")" << std::endl;
-            }
-            ++dumpsWritten;
+    // 交换链帧 + SSAO 原始/模糊 + G-Buffer 三通道；--dump / --capture / P 键
+    // 与 --golden 共用这一份请求。
+    std::vector<DumpRequest> captureRequests(examples::AppHost &host, const examples::FrameContext &frame) override
+    {
+        RenderManager &mgr = host.manager();
+        const uint32_t slot = frame.frameInFlight;
+        const uint32_t gbufferSlot = slot % m_gbufferSets;
+        const vk::Extent2D swapExtent = frame.extent;
+        std::string frameLabel = "frame";
+        if (m_cli.ssaoOnly) {
+            frameLabel = "frame-ssao-only";
+        } else if (m_cli.noSsao) {
+            frameLabel = "frame-no-ssao";
+        } else if (m_cli.noBlur) {
+            frameLabel = "frame-no-blur";
         }
 
-        if (!sequence->presentFrame()) {
-            continue;
-        }
-        runner.onFramePresented();
+        DumpRequest frameRequest;
+        frameRequest.label = frameLabel;
+        frameRequest.image = mgr.getSwapChain()->getImages()[frame.imageIndex];
+        frameRequest.format = *mgr.getSwapChain()->getImageFormat();
+        frameRequest.extent = swapExtent;
+        frameRequest.layout = vk::ImageLayout::ePresentSrcKHR;
+        frameRequest.encoding = DumpEncoding::eColor;
+        // 参考合成 shader 只写 rgb，交换链 alpha 未定义；不能按覆盖掩码
+        // 判黑，否则 dump 的帧均值永远是 0。
+        frameRequest.alphaIsCoverage = false;
+
+        DumpRequest rawAo;
+        rawAo.label = "ssao-raw";
+        rawAo.image = m_ssaoPass->offscreenImages()[slot];
+        rawAo.format = m_aoFormat;
+        rawAo.extent = m_ssaoPass->extent();
+        rawAo.layout = vk::ImageLayout::eShaderReadOnlyOptimal;
+        rawAo.encoding = DumpEncoding::eCoverage;
+
+        DumpRequest blurAo = rawAo;
+        blurAo.label = "ssao-blur";
+        blurAo.image = m_blurPass->offscreenImages()[slot];
+
+        DumpRequest position = rawAo;
+        position.label = "ssao-position";
+        position.image = m_gbufferPass->offscreenImages()[gbufferSlot * 3u + 0u];
+        position.format = vk::Format::eR32G32B32A32Sfloat;
+        position.encoding = DumpEncoding::ePosition;
+        position.referenceScale = 8.0f;
+        // 参考把线性深度放在 w，不能当 alpha 覆盖掩码。
+        position.alphaIsCoverage = false;
+
+        DumpRequest normal = rawAo;
+        normal.label = "ssao-normal";
+        normal.image = m_gbufferPass->offscreenImages()[gbufferSlot * 3u + 1u];
+        normal.format = vk::Format::eR8G8B8A8Unorm;
+        normal.encoding = DumpEncoding::eColor; // G-Buffer 已编码为 n*0.5+0.5
+
+        DumpRequest albedo = rawAo;
+        albedo.label = "ssao-albedo";
+        albedo.image = m_gbufferPass->offscreenImages()[gbufferSlot * 3u + 2u];
+        albedo.format = vk::Format::eR8G8B8A8Unorm;
+        albedo.encoding = DumpEncoding::eColor;
+
+        return {frameRequest, rawAo, blurAo, position, normal, albedo};
     }
 
-    auto &verify = examples::CurrentVerify();
-    if (run.frameLimit() > 0) {
-        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
-    } else {
-        verify.check("presented frames", runner.rendered() > 0,
-                     "rendered=" + std::to_string(runner.rendered()));
+    void verify(examples::AppHost *host, examples::VerifyContext &checks) override
+    {
+        const examples::RunOptions &run = host->options();
+        if (run.frameLimit() > 0) {
+            checks.checkEqual("presented frames", host->framesPresented(), run.frameLimit());
+        } else {
+            checks.check("presented frames", host->framesPresented() > 0,
+                         "rendered=" + std::to_string(host->framesPresented()));
+        }
+        if (run.dump || run.capture) {
+            checks.check("capture written", host->dumpsWritten() > 0, "files=" + std::to_string(host->dumpsWritten()));
+        }
     }
-    if (run.dump) {
-        verify.check("capture written", dumpsWritten > 0, "batches=" + std::to_string(dumpsWritten));
+
+    void stats(examples::AppHost &host) override
+    {
+        if (!host.options().stats) {
+            return;
+        }
+        std::cout << "[stats] frames=" << host.framesPresented() << " dumps=" << host.dumpsWritten() << "\n";
     }
-    if (run.stats) {
-        std::cout << "[stats] frames=" << runner.rendered() << "\n";
-    }
-}
+
+private:
+    Options m_cli;
+    std::shared_ptr<Camera> m_camera;
+    vk::Format m_aoFormat = vk::Format::eR8Unorm;
+    std::shared_ptr<ShaderAssetGroup> m_gbufferAsset;
+    std::shared_ptr<ShaderAssetGroup> m_ssaoAsset;
+    std::shared_ptr<ShaderAssetGroup> m_blurAsset;
+    std::shared_ptr<ShaderAssetGroup> m_compositeAsset;
+    std::shared_ptr<IRenderPass> m_gbufferPass;
+    std::shared_ptr<IRenderPass> m_ssaoPass;
+    std::shared_ptr<IRenderPass> m_blurPass;
+    std::shared_ptr<IRenderPass> m_screenPass;
+    std::shared_ptr<CmdOpDrawFrame> m_gbufferDraw;
+    std::shared_ptr<CmdOpDrawFrame> m_ssaoDraw;
+    std::shared_ptr<CmdOpDrawFrame> m_blurDraw;
+    std::shared_ptr<CmdOpDrawFrame> m_compositeDraw;
+    std::shared_ptr<CmdSyncDevice> m_gbufferFrameSync;
+    std::shared_ptr<CmdSyncDevice> m_ssaoFrameSync;
+    std::shared_ptr<CmdSyncDevice> m_compositeFrameSync;
+    std::shared_ptr<UIOverlay> m_ui;
+    std::shared_ptr<UIDrawOp> m_uiDrawOp;
+    std::shared_ptr<vk::Sampler> m_sampler;
+    std::string m_deviceName;
+    uint32_t m_gbufferSets = 1;
+    bool m_ssaoOn = true;
+    bool m_blurOn = true;
+    bool m_onlyOn = false;
+    bool m_uiOn = true;
+};
 
 int main(int argc, char **argv)
 {
-    return examples::RunMain(argc, argv, "ssao", [](examples::CommandLine &cli) {
-        Options options;
-        cli.onFlag("--no-ssao", [&]() { options.noSsao = true; }, "关闭 SSAO 采样");
-        cli.onFlag("--no-blur", [&]() { options.noBlur = true; }, "关闭 SSAO 模糊");
-        cli.onFlag("--ssao-only", [&]() { options.ssaoOnly = true; }, "只输出 SSAO 结果");
-        cli.onFlag("--no-ui", [&]() { options.noUi = true; }, "隐藏调试 UI");
-        examples::RunOptions run = cli.parse();
-        if (!run.widthSet) run.width = kWindowWidth;
-        if (!run.heightSet) run.height = kWindowHeight;
-        test(options, run);
-        return 0;
-    });
+    return examples::Run<SSAO>(argc, argv, "ssao");
 }

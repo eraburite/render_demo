@@ -105,9 +105,12 @@ add_library(example_common STATIC
     examples/common/CommandLine.cpp
     examples/common/ExampleHarness.cpp
     examples/common/VerifyContext.cpp
-    examples/common/FrameRunner.cpp
     examples/common/CapabilityGate.cpp
-    examples/common/GoldenCheck.cpp)
+    examples/common/GoldenCheck.cpp
+    examples/common/harness/AppHost.cpp
+    examples/common/harness/DumpService.cpp
+    examples/common/harness/Example.cpp
+    examples/common/harness/FrameRunner.cpp)
 target_link_libraries(example_common PUBLIC globalConfig frameworkExtensions)
 
 # ---- FreeType for extensions/ui/FontAtlas.cpp -----------------------------
