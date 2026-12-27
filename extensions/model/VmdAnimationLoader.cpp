@@ -8,6 +8,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include <glm/gtc/matrix_transform.hpp>
+
 namespace {
 
 struct MotionKey {
@@ -16,6 +18,17 @@ struct MotionKey {
     glm::vec3 translate{};
     glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
 };
+
+// VMD 与 PMX/PMD 一样是 MMD 左手系，而加载器把模型转成了右手系（位置/法线
+// Z 取反）。动画关键帧必须做同样的坐标变换才和骨骼对得上，语义与 saba
+// VMDAnimationKey::Set 一致：
+//   * 平移：z 取反；
+//   * 旋转：R' = S * R * S，S = diag(1, 1, -1)（镜像变换的共轭仍是旋转）。
+glm::quat convertVmdRotation(const glm::quat &source)
+{
+    static const glm::mat3 kFlipZ = glm::scale(glm::mat4(1.0f), glm::vec3(1.0f, 1.0f, -1.0f));
+    return glm::quat_cast(kFlipZ * glm::mat3_cast(source) * kFlipZ);
+}
 
 } // namespace
 
@@ -49,10 +62,13 @@ AnimationClip VmdAnimationLoader::loadAnimation(const std::string &path) const
     for (MotionKey &key : keys) {
         key.boneName = r.fixedString(15);
         key.frame = r.u32();
-        key.translate = r.vec3();
+        const glm::vec3 translate = r.vec3();
         const float x = r.f32(), y = r.f32(), z = r.f32(), w = r.f32();
-        key.rotation = glm::quat(w, x, y, z); // file order is x,y,z,w
-        r.skip(64);                            // bezier interpolation, unused
+        const glm::quat fileRotation(w, x, y, z); // file order is x,y,z,w
+        // MMD 左手系 -> 模型使用的右手系（与 saba VMDAnimationKey::Set 一致）。
+        key.translate = glm::vec3(translate.x, translate.y, -translate.z);
+        key.rotation = convertVmdRotation(fileRotation);
+        r.skip(64); // bezier interpolation, unused
         maxFrame = std::max(maxFrame, key.frame);
     }
     // Morph / camera / light / shadow / IK sections are not part of skeletal

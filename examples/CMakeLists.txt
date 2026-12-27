@@ -19,7 +19,7 @@ foreach(example tessellation deferred terraintessellation gltfloading gltfscener
                 texture texturecubemap texturearray parallaxmapping texture3d subpasses stencil model_loading oit
                 skeletal_animation scene_graph heightmap_terrain csm hdr bloom gamma shadow_mapping point_shadow ssao
                 compute_shader physically_based_bloom area_lights text_rendering breakout
-                occlusion_query pipeline_statistics instancing model_formats
+                occlusion_query pipeline_statistics instancing model_formats mmd2obj
                 raytracing_basic raytracing_shadows raytracing_callable raytracing_sbtdata raytracing_reflections ray_query compute_raytracing)
     # text_rendering and breakout are the only examples that include FontAtlas.h;
     # both call FontAtlas::load() at startup.  Without FreeType the extension

@@ -219,6 +219,26 @@
       ]
     },
     {
+      "example": "mmd2obj",
+      "labels": [
+        "smoke",
+        "cpu"
+      ],
+      "args": [
+        "--model",
+        "assets/models/formats/sample.pmx",
+        "--vmd",
+        "assets/models/formats/sample.vmd",
+        "--time",
+        "1",
+        "--output",
+        "build_vs/examples/mmd2obj/mmd2obj_smoke.obj"
+      ],
+      "assets": [
+        "assets/models/formats/"
+      ]
+    },
+    {
       "example": "multi-lighting",
       "labels": [
         "smoke",

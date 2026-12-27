@@ -51,6 +51,10 @@ struct MmdMaterial {
     glm::vec3 specular{0.0f};
     float specularPower = 1.0f;
 
+    // Diffuse 贴图在模型文件里的原始相对名（如 "tex/面.png"）。即使贴图文件
+    // 缺失/解码失败也会保留，供 mmd2obj 这类只导出引用的工具使用。
+    std::string textureName;
+
     // sphere 贴图模式：0 = 无，1 = 乘算（Mul），2 = 加算（Add）。
     uint8_t sphereMode = 0;
     int sphereTexture = -1; // Model::images 下标，-1 表示未使用

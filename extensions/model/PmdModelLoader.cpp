@@ -201,6 +201,7 @@ Model PmdModelLoader::load(const std::string &path, const ModelLoadOptions &opti
         uint8_t sphereMode = 0;
         splitPmdTextureField(source.textureName, diffuseName, sphereName, sphereMode);
         if (!diffuseName.empty()) {
+            dstMaterial.mmd.textureName = diffuseName; // 缺失/解码失败也保留原始引用
             const int textureIndex =
                 modelformats::loadSideCarTexture(builder.model(), baseDir, diffuseName, &textureCache);
             if (textureIndex >= 0) dstMaterial.baseColorTexture = textureIndex;

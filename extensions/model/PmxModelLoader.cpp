@@ -330,6 +330,7 @@ Model PmxModelLoader::load(const std::string &path, const ModelLoadOptions &opti
         mmd.shadowReceiver = (source.drawMode & kDrawReceiveSelfShadow) != 0;
 
         if (const std::string *name = textureNameAt(source.textureIndex)) {
+            mmd.textureName = *name; // 即使贴图文件缺失/解码失败也保留原始引用
             const int textureIndex = modelformats::loadSideCarTexture(builder.model(), baseDir, *name, &textureCache);
             if (textureIndex >= 0) dstMaterial.baseColorTexture = textureIndex;
         }
