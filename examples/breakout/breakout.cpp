@@ -33,18 +33,20 @@
 //
 // The whole game simulation is plain CPU code with no Vulkan in it; the only
 // coupling is "build the instance buffers from the game state each frame".
+// Reusable 2D pieces live in extensions/gameplay/ (collision geometry, fixed
+// capacity particle pool, deterministic Rng, integer tile-grid reader); the
+// Breakout rules (power-ups, level colour table, state machine, scoring,
+// rendering, HUD/menu) stay in this file (DESIGN.md 24.1).
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <iostream>
 #include <iterator>
 #include <memory>
 #include <optional>
-#include <random>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -57,7 +59,11 @@
 #include "Camera.h"
 #include "FontAtlas.h"
 #include "GLFWwindow.h"
+#include "Collision2D.h"
+#include "ParticlePool.h"
+#include "Rng.h"
 #include "StateMachine.h"
+#include "TileMap.h"
 #include "ImageDump.h"
 #include "TextureLoader.h"
 
@@ -84,9 +90,11 @@
 #include "shader/text2d_frag.hpp"
 #include "shader/text2d_vert.hpp"
 #include "CommandLine.h"
-#include "ExampleHarness.h"
-#include "FrameRunner.h"
 #include "VerifyContext.h"
+
+#include "harness/AppHost.h"
+#include "harness/Example.h"
+#include "harness/Run.h"
 
 namespace {
 
@@ -123,18 +131,16 @@ std::string assetPath(const char *relative)
     return std::string(PROJECT_ROOT_PATH) + "/" + relative;
 }
 
-struct Rng {
-    explicit Rng(uint32_t seed) : m_engine(seed) {}
-    uint32_t below(uint32_t bound) { return bound == 0 ? 0u : static_cast<uint32_t>(m_engine() % bound); }
-    bool hit(uint32_t chance) { return below(chance) == 0; }
-    std::mt19937 m_engine;
-};
+// 通用 2D 件来自 extensions/gameplay/（见该目录头注释与 DESIGN.md 24.1）。
+using gameplay::Direction;
+using gameplay::Particle;
+using gameplay::Rng;
+using ParticlePool = gameplay::ParticlePool<kParticleCount>;
 
 // ---------------------------------------------------------------------------
 // Game state (a straight port of game.h/game.cpp; no Vulkan types here)
 // ---------------------------------------------------------------------------
 enum class GameState { eMenu, eActive, eWin };
-enum class Direction { eUp, eRight, eDown, eLeft };
 
 struct GameObject {
     glm::vec2 position{0.0f};
@@ -143,6 +149,11 @@ struct GameObject {
     glm::vec3 color{1.0f};
     bool solid = false;
     bool destroyed = false;
+
+    gameplay::Aabb aabb() const
+    {
+        return gameplay::Aabb{position, size};
+    }
 };
 
 struct Ball {
@@ -154,6 +165,12 @@ struct Ball {
     bool stuck = true;
     bool sticky = false;
     bool passThrough = false;
+
+    // 碰撞几何用圆心（position 是包围盒左上角，圆心偏移一个半径）。
+    gameplay::Circle circle() const
+    {
+        return gameplay::Circle{position + glm::vec2(radius), radius};
+    }
 
     // BallObject::Move -- keeps the ball inside the window on three sides.
     void move(float dt, float windowWidth)
@@ -192,133 +209,38 @@ struct PowerUp {
     GameObject body;
 };
 
-struct Particle {
-    glm::vec2 position{0.0f};
-    glm::vec2 velocity{0.0f};
-    glm::vec4 color{1.0f};
-    float life = 0.0f;
-};
-
-// ParticleGenerator: a pool of kParticleCount particles, respawned from a
-// rotating "first unused" cursor.
-struct ParticlePool {
-    std::array<Particle, kParticleCount> particles{};
-    uint32_t lastUsed = 0;
-
-    void respawn(Particle &particle, const GameObject &object, glm::vec2 offset, Rng &rng)
-    {
-        const float randomOffset = (static_cast<float>(rng.below(100)) - 50.0f) / 10.0f;
-        const float rColor = 0.5f + static_cast<float>(rng.below(100)) / 100.0f;
-        particle.position = object.position + randomOffset + offset;
-        particle.color = glm::vec4(rColor, rColor, rColor, 1.0f);
-        particle.life = 1.0f;
-        particle.velocity = object.velocity * 0.1f;
-    }
-
-    uint32_t firstUnused()
-    {
-        for (uint32_t i = lastUsed; i < kParticleCount; ++i) {
-            if (particles[i].life <= 0.0f) {
-                lastUsed = i;
-                return i;
-            }
-        }
-        for (uint32_t i = 0; i < lastUsed; ++i) {
-            if (particles[i].life <= 0.0f) {
-                lastUsed = i;
-                return i;
-            }
-        }
-        lastUsed = 0;
-        return 0;
-    }
-
-    void update(float dt, const GameObject &object, uint32_t newParticles, glm::vec2 offset, Rng &rng)
-    {
-        for (uint32_t i = 0; i < newParticles; ++i) {
-            respawn(particles[firstUnused()], object, offset, rng);
-        }
-        for (Particle &particle : particles) {
-            particle.life -= dt;
-            if (particle.life > 0.0f) {
-                // The reference *subtracts* the velocity: the trail streams
-                // behind the ball instead of ahead of it.
-                particle.position -= particle.velocity * dt;
-                particle.color.a -= dt * 2.5f;
-            }
-        }
-    }
-
-    uint32_t aliveCount() const
-    {
-        uint32_t alive = 0;
-        for (const Particle &particle : particles) {
-            alive += particle.life > 0.0f ? 1u : 0u;
-        }
-        return alive;
-    }
-};
-
 struct Level {
     std::string sourcePath;
     std::vector<GameObject> bricks;
 
+    // 网格解析与像素矩形换算交给 extensions/gameplay/TileMap；这里只保留
+    // Breakout 自己的映射规则：code 1 是不可破坏砖，2..5 与 default 是配色。
     // GameLevel::Load + init, with one deliberate difference: a missing or
     // empty level file throws.  The reference silently leaves `Bricks` empty,
     // and an empty level reports "completed", so a wrong path turns into an
-    // instant win instead of an error (see DESIGN.md 27.7).
+    // instant win instead of an error (see DESIGN.md 24.7).
     void load(const std::string &path, float levelWidth, float levelHeight)
     {
         sourcePath = path;
         bricks.clear();
 
-        std::ifstream stream(path);
-        if (!stream) {
-            throw std::runtime_error("breakout: cannot open level file " + path);
-        }
-        std::vector<std::vector<uint32_t>> tileData;
-        std::string line;
-        while (std::getline(stream, line)) {
-            std::istringstream row(line);
-            std::vector<uint32_t> codes;
-            uint32_t code = 0;
-            while (row >> code) {
-                codes.push_back(code);
-            }
-            tileData.push_back(codes);
-        }
-        if (tileData.empty() || tileData[0].empty()) {
-            throw std::runtime_error("breakout: level file has no tiles: " + path);
-        }
-
-        const uint32_t height = static_cast<uint32_t>(tileData.size());
-        const uint32_t width = static_cast<uint32_t>(tileData[0].size());
-        const float unitWidth = levelWidth / static_cast<float>(width);
-        const float unitHeight = levelHeight / static_cast<float>(height);
-
-        for (uint32_t y = 0; y < height; ++y) {
-            for (uint32_t x = 0; x < std::min<uint32_t>(width, static_cast<uint32_t>(tileData[y].size())); ++x) {
-                const uint32_t code = tileData[y][x];
-                if (code == 0) {
-                    continue;
-                }
-                GameObject brick;
-                brick.position = glm::vec2(unitWidth * static_cast<float>(x), unitHeight * static_cast<float>(y));
-                brick.size = glm::vec2(unitWidth, unitHeight);
-                if (code == 1) {
-                    brick.solid = true;
-                    brick.color = glm::vec3(0.8f, 0.8f, 0.7f);
-                } else {
-                    switch (code) {
+        for (const gameplay::TileCell &tile : gameplay::loadTileGrid(path, levelWidth, levelHeight, "breakout")) {
+            GameObject brick;
+            brick.position = tile.position;
+            brick.size = tile.size;
+            if (tile.code == 1) {
+                brick.solid = true;
+                brick.color = glm::vec3(0.8f, 0.8f, 0.7f);
+            } else {
+                switch (tile.code) {
                     case 2: brick.color = glm::vec3(0.2f, 0.6f, 1.0f); break;
                     case 3: brick.color = glm::vec3(0.0f, 0.7f, 0.0f); break;
                     case 4: brick.color = glm::vec3(0.8f, 0.8f, 0.4f); break;
                     case 5: brick.color = glm::vec3(1.0f, 0.5f, 0.0f); break;
                     default: brick.color = glm::vec3(1.0f); break;
-                    }
                 }
-                bricks.push_back(brick);
             }
+            bricks.push_back(brick);
         }
     }
 
@@ -367,60 +289,9 @@ struct WinState final : IState<Game, Input> {
 
 IState<Game, Input> *stateForPointer(GameState state);
 
-struct CollisionInfo {
-    bool hit = false;
-    Direction direction = Direction::eUp;
-    glm::vec2 difference{0.0f};
-};
-
-// GameObject vs GameObject, AABB/AABB (reference: CheckCollision(GameObject&, GameObject&)).
-bool aabbOverlap(const GameObject &one, const GameObject &two)
-{
-    const bool collisionX = one.position.x + one.size.x >= two.position.x
-                            && two.position.x + two.size.x >= one.position.x;
-    const bool collisionY = one.position.y + one.size.y >= two.position.y
-                            && two.position.y + two.size.y >= one.position.y;
-    return collisionX && collisionY;
-}
-
-// Which compass direction a vector points at, by maximum dot product.
-Direction vectorDirection(glm::vec2 target)
-{
-    static const glm::vec2 compass[] = {glm::vec2(0.0f, 1.0f), glm::vec2(1.0f, 0.0f), glm::vec2(0.0f, -1.0f),
-                                        glm::vec2(-1.0f, 0.0f)};
-    float best = 0.0f;
-    Direction bestMatch = Direction::eUp;
-    for (int i = 0; i < 4; ++i) {
-        const float dotProduct = glm::dot(glm::normalize(target), compass[i]);
-        if (dotProduct > best) {
-            best = dotProduct;
-            bestMatch = static_cast<Direction>(i);
-        }
-    }
-    return bestMatch;
-}
-
-// Circle vs AABB (reference: CheckCollision(BallObject&, GameObject&)).
-CollisionInfo circleCollision(const Ball &ball, const GameObject &box)
-{
-    const glm::vec2 center = ball.position + glm::vec2(ball.radius);
-    const glm::vec2 halfExtents = box.size * 0.5f;
-    const glm::vec2 boxCenter = box.position + halfExtents;
-    const glm::vec2 difference = center - boxCenter;
-    const glm::vec2 clamped = glm::clamp(difference, -halfExtents, halfExtents);
-    const glm::vec2 closest = boxCenter + clamped;
-    const glm::vec2 delta = closest - center;
-
-    CollisionInfo info;
-    // `<` and not `<=`: at exactly radius the two touch, which is the state the
-    // collision response leaves them in.
-    if (glm::length(delta) < ball.radius) {
-        info.hit = true;
-        info.direction = vectorDirection(delta);
-        info.difference = delta;
-    }
-    return info;
-}
+// 碰撞几何（aabbOverlap / circleCollision / vectorDirection）已上移到
+// extensions/gameplay/Collision2D.h；示例侧用 GameObject::aabb() 与
+// Ball::circle() 适配成 Aabb / Circle 再调用 gameplay::overlaps / intersect。
 
 struct Game {
     GameState state = GameState::eMenu;
@@ -500,15 +371,17 @@ struct Game {
         m_stateMachine.transition(*this, stateForPointer(next));
     }
 
-    void tick(float dt, const Input &input) { m_stateMachine.update(*this, dt, input); }
+    void tick(float dt, const Input &input)
+    {
+        m_stateMachine.update(*this, dt, input);
+    }
 
     // --- simulation --------------------------------------------------------
     void update(float dt)
     {
         ball.move(dt, width);
         doCollisions();
-        particles.update(dt, GameObject{ball.position, ball.size, ball.velocity}, 2,
-                         glm::vec2(ball.radius / 2.0f), rng);
+        particles.update(dt, ball.position, ball.velocity, 2, glm::vec2(ball.radius / 2.0f), rng);
         updatePowerUps(dt);
 
         if (shakeTime > 0.0f) {
@@ -543,7 +416,7 @@ struct Game {
             if (box.destroyed) {
                 continue;
             }
-            const CollisionInfo collision = circleCollision(ball, box);
+            const gameplay::CollisionInfo collision = gameplay::intersect(ball.circle(), box.aabb());
             if (!collision.hit) {
                 continue;
             }
@@ -576,7 +449,7 @@ struct Game {
             if (powerUp.body.position.y >= height) {
                 powerUp.body.destroyed = true;
             }
-            if (aabbOverlap(player, powerUp.body)) {
+            if (gameplay::overlaps(player.aabb(), powerUp.body.aabb())) {
                 activatePowerUp(powerUp);
                 powerUp.body.destroyed = true;
                 powerUp.activated = true;
@@ -584,7 +457,7 @@ struct Game {
             }
         }
 
-        const CollisionInfo result = circleCollision(ball, player);
+        const gameplay::CollisionInfo result = gameplay::intersect(ball.circle(), player.aabb());
         if (!ball.stuck && result.hit) {
             const float centerBoard = player.position.x + player.size.x / 2.0f;
             const float distance = (ball.position.x + ball.radius) - centerBoard;
@@ -698,11 +571,10 @@ struct Game {
                 chaos = false;
             }
         }
-        powerUps.erase(std::remove_if(powerUps.begin(), powerUps.end(),
-                                      [](const PowerUp &powerUp) {
-                                          return powerUp.body.destroyed && !powerUp.activated;
-                                      }),
-                       powerUps.end());
+        powerUps.erase(
+            std::remove_if(powerUps.begin(), powerUps.end(),
+                           [](const PowerUp &powerUp) { return powerUp.body.destroyed && !powerUp.activated; }),
+            powerUps.end());
     }
 
     void resetLevel()
@@ -788,9 +660,9 @@ IState<Game, Input> *stateForPointer(GameState state)
     static ActiveState active;
     static WinState win;
     switch (state) {
-    case GameState::eMenu: return &menu;
-    case GameState::eActive: return &active;
-    case GameState::eWin: return &win;
+        case GameState::eMenu: return &menu;
+        case GameState::eActive: return &active;
+        case GameState::eWin: return &win;
     }
     return &menu;
 }
@@ -881,30 +753,25 @@ static_assert(sizeof(GlyphQuad) == 48, "GlyphQuad must be rect(16) + uv(16) + co
 enum class SpriteComponent { eCamera, eInstances, eTexture };
 using SpriteConfig = DescriptorComponentSpec<SpriteComponent>;
 inline constexpr auto SpriteComponentTable = std::make_tuple(
-    SpriteConfig{SpriteComponent::eCamera, vk::DescriptorType::eUniformBuffer, 1,
-                 vk::ShaderStageFlagBits::eVertex},
-    SpriteConfig{SpriteComponent::eInstances, vk::DescriptorType::eStorageBuffer, 1,
-                 vk::ShaderStageFlagBits::eVertex},
+    SpriteConfig{SpriteComponent::eCamera, vk::DescriptorType::eUniformBuffer, 1, vk::ShaderStageFlagBits::eVertex},
+    SpriteConfig{SpriteComponent::eInstances, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eVertex},
     SpriteConfig{SpriteComponent::eTexture, vk::DescriptorType::eCombinedImageSampler, 1,
                  vk::ShaderStageFlagBits::eFragment});
 
 enum class PostComponent { eParams, eScene };
 using PostConfig = DescriptorComponentSpec<PostComponent>;
-inline constexpr auto PostComponentTable = std::make_tuple(
-    PostConfig{PostComponent::eParams, vk::DescriptorType::eUniformBuffer, 1,
-               vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment},
-    PostConfig{PostComponent::eScene, vk::DescriptorType::eCombinedImageSampler, 1,
-               vk::ShaderStageFlagBits::eFragment});
+inline constexpr auto PostComponentTable =
+    std::make_tuple(PostConfig{PostComponent::eParams, vk::DescriptorType::eUniformBuffer, 1,
+                               vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment},
+                    PostConfig{PostComponent::eScene, vk::DescriptorType::eCombinedImageSampler, 1,
+                               vk::ShaderStageFlagBits::eFragment});
 
 enum class TextComponent { eScreen, eAtlas, eQuads };
 using TextConfig = DescriptorComponentSpec<TextComponent>;
 inline constexpr auto TextComponentTable = std::make_tuple(
-    TextConfig{TextComponent::eScreen, vk::DescriptorType::eUniformBuffer, 1,
-               vk::ShaderStageFlagBits::eVertex},
-    TextConfig{TextComponent::eAtlas, vk::DescriptorType::eCombinedImageSampler, 1,
-               vk::ShaderStageFlagBits::eFragment},
-    TextConfig{TextComponent::eQuads, vk::DescriptorType::eStorageBuffer, 1,
-               vk::ShaderStageFlagBits::eVertex});
+    TextConfig{TextComponent::eScreen, vk::DescriptorType::eUniformBuffer, 1, vk::ShaderStageFlagBits::eVertex},
+    TextConfig{TextComponent::eAtlas, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment},
+    TextConfig{TextComponent::eQuads, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eVertex});
 
 // ---------------------------------------------------------------------------
 // Scene attachment: fixed-size colour target, optionally 4x MSAA + resolve
@@ -923,13 +790,15 @@ inline constexpr auto TextComponentTable = std::make_tuple(
 // reference's FBO does not follow it either -- see DESIGN.md 27.2).
 class SceneAttachmentDetail final : public IAttachmentDetail {
 public:
-    SceneAttachmentDetail(vk::Format colorFormat, uint32_t width, uint32_t height,
-                          vk::SampleCountFlagBits samples) :
+    SceneAttachmentDetail(vk::Format colorFormat, uint32_t width, uint32_t height, vk::SampleCountFlagBits samples) :
         m_colorFormat(colorFormat), m_width(width), m_height(height), m_samples(samples)
     {
     }
 
-    bool isSwapChainSized() const override { return false; }
+    bool isSwapChainSized() const override
+    {
+        return false;
+    }
 
     RenderPassBlueprint build(uint32_t, uint32_t, vk::SampleCountFlagBits) const override
     {
@@ -950,8 +819,8 @@ public:
         // The multisampled image is throwaway once resolved.
         color.storeOp = resolve ? vk::AttachmentStoreOp::eDontCare : vk::AttachmentStoreOp::eStore;
         color.initialLayout = vk::ImageLayout::eUndefined;
-        color.finalLayout = resolve ? vk::ImageLayout::eColorAttachmentOptimal
-                                    : vk::ImageLayout::eShaderReadOnlyOptimal;
+        color.finalLayout =
+            resolve ? vk::ImageLayout::eColorAttachmentOptimal : vk::ImageLayout::eShaderReadOnlyOptimal;
         bp.attachments.push_back(color);
         bp.clearValues.push_back(vk::ClearValue(vk::ClearColorValue(std::array<float, 4>{0.0f, 0.0f, 0.0f, 1.0f})));
 
@@ -969,10 +838,8 @@ public:
             resolved.initialLayout = vk::ImageLayout::eUndefined;
             resolved.finalLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
             bp.attachments.push_back(resolved);
-            bp.clearValues.push_back(
-                vk::ClearValue(vk::ClearColorValue(std::array<float, 4>{0.0f, 0.0f, 0.0f, 1.0f})));
-            subpass.resolveAttachments.push_back(
-                vk::AttachmentReference(1, vk::ImageLayout::eColorAttachmentOptimal));
+            bp.clearValues.push_back(vk::ClearValue(vk::ClearColorValue(std::array<float, 4>{0.0f, 0.0f, 0.0f, 1.0f})));
+            subpass.resolveAttachments.push_back(vk::AttachmentReference(1, vk::ImageLayout::eColorAttachmentOptimal));
         }
 
         bp.subpasses.push_back(subpass);
@@ -1058,7 +925,7 @@ void runSelfTests()
     // Centre (125, 92): 8 px above the brick's top edge, so it is inside the
     // radius but the centre is still outside the box.
     ball.position = glm::vec2(125.0f, 92.0f - kBallRadius);
-    CollisionInfo info = circleCollision(ball, brick);
+    gameplay::CollisionInfo info = gameplay::intersect(ball.circle(), brick.aabb());
     check(info.hit && info.direction == Direction::eUp,
           "ball above the brick: closest point is below the centre (eUp)");
     check(std::abs(info.difference.y - 8.0f) < 1e-4f && std::abs(info.difference.x) < 1e-4f,
@@ -1072,7 +939,7 @@ void runSelfTests()
 
     // Centre (95, 110): 5 px left of the brick's left edge.
     ball.position = glm::vec2(95.0f - kBallRadius, 110.0f - kBallRadius);
-    info = circleCollision(ball, brick);
+    info = gameplay::intersect(ball.circle(), brick.aabb());
     check(info.hit && info.direction == Direction::eRight,
           "ball left of the brick: closest point is to the right (eRight)");
     check(std::abs(info.difference.x - 5.0f) < 1e-4f, "centre-to-closest vector is (5, 0)");
@@ -1081,7 +948,7 @@ void runSelfTests()
     // than the radius is required, otherwise the state the response leaves the
     // ball in re-triggers on the next frame.
     ball.position = glm::vec2(125.0f, 87.5f - kBallRadius);
-    info = circleCollision(ball, brick);
+    info = gameplay::intersect(ball.circle(), brick.aabb());
     check(!info.hit, "a ball exactly one radius away does not count as a hit");
 
     // A ball whose centre is *inside* the brick has a zero separation vector;
@@ -1089,19 +956,19 @@ void runSelfTests()
     // push.  Worth pinning down: it is what makes a fast ball escape a brick it
     // tunnelled into.
     ball.position = glm::vec2(125.0f - kBallRadius, 110.0f - kBallRadius);
-    info = circleCollision(ball, brick);
+    info = gameplay::intersect(ball.circle(), brick.aabb());
     check(info.hit && glm::length(info.difference) < 1e-4f,
           "a centre inside the brick reports a hit with a zero separation vector");
 
     GameObject paddle;
     paddle.position = glm::vec2(600.0f, 700.0f);
     paddle.size = kPlayerSize;
-    check(aabbOverlap(paddle, paddle), "a box overlaps itself");
+    check(gameplay::overlaps(paddle.aabb(), paddle.aabb()), "a box overlaps itself");
     GameObject shifted = paddle;
     shifted.position.x += kPlayerSize.x + 1.0f;
-    check(!aabbOverlap(paddle, shifted), "boxes one pixel apart do not overlap");
+    check(!gameplay::overlaps(paddle.aabb(), shifted.aabb()), "boxes one pixel apart do not overlap");
     shifted.position.x = paddle.position.x + kPlayerSize.x;
-    check(aabbOverlap(paddle, shifted), "touching boxes overlap (>=, not >)");
+    check(gameplay::overlaps(paddle.aabb(), shifted.aabb()), "touching boxes overlap (>=, not >)");
 
     // A level whose file is missing must throw instead of silently becoming an
     // empty (already completed) level.
@@ -1169,8 +1036,7 @@ void runSelfTests()
         lost.ball.position.y = lost.height + 100.0f;
         lost.update(1.0f / 60.0f);
         check(lost.lives == 2 && lost.livesLost == 1, "the ball falling past the floor costs one life");
-        check(lost.ball.stuck && lost.ball.position.y < lost.height,
-              "a lost ball is parked back on the paddle");
+        check(lost.ball.stuck && lost.ball.position.y < lost.height, "a lost ball is parked back on the paddle");
 
         // StateMachine：菜单 ENTER 切活动、W 选关、胜利 ENTER 回菜单。
         Level second;
@@ -1258,330 +1124,381 @@ uint32_t sampleCountFor(vk::SampleCountFlagBits maxUsable, uint32_t requested)
 
 } // namespace
 
-void test(const Options &options, const examples::RunOptions &run)
-{
-    // 2D 游戏没有第一人称相机：窗口允许空相机，投影是逐帧构建的像素空间 ortho。
-    GLFWwindow window(run.width, run.height, nullptr, run.hidden);
-    auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
-
-    const vk::Extent2D extent = *mgr->getSwapChain()->getExtent2D();
-    const float gameWidth = static_cast<float>(extent.width);
-    const float gameHeight = static_cast<float>(extent.height);
-
-    // ----- game state -------------------------------------------------------
-    std::vector<Level> levels(4);
-    static const char *levelFiles[] = {"one.lvl", "two.lvl", "three.lvl", "four.lvl"};
-    for (size_t i = 0; i < levels.size(); ++i) {
-        levels[i].load(assetPath((std::string("assets/levels/") + levelFiles[i]).c_str()), gameWidth,
-                       gameHeight / 2.0f);
+// Class-based example: Breakout owns the game state, the fixed-size scene /
+// swapchain passes, one sprite pipeline per texture, particles, post-process
+// and text; AppHost / FrameRunner / DumpService / Run<Breakout> drive the
+// frame loop, captures and exit codes.
+class Breakout final : public examples::Example {
+public:
+    bool cpuOnly() const override
+    {
+        return m_cli.selfTest;
     }
 
-    Game game;
-    game.width = gameWidth;
-    game.height = gameHeight;
-    game.rng = Rng(run.seed);
-    game.initialise(levels, options.startLevel);
+    // 2D 游戏没有第一人称相机：不覆盖 camera()（返回空，AppHost 用默认相机
+    // 占位，投影仍是逐帧构建的像素空间 ortho，不读相机）。
+    void defineOptions(examples::CommandLine &cli) override
+    {
+        cli.onFlag("--demo", [this]() { m_cli.demo = true; }, "自动演示模式（确定性输入）");
+        cli.onFlag("--self-test", [this]() { m_cli.selfTest = true; }, "运行纯 CPU 自检后退出");
+        cli.onFlag("--no-blend", [this]() { m_cli.blend = false; }, "关闭 alpha 混合");
+        cli.onOption(
+            "--msaa", [this](const std::string &value) { m_cli.msaa = examples::ParseU32("--msaa", value, 1, 64); },
+            "MSAA 采样数（默认 4）", "N");
+        cli.onOption(
+            "--level",
+            [this](const std::string &value) { m_cli.startLevel = examples::ParseU32("--level", value, 0, 3); },
+            "起始关卡 0..3（默认 0）", "N");
+        cli.onOption(
+            "--effect",
+            [this](const std::string &value) {
+                if (value == "none") {
+                    m_cli.effect = ForcedEffect::eNone;
+                } else if (value == "shake") {
+                    m_cli.effect = ForcedEffect::eShake;
+                } else if (value == "confuse") {
+                    m_cli.effect = ForcedEffect::eConfuse;
+                } else if (value == "chaos") {
+                    m_cli.effect = ForcedEffect::eChaos;
+                } else {
+                    throw examples::UsageError("--effect expects none|shake|confuse|chaos");
+                }
+            },
+            "强制特效 none|shake|confuse|chaos", "NAME");
+    }
 
-    const FontAtlas atlas = FontAtlas::load(assetPath("assets/fonts/Antonio-Bold.ttf"), 24, 32, 126, 0);
-
-    // ----- passes -----------------------------------------------------------
-    const vk::SampleCountFlagBits maxSamples = mgr->getMaxUsableSampleCount();
-    uint32_t samples = sampleCountFor(maxSamples, options.msaa);
-    const vk::Format sceneFormat = vk::Format::eR8G8B8A8Unorm;
-    const vk::Format swapFormat = *mgr->getSwapChain()->getImageFormat();
-
-    if (samples > 1) {
-        // Cheap sanity check on the format/sample-count pair.  R8G8B8A8_UNORM is
-        // the safest multi-sampled colour format (it is what every driver
-        // advertises) but the scene target is *not* the swapchain, so nothing
-        // guarantees it -- if the format refuses, fall back instead of letting
-        // validation complain about every frame.
-        vk::ImageFormatProperties formatProperties{};
-        const vk::Result queryResult = mgr->getPhysicalDevice()->getImageFormatProperties(
-            sceneFormat, vk::ImageType::e2D, vk::ImageTiling::eOptimal,
-            vk::ImageUsageFlagBits::eColorAttachment, vk::ImageCreateFlags{}, &formatProperties);
-        if (queryResult != vk::Result::eSuccess
-            || !(formatProperties.sampleCounts & static_cast<vk::SampleCountFlags>(samples))) {
-            std::cout << "[breakout] " << samples << "x MSAA unsupported for " << vk::to_string(sceneFormat)
-                      << ", falling back to 1x\n";
-            samples = 1;
+    void configure(examples::RunOptions &run) override
+    {
+        // 保留示例原默认值：1280x720、固定种子、demo 600 帧、demo dump 在第 120 帧。
+        if (!run.widthSet) {
+            run.width = kDefaultWidth;
+        }
+        if (!run.heightSet) {
+            run.height = kDefaultHeight;
+        }
+        if (!run.seedSet) {
+            run.seed = kSeedDefault;
+        }
+        if (run.dump && !run.dumpAfterSet) {
+            run.dumpAfter = 120;
+        }
+        if (m_cli.demo && run.frames == 0) {
+            run.frames = 600;
         }
     }
 
-    auto scenePass = mgr->CreateRenderPass(
-        std::make_shared<SceneAttachmentDetail>(sceneFormat, extent.width, extent.height,
-                                                static_cast<vk::SampleCountFlagBits>(samples)));
-    scenePass->createFramebuffers({}, scenePass->extent());
-    // With a resolve, only the single-sampled image is registered.
-    if (scenePass->offscreenColorCountPerSet() != 1) {
-        throw std::runtime_error("breakout: the scene pass must expose exactly one sampled colour target");
-    }
+    void setup(examples::AppHost &host) override
+    {
+        RenderManager &mgr = host.manager();
+        const examples::RunOptions &run = host.options();
 
-    auto screenPass = mgr->CreateRenderPass(std::make_shared<SimpleAttachmentDetail>(
-        SimpleAttachmentDetail::Mode::eDirect, swapFormat, vk::Format::eUndefined));
+        const vk::Extent2D extent = host.extent();
+        m_extent = extent;
+        const float gameWidth = static_cast<float>(extent.width);
+        const float gameHeight = static_cast<float>(extent.height);
+        m_gameWidth = gameWidth;
+        m_gameHeight = gameHeight;
 
-    // ----- sprite pipelines: one per texture ---------------------------------
-    std::array<SpriteKind, static_cast<size_t>(Sprite::eCount)> spriteKinds;
-    // The reference's Texture2D leaves the default Wrap_S/Wrap_T of GL_REPEAT, which matters for
-    // the post-processor: its 3x3 kernels read uv +-1/300, so with clamp the samples outside the
-    // quad smear the edge texel inwards while the reference wraps around to the opposite side.
-    const vk::SamplerCreateInfo samplerInfo = []() {
-        vk::SamplerCreateInfo info{};
-        info.magFilter = vk::Filter::eLinear;
-        info.minFilter = vk::Filter::eLinear;
-        info.mipmapMode = vk::SamplerMipmapMode::eLinear;
-        info.addressModeU = vk::SamplerAddressMode::eRepeat;
-        info.addressModeV = vk::SamplerAddressMode::eRepeat;
-        info.addressModeW = vk::SamplerAddressMode::eRepeat;
-        info.maxLod = VK_LOD_CLAMP_NONE;
-        return info;
-    }();
-    // vk::Sampler is a non-owning handle: a plain shared_ptr would leave the
-    // VkSampler alive past vkDestroyDevice (VUID-vkDestroyDevice-device-05137),
-    // so destroy it explicitly in the deleter like the other examples do.
-    const std::shared_ptr<vk::Device> device = mgr->getLogicalDevice();
-    const auto sampler = std::shared_ptr<vk::Sampler>(
-        new vk::Sampler(device->createSampler(samplerInfo)), [device](vk::Sampler *pointer) {
-            if (pointer) {
-                device->destroySampler(*pointer);
+        // ----- game state -------------------------------------------------------
+        std::vector<Level> levels(4);
+        static const char *levelFiles[] = {"one.lvl", "two.lvl", "three.lvl", "four.lvl"};
+        for (size_t i = 0; i < levels.size(); ++i) {
+            levels[i].load(assetPath((std::string("assets/levels/") + levelFiles[i]).c_str()), gameWidth,
+                           gameHeight / 2.0f);
+        }
+
+        m_game.width = gameWidth;
+        m_game.height = gameHeight;
+        m_game.rng = Rng(run.seed);
+        m_game.initialise(levels, m_cli.startLevel);
+
+        m_atlas = FontAtlas::load(assetPath("assets/fonts/Antonio-Bold.ttf"), 24, 32, 126, 0);
+
+        // ----- passes -----------------------------------------------------------
+        const vk::SampleCountFlagBits maxSamples = mgr.getMaxUsableSampleCount();
+        uint32_t samples = sampleCountFor(maxSamples, m_cli.msaa);
+        m_sceneFormat = vk::Format::eR8G8B8A8Unorm;
+        m_swapFormat = *mgr.getSwapChain()->getImageFormat();
+
+        if (samples > 1) {
+            // Cheap sanity check on the format/sample-count pair.  R8G8B8A8_UNORM is
+            // the safest multi-sampled colour format (it is what every driver
+            // advertises) but the scene target is *not* the swapchain, so nothing
+            // guarantees it -- if the format refuses, fall back instead of letting
+            // validation complain about every frame.
+            vk::ImageFormatProperties formatProperties{};
+            const vk::Result queryResult = mgr.getPhysicalDevice()->getImageFormatProperties(
+                m_sceneFormat, vk::ImageType::e2D, vk::ImageTiling::eOptimal, vk::ImageUsageFlagBits::eColorAttachment,
+                vk::ImageCreateFlags{}, &formatProperties);
+            if (queryResult != vk::Result::eSuccess
+                || !(formatProperties.sampleCounts & static_cast<vk::SampleCountFlags>(samples))) {
+                std::cout << "[breakout] " << samples << "x MSAA unsupported for " << vk::to_string(m_sceneFormat)
+                          << ", falling back to 1x\n";
+                samples = 1;
             }
-            delete pointer;
-        });
+        }
 
-    for (uint32_t kind = 0; kind < static_cast<uint32_t>(Sprite::eCount); ++kind) {
-        const SpriteKindSpec &spec = kSpriteKinds[kind];
-        SpriteKind &target = spriteKinds[kind];
-        target.capacity = spec.capacity;
-        target.instances.reserve(spec.capacity);
+        m_scenePass = mgr.CreateRenderPass(std::make_shared<SceneAttachmentDetail>(
+            m_sceneFormat, extent.width, extent.height, static_cast<vk::SampleCountFlagBits>(samples)));
+        m_scenePass->createFramebuffers({}, m_scenePass->extent());
+        // With a resolve, only the single-sampled image is registered.
+        if (m_scenePass->offscreenColorCountPerSet() != 1) {
+            throw std::runtime_error("breakout: the scene pass must expose exactly one sampled colour target");
+        }
 
-        const LoadedTexture texture = loadTexture(assetPath(spec.texture).c_str());
+        m_screenPass = mgr.CreateRenderPass(std::make_shared<SimpleAttachmentDetail>(
+            SimpleAttachmentDetail::Mode::eDirect, m_swapFormat, vk::Format::eUndefined));
 
-        auto layout = std::make_shared<DescriptorLayoutAtlas>(MAX_FRAMES_IN_FLIGHT);
-        auto cameraSet = DescriptorLayoutAtlas::makeSet<SpriteComponent, SpriteComponentTable>(
+        // ----- sprite pipelines: one per texture ---------------------------------
+        // The reference's Texture2D leaves the default Wrap_S/Wrap_T of GL_REPEAT, which matters for
+        // the post-processor: its 3x3 kernels read uv +-1/300, so with clamp the samples outside the
+        // quad smear the edge texel inwards while the reference wraps around to the opposite side.
+        const vk::SamplerCreateInfo samplerInfo = []() {
+            vk::SamplerCreateInfo info{};
+            info.magFilter = vk::Filter::eLinear;
+            info.minFilter = vk::Filter::eLinear;
+            info.mipmapMode = vk::SamplerMipmapMode::eLinear;
+            info.addressModeU = vk::SamplerAddressMode::eRepeat;
+            info.addressModeV = vk::SamplerAddressMode::eRepeat;
+            info.addressModeW = vk::SamplerAddressMode::eRepeat;
+            info.maxLod = VK_LOD_CLAMP_NONE;
+            return info;
+        }();
+        // vk::Sampler is a non-owning handle: a plain shared_ptr would leave the
+        // VkSampler alive past vkDestroyDevice (VUID-vkDestroyDevice-device-05137),
+        // so destroy it explicitly in the deleter like the other examples do.
+        // 采样器挂在成员上：TextureSamplerCombine 只保存裸 VkSampler，必须活过整个帧循环。
+        const std::shared_ptr<vk::Device> device = mgr.getLogicalDevice();
+        m_sampler = std::shared_ptr<vk::Sampler>(new vk::Sampler(device->createSampler(samplerInfo)),
+                                                 [device](vk::Sampler *pointer) {
+                                                     if (pointer) {
+                                                         device->destroySampler(*pointer);
+                                                     }
+                                                     delete pointer;
+                                                 });
+
+        for (uint32_t kind = 0; kind < static_cast<uint32_t>(Sprite::eCount); ++kind) {
+            const SpriteKindSpec &spec = kSpriteKinds[kind];
+            SpriteKind &target = m_spriteKinds[kind];
+            target.capacity = spec.capacity;
+            target.instances.reserve(spec.capacity);
+
+            const LoadedTexture texture = loadTexture(assetPath(spec.texture).c_str());
+
+            auto layout = std::make_shared<DescriptorLayoutAtlas>(MAX_FRAMES_IN_FLIGHT);
+            auto cameraSet = DescriptorLayoutAtlas::makeSet<SpriteComponent, SpriteComponentTable>(
+                0, {SpriteComponent::eCamera}, UpdateFrequency::eEachFrame, false);
+            cameraSet.specs[0] = GBufferSpec{1, static_cast<uint32_t>(sizeof(CameraBlock)), DataTypes::eCustom};
+
+            auto instanceSet = DescriptorLayoutAtlas::makeSet<SpriteComponent, SpriteComponentTable>(
+                1, {SpriteComponent::eInstances}, UpdateFrequency::eEachFrame, false);
+            instanceSet.specs[0] =
+                GBufferSpec{spec.capacity, static_cast<uint32_t>(sizeof(SpriteInstance)), DataTypes::eCustom};
+
+            auto textureSet = DescriptorLayoutAtlas::makeSet<SpriteComponent, SpriteComponentTable>(
+                2, {SpriteComponent::eTexture}, UpdateFrequency::eStatic, true);
+            TextureImageSpec textureSpec;
+            textureSpec.width = static_cast<uint32_t>(texture.width);
+            textureSpec.height = static_cast<uint32_t>(texture.height);
+            textureSpec.channels = static_cast<uint32_t>(texture.channels);
+            textureSpec.miplevels = texture.mipLevels;
+            // sRGB: the pngs are authored in sRGB, the scene target is UNORM, and the
+            // swapchain is sRGB, so exactly one decode and one encode happen.
+            textureSpec.format = vk::Format::eR8G8B8A8Srgb;
+            textureSet.specs[0] = textureSpec;
+
+            layout->setDetails({cameraSet, instanceSet, textureSet});
+
+            target.asset = mgr.CreateShaderAssetGroup(layout);
+            target.asset->addShaderSpirvCode(
+                "vert", std::vector<uint32_t>(shader::SPRITE_VERT_SPV.begin(), shader::SPRITE_VERT_SPV.end()));
+            target.asset->addShaderSpirvCode(
+                "frag", std::vector<uint32_t>(shader::SPRITE_FRAG_SPV.begin(), shader::SPRITE_FRAG_SPV.end()));
+
+            auto vertexInput = std::make_shared<VertexInputAtlas>(0, std::vector<VertexComponent>{}, 0u, 0u,
+                                                                  DataTypes::eUnsignedInt, true, kSpriteVertexCount, 1);
+            GraphicsPipelineConfig config;
+            config.depthTestEnable = false;
+            config.depthWriteEnable = false;
+            config.blendEnable = m_cli.blend;
+            target.pipeline = mgr.CreatePipeline(vertexInput, layout, target.asset, m_scenePass, 0, config);
+            target.draw = std::make_shared<CmdOpDrawFrame>(target.pipeline);
+            // One sync per asset: the camera UBO and the instance buffer are written
+            // every frame, and only the owner asset knows which buffers are dirty.
+            target.sync = std::make_shared<CmdSyncDevice>(target.asset);
+
+            auto upload = mgr.UploadSequence();
+            auto sync = std::make_shared<CmdSyncDevice>(target.asset);
+            sync->OnUpdateRawData(ResourceId(2, 0), 0u, texture.pixels);
+            upload->submit(sync, target.asset);
+        }
+
+        // ----- particles --------------------------------------------------------
+        // Same shader pair as the sprites but a different instance record and an
+        // additive blend state, so it needs its own pipeline.
+        const LoadedTexture particleTexture = loadTexture(assetPath("assets/textures/breakout/particle.png").c_str());
+        auto particleLayout = std::make_shared<DescriptorLayoutAtlas>(MAX_FRAMES_IN_FLIGHT);
+        auto particleCameraSet = DescriptorLayoutAtlas::makeSet<SpriteComponent, SpriteComponentTable>(
             0, {SpriteComponent::eCamera}, UpdateFrequency::eEachFrame, false);
-        cameraSet.specs[0] = GBufferSpec{1, static_cast<uint32_t>(sizeof(CameraBlock)), DataTypes::eCustom};
-
-        auto instanceSet = DescriptorLayoutAtlas::makeSet<SpriteComponent, SpriteComponentTable>(
+        particleCameraSet.specs[0] = GBufferSpec{1, static_cast<uint32_t>(sizeof(CameraBlock)), DataTypes::eCustom};
+        auto particleInstanceSet = DescriptorLayoutAtlas::makeSet<SpriteComponent, SpriteComponentTable>(
             1, {SpriteComponent::eInstances}, UpdateFrequency::eEachFrame, false);
-        instanceSet.specs[0] =
-            GBufferSpec{spec.capacity, static_cast<uint32_t>(sizeof(SpriteInstance)), DataTypes::eCustom};
-
-        auto textureSet = DescriptorLayoutAtlas::makeSet<SpriteComponent, SpriteComponentTable>(
+        particleInstanceSet.specs[0] =
+            GBufferSpec{kMaxParticleInstances, static_cast<uint32_t>(sizeof(ParticleInstance)), DataTypes::eCustom};
+        auto particleTextureSet = DescriptorLayoutAtlas::makeSet<SpriteComponent, SpriteComponentTable>(
             2, {SpriteComponent::eTexture}, UpdateFrequency::eStatic, true);
-        TextureImageSpec textureSpec;
-        textureSpec.width = static_cast<uint32_t>(texture.width);
-        textureSpec.height = static_cast<uint32_t>(texture.height);
-        textureSpec.channels = static_cast<uint32_t>(texture.channels);
-        textureSpec.miplevels = texture.mipLevels;
-        // sRGB: the pngs are authored in sRGB, the scene target is UNORM, and the
-        // swapchain is sRGB, so exactly one decode and one encode happen.
-        textureSpec.format = vk::Format::eR8G8B8A8Srgb;
-        textureSet.specs[0] = textureSpec;
+        TextureImageSpec particleTextureSpec;
+        particleTextureSpec.width = static_cast<uint32_t>(particleTexture.width);
+        particleTextureSpec.height = static_cast<uint32_t>(particleTexture.height);
+        particleTextureSpec.channels = static_cast<uint32_t>(particleTexture.channels);
+        particleTextureSpec.miplevels = particleTexture.mipLevels;
+        particleTextureSpec.format = vk::Format::eR8G8B8A8Srgb;
+        particleTextureSet.specs[0] = particleTextureSpec;
+        particleLayout->setDetails({particleCameraSet, particleInstanceSet, particleTextureSet});
 
-        layout->setDetails({cameraSet, instanceSet, textureSet});
+        m_particleAsset = mgr.CreateShaderAssetGroup(particleLayout);
+        m_particleAsset->addShaderSpirvCode(
+            "vert", std::vector<uint32_t>(shader::PARTICLE_VERT_SPV.begin(), shader::PARTICLE_VERT_SPV.end()));
+        m_particleAsset->addShaderSpirvCode(
+            "frag", std::vector<uint32_t>(shader::PARTICLE_FRAG_SPV.begin(), shader::PARTICLE_FRAG_SPV.end()));
 
-        target.asset = mgr->CreateShaderAssetGroup(layout);
-        target.asset->addShaderSpirvCode(
-            "vert", std::vector<uint32_t>(shader::SPRITE_VERT_SPV.begin(), shader::SPRITE_VERT_SPV.end()));
-        target.asset->addShaderSpirvCode(
-            "frag", std::vector<uint32_t>(shader::SPRITE_FRAG_SPV.begin(), shader::SPRITE_FRAG_SPV.end()));
+        auto particleVertexInput = std::make_shared<VertexInputAtlas>(
+            0, std::vector<VertexComponent>{}, 0u, 0u, DataTypes::eUnsignedInt, true, kSpriteVertexCount, 0);
+        GraphicsPipelineConfig particleConfig;
+        particleConfig.depthTestEnable = false;
+        particleConfig.depthWriteEnable = false;
+        particleConfig.blendAttachments = {ColorBlendAttachment::additive()};
+        m_particlePipeline =
+            mgr.CreatePipeline(particleVertexInput, particleLayout, m_particleAsset, m_scenePass, 0, particleConfig);
+        m_particleDraw = std::make_shared<CmdOpDrawFrame>(m_particlePipeline);
+        m_particleSync = std::make_shared<CmdSyncDevice>(m_particleAsset);
+        {
+            auto upload = mgr.UploadSequence();
+            auto sync = std::make_shared<CmdSyncDevice>(m_particleAsset);
+            sync->OnUpdateRawData(ResourceId(2, 0), 0u, particleTexture.pixels);
+            upload->submit(sync, m_particleAsset);
+        }
 
-        auto vertexInput = std::make_shared<VertexInputAtlas>(0, std::vector<VertexComponent>{}, 0u, 0u,
-                                                             DataTypes::eUnsignedInt, true, kSpriteVertexCount, 1);
-        GraphicsPipelineConfig config;
-        config.depthTestEnable = false;
-        config.depthWriteEnable = false;
-        config.blendEnable = options.blend;
-        target.pipeline = mgr->CreatePipeline(vertexInput, layout, target.asset, scenePass, 0, config);
-        target.draw = std::make_shared<CmdOpDrawFrame>(target.pipeline);
-        // One sync per asset: the camera UBO and the instance buffer are written
-        // every frame, and only the owner asset knows which buffers are dirty.
-        target.sync = std::make_shared<CmdSyncDevice>(target.asset);
+        // ----- post-process pipeline --------------------------------------------
+        auto postLayout = std::make_shared<DescriptorLayoutAtlas>(MAX_FRAMES_IN_FLIGHT);
+        auto postParamSet = DescriptorLayoutAtlas::makeSet<PostComponent, PostComponentTable>(
+            0, {PostComponent::eParams}, UpdateFrequency::eEachFrame, false);
+        postParamSet.specs[0] = GBufferSpec{1, static_cast<uint32_t>(sizeof(PostBlock)), DataTypes::eCustom};
+        auto postSceneSet = DescriptorLayoutAtlas::makeSet<PostComponent, PostComponentTable>(
+            1, {PostComponent::eScene}, UpdateFrequency::eEachFrame, false);
+        postLayout->setDetails({postParamSet, postSceneSet});
 
-        auto upload = mgr->UploadSequence();
-        auto sync = std::make_shared<CmdSyncDevice>(target.asset);
-        sync->OnUpdateRawData(ResourceId(2, 0), 0u, texture.pixels);
-        upload->submit(sync, target.asset);
+        m_postAsset = mgr.CreateShaderAssetGroup(postLayout);
+        m_postAsset->addShaderSpirvCode(
+            "vert", std::vector<uint32_t>(shader::POST_VERT_SPV.begin(), shader::POST_VERT_SPV.end()));
+        m_postAsset->addShaderSpirvCode(
+            "frag", std::vector<uint32_t>(shader::POST_FRAG_SPV.begin(), shader::POST_FRAG_SPV.end()));
+
+        // Every view the post pass will sample must be bound before the pipeline is
+        // built (DESIGN.md 20.6): one resolve target per in-flight frame.
+        for (uint32_t frame = 0; frame < MAX_FRAMES_IN_FLIGHT; ++frame) {
+            auto combine = std::shared_ptr<TextureSamplerCombine>(
+                new TextureSamplerCombine(m_scenePass->offscreenViews()[frame], *m_sampler,
+                                          vk::ImageLayout::eShaderReadOnlyOptimal),
+                [](TextureSamplerCombine *pointer) { delete pointer; });
+            m_postAsset->addDescriptorResource(ResourceKey::make_key(ResourceId(1, 0), frame), combine);
+        }
+
+        auto fullscreenInput = std::make_shared<VertexInputAtlas>(0, std::vector<VertexComponent>{}, 0u, 0u,
+                                                                  DataTypes::eUnsignedInt, true, 3u, 1u);
+        GraphicsPipelineConfig postConfig;
+        postConfig.depthTestEnable = false;
+        postConfig.depthWriteEnable = false;
+        m_postPipeline = mgr.CreatePipeline(fullscreenInput, postLayout, m_postAsset, m_screenPass, 0, postConfig);
+        m_postDraw = std::make_shared<CmdOpDrawFrame>(m_postPipeline);
+        m_postFrameSync = std::make_shared<CmdSyncDevice>(m_postAsset);
+
+        // ----- text pipeline ----------------------------------------------------
+        auto textLayout = std::make_shared<DescriptorLayoutAtlas>(MAX_FRAMES_IN_FLIGHT);
+        auto textScreenSet = DescriptorLayoutAtlas::makeSet<TextComponent, TextComponentTable>(
+            0, {TextComponent::eScreen}, UpdateFrequency::eEachFrame, false);
+        textScreenSet.specs[0] = GBufferSpec{1, static_cast<uint32_t>(sizeof(CameraBlock)), DataTypes::eCustom};
+        auto textAtlasSet = DescriptorLayoutAtlas::makeSet<TextComponent, TextComponentTable>(
+            1, {TextComponent::eAtlas}, UpdateFrequency::eStatic, true);
+        TextureImageSpec atlasSpec;
+        atlasSpec.width = m_atlas.width();
+        atlasSpec.height = m_atlas.height();
+        atlasSpec.channels = 1;
+        atlasSpec.format = vk::Format::eR8Unorm; // coverage, not colour
+        atlasSpec.miplevels = 1;
+        atlasSpec.anisotropy = false;
+        atlasSpec.addressMode = vk::SamplerAddressMode::eClampToEdge;
+        textAtlasSet.specs[0] = atlasSpec;
+        auto textQuadSet = DescriptorLayoutAtlas::makeSet<TextComponent, TextComponentTable>(
+            2, {TextComponent::eQuads}, UpdateFrequency::eEachFrame, false);
+        textQuadSet.specs[0] =
+            GBufferSpec{kMaxGlyphQuads, static_cast<uint32_t>(sizeof(GlyphQuad)), DataTypes::eCustom};
+        textLayout->setDetails({textScreenSet, textAtlasSet, textQuadSet});
+
+        m_textAsset = mgr.CreateShaderAssetGroup(textLayout);
+        m_textAsset->addShaderSpirvCode(
+            "vert", std::vector<uint32_t>(shader::TEXT2D_VERT_SPV.begin(), shader::TEXT2D_VERT_SPV.end()));
+        m_textAsset->addShaderSpirvCode(
+            "frag", std::vector<uint32_t>(shader::TEXT2D_FRAG_SPV.begin(), shader::TEXT2D_FRAG_SPV.end()));
+
+        auto textVertexInput = std::make_shared<VertexInputAtlas>(0, std::vector<VertexComponent>{}, 0u, 0u,
+                                                                  DataTypes::eUnsignedInt, true, kSpriteVertexCount, 0);
+        GraphicsPipelineConfig textConfig;
+        textConfig.depthTestEnable = false;
+        textConfig.depthWriteEnable = false;
+        textConfig.blendEnable = true;
+        m_textPipeline = mgr.CreatePipeline(textVertexInput, textLayout, m_textAsset, m_screenPass, 0, textConfig);
+        m_textDraw = std::make_shared<CmdOpDrawFrame>(m_textPipeline);
+        m_textFrameSync = std::make_shared<CmdSyncDevice>(m_textAsset);
+        {
+            auto upload = mgr.UploadSequence();
+            auto sync = std::make_shared<CmdSyncDevice>(m_textAsset);
+            sync->OnUpdateRawData(ResourceId(1, 0), 0u, m_atlas.pixels());
+            upload->submit(sync, m_textAsset);
+        }
+
+        std::cout << "[breakout] " << gameWidth << "x" << gameHeight << ", " << samples << "x MSAA, "
+                  << static_cast<uint32_t>(Sprite::eCount) << " sprite pipelines, "
+                  << (m_cli.blend ? "alpha blending" : "blending OFF") << ", " << (m_cli.demo ? "demo" : "interactive")
+                  << " mode, seed " << run.seed << "\n";
+        std::cout << "[breakout] font " << m_atlas.width() << "x" << m_atlas.height() << " (" << m_atlas.glyphCount()
+                  << " glyphs), level " << m_game.level << " with " << m_game.levels[m_game.level].bricks.size()
+                  << " bricks\n";
     }
 
-    // ----- particles --------------------------------------------------------
-    // Same shader pair as the sprites but a different instance record and an
-    // additive blend state, so it needs its own pipeline.
-    const LoadedTexture particleTexture = loadTexture(assetPath("assets/textures/breakout/particle.png").c_str());
-    auto particleLayout = std::make_shared<DescriptorLayoutAtlas>(MAX_FRAMES_IN_FLIGHT);
-    auto particleCameraSet = DescriptorLayoutAtlas::makeSet<SpriteComponent, SpriteComponentTable>(
-        0, {SpriteComponent::eCamera}, UpdateFrequency::eEachFrame, false);
-    particleCameraSet.specs[0] = GBufferSpec{1, static_cast<uint32_t>(sizeof(CameraBlock)), DataTypes::eCustom};
-    auto particleInstanceSet = DescriptorLayoutAtlas::makeSet<SpriteComponent, SpriteComponentTable>(
-        1, {SpriteComponent::eInstances}, UpdateFrequency::eEachFrame, false);
-    particleInstanceSet.specs[0] =
-        GBufferSpec{kMaxParticleInstances, static_cast<uint32_t>(sizeof(ParticleInstance)), DataTypes::eCustom};
-    auto particleTextureSet = DescriptorLayoutAtlas::makeSet<SpriteComponent, SpriteComponentTable>(
-        2, {SpriteComponent::eTexture}, UpdateFrequency::eStatic, true);
-    TextureImageSpec particleTextureSpec;
-    particleTextureSpec.width = static_cast<uint32_t>(particleTexture.width);
-    particleTextureSpec.height = static_cast<uint32_t>(particleTexture.height);
-    particleTextureSpec.channels = static_cast<uint32_t>(particleTexture.channels);
-    particleTextureSpec.miplevels = particleTexture.mipLevels;
-    particleTextureSpec.format = vk::Format::eR8G8B8A8Srgb;
-    particleTextureSet.specs[0] = particleTextureSpec;
-    particleLayout->setDetails({particleCameraSet, particleInstanceSet, particleTextureSet});
-
-    auto particleAsset = mgr->CreateShaderAssetGroup(particleLayout);
-    particleAsset->addShaderSpirvCode(
-        "vert", std::vector<uint32_t>(shader::PARTICLE_VERT_SPV.begin(), shader::PARTICLE_VERT_SPV.end()));
-    particleAsset->addShaderSpirvCode(
-        "frag", std::vector<uint32_t>(shader::PARTICLE_FRAG_SPV.begin(), shader::PARTICLE_FRAG_SPV.end()));
-
-    auto particleVertexInput = std::make_shared<VertexInputAtlas>(0, std::vector<VertexComponent>{}, 0u, 0u,
-                                                                 DataTypes::eUnsignedInt, true, kSpriteVertexCount, 0);
-    GraphicsPipelineConfig particleConfig;
-    particleConfig.depthTestEnable = false;
-    particleConfig.depthWriteEnable = false;
-    particleConfig.blendAttachments = {ColorBlendAttachment::additive()};
-    auto particlePipeline =
-        mgr->CreatePipeline(particleVertexInput, particleLayout, particleAsset, scenePass, 0, particleConfig);
-    auto particleDraw = std::make_shared<CmdOpDrawFrame>(particlePipeline);
-    auto particleSync = std::make_shared<CmdSyncDevice>(particleAsset);
+    void record(examples::AppHost &host, const examples::FrameContext &frame) override
     {
-        auto upload = mgr->UploadSequence();
-        auto sync = std::make_shared<CmdSyncDevice>(particleAsset);
-        sync->OnUpdateRawData(ResourceId(2, 0), 0u, particleTexture.pixels);
-        upload->submit(sync, particleAsset);
-    }
+        RenderManager &mgr = host.manager();
+        LoopSequence &sequence = host.sequence();
+        GLFWwindow &window = host.window();
+        const examples::RunOptions &run = host.options();
+        const uint32_t slot = frame.frameInFlight;
 
-    // ----- post-process pipeline --------------------------------------------
-    auto postLayout = std::make_shared<DescriptorLayoutAtlas>(MAX_FRAMES_IN_FLIGHT);
-    auto postParamSet = DescriptorLayoutAtlas::makeSet<PostComponent, PostComponentTable>(
-        0, {PostComponent::eParams}, UpdateFrequency::eEachFrame, false);
-    postParamSet.specs[0] = GBufferSpec{1, static_cast<uint32_t>(sizeof(PostBlock)), DataTypes::eCustom};
-    auto postSceneSet = DescriptorLayoutAtlas::makeSet<PostComponent, PostComponentTable>(
-        1, {PostComponent::eScene}, UpdateFrequency::eEachFrame, false);
-    postLayout->setDetails({postParamSet, postSceneSet});
-
-    auto postAsset = mgr->CreateShaderAssetGroup(postLayout);
-    postAsset->addShaderSpirvCode("vert", std::vector<uint32_t>(shader::POST_VERT_SPV.begin(),
-                                                               shader::POST_VERT_SPV.end()));
-    postAsset->addShaderSpirvCode("frag", std::vector<uint32_t>(shader::POST_FRAG_SPV.begin(),
-                                                               shader::POST_FRAG_SPV.end()));
-
-    // Every view the post pass will sample must be bound before the pipeline is
-    // built (DESIGN.md 20.6): one resolve target per in-flight frame.
-    for (uint32_t frame = 0; frame < MAX_FRAMES_IN_FLIGHT; ++frame) {
-        auto combine = std::shared_ptr<TextureSamplerCombine>(
-            new TextureSamplerCombine(scenePass->offscreenViews()[frame], *sampler,
-                                      vk::ImageLayout::eShaderReadOnlyOptimal),
-            [](TextureSamplerCombine *pointer) { delete pointer; });
-        postAsset->addDescriptorResource(ResourceKey::make_key(ResourceId(1, 0), frame), combine);
-    }
-
-    auto fullscreenInput = std::make_shared<VertexInputAtlas>(0, std::vector<VertexComponent>{}, 0u, 0u,
-                                                             DataTypes::eUnsignedInt, true, 3u, 1u);
-    GraphicsPipelineConfig postConfig;
-    postConfig.depthTestEnable = false;
-    postConfig.depthWriteEnable = false;
-    auto postPipeline = mgr->CreatePipeline(fullscreenInput, postLayout, postAsset, screenPass, 0, postConfig);
-    auto postDraw = std::make_shared<CmdOpDrawFrame>(postPipeline);
-    auto postFrameSync = std::make_shared<CmdSyncDevice>(postAsset);
-
-    // ----- text pipeline ----------------------------------------------------
-    auto textLayout = std::make_shared<DescriptorLayoutAtlas>(MAX_FRAMES_IN_FLIGHT);
-    auto textScreenSet = DescriptorLayoutAtlas::makeSet<TextComponent, TextComponentTable>(
-        0, {TextComponent::eScreen}, UpdateFrequency::eEachFrame, false);
-    textScreenSet.specs[0] = GBufferSpec{1, static_cast<uint32_t>(sizeof(CameraBlock)), DataTypes::eCustom};
-    auto textAtlasSet = DescriptorLayoutAtlas::makeSet<TextComponent, TextComponentTable>(
-        1, {TextComponent::eAtlas}, UpdateFrequency::eStatic, true);
-    TextureImageSpec atlasSpec;
-    atlasSpec.width = atlas.width();
-    atlasSpec.height = atlas.height();
-    atlasSpec.channels = 1;
-    atlasSpec.format = vk::Format::eR8Unorm; // coverage, not colour
-    atlasSpec.miplevels = 1;
-    atlasSpec.anisotropy = false;
-    atlasSpec.addressMode = vk::SamplerAddressMode::eClampToEdge;
-    textAtlasSet.specs[0] = atlasSpec;
-    auto textQuadSet = DescriptorLayoutAtlas::makeSet<TextComponent, TextComponentTable>(
-        2, {TextComponent::eQuads}, UpdateFrequency::eEachFrame, false);
-    textQuadSet.specs[0] = GBufferSpec{kMaxGlyphQuads, static_cast<uint32_t>(sizeof(GlyphQuad)), DataTypes::eCustom};
-    textLayout->setDetails({textScreenSet, textAtlasSet, textQuadSet});
-
-    auto textAsset = mgr->CreateShaderAssetGroup(textLayout);
-    textAsset->addShaderSpirvCode("vert", std::vector<uint32_t>(shader::TEXT2D_VERT_SPV.begin(),
-                                                               shader::TEXT2D_VERT_SPV.end()));
-    textAsset->addShaderSpirvCode("frag", std::vector<uint32_t>(shader::TEXT2D_FRAG_SPV.begin(),
-                                                               shader::TEXT2D_FRAG_SPV.end()));
-
-    auto textVertexInput = std::make_shared<VertexInputAtlas>(0, std::vector<VertexComponent>{}, 0u, 0u,
-                                                             DataTypes::eUnsignedInt, true, kSpriteVertexCount, 0);
-    GraphicsPipelineConfig textConfig;
-    textConfig.depthTestEnable = false;
-    textConfig.depthWriteEnable = false;
-    textConfig.blendEnable = true;
-    auto textPipeline = mgr->CreatePipeline(textVertexInput, textLayout, textAsset, screenPass, 0, textConfig);
-    auto textDraw = std::make_shared<CmdOpDrawFrame>(textPipeline);
-    auto textFrameSync = std::make_shared<CmdSyncDevice>(textAsset);
-    {
-        auto upload = mgr->UploadSequence();
-        auto sync = std::make_shared<CmdSyncDevice>(textAsset);
-        sync->OnUpdateRawData(ResourceId(1, 0), 0u, atlas.pixels());
-        upload->submit(sync, textAsset);
-    }
-
-    std::cout << "[breakout] " << gameWidth << "x" << gameHeight << ", " << samples << "x MSAA, "
-              << static_cast<uint32_t>(Sprite::eCount) << " sprite pipelines, "
-              << (options.blend ? "alpha blending" : "blending OFF") << ", "
-              << (options.demo ? "demo" : "interactive") << " mode, seed " << run.seed << "\n";
-    std::cout << "[breakout] font " << atlas.width() << "x" << atlas.height() << " (" << atlas.glyphCount()
-              << " glyphs), level " << game.level << " with " << game.levels[game.level].bricks.size()
-              << " bricks\n";
-
-    // ----- frame loop -------------------------------------------------------
-    auto sequence = mgr->DrawFrameSequence();
-    std::vector<GlyphQuad> glyphQuads;
-    std::vector<ParticleInstance> particleInstances;
-
-    uint32_t dumpsWritten = 0;
-    bool verified = false;
-    // The staging -> device copy happens inside the frame's own sequence, so the
-    // device buffer can only be read back once that frame has been submitted.
-    // The CPU array is snapshotted on the first frame and compared one frame later.
-    std::vector<SpriteInstance> verifySnapshot;
-    bool verifyPending = false;
-    float wallClock = 0.0f;
-    float simTime = 0.0f;
-    uint32_t winHold = 0;
-    examples::FrameRunner runner(run);
-
-    while (!window.shouldClose() && runner.shouldContinue()) {
-        window.poolEvents();
-        runner.applyScriptedResize(window);
-        float currentTime = 0.0f;
-        window.processInputEvents(currentTime); // ESC closes, and drives the frame clock
-        currentTime = runner.frameTime(currentTime);
-
-        const float dt = options.demo ? 1.0f / 60.0f : std::min(std::max(currentTime - wallClock, 0.0f), 0.05f);
-        wallClock = currentTime;
-        simTime += dt;
+        // FrameRunner 已 poll 事件并把 frame.time 算好（交互 = 墙钟，测试 =
+        // frameIndex * fixedDt）；这里换算模拟步长并推进游戏状态。
+        const float dt = m_cli.demo ? 1.0f / 60.0f : std::min(std::max(frame.time - m_wallClock, 0.0f), 0.05f);
+        m_wallClock = frame.time;
+        m_simTime += dt;
 
         // --- input ---
         Input input;
-        if (options.demo) {
+        if (m_cli.demo) {
             // Attract mode: the paddle tracks the ball and SPACE is held until
             // the ball is released.  Deterministic by construction -- no clock,
             // no mouse, no random goal.
-            if (game.state == GameState::eActive) {
-                const float target = game.ball.position.x + game.ball.size.x / 2.0f - game.player.size.x / 2.0f;
-                input.left = game.player.position.x > target + 1.0f;
-                input.right = game.player.position.x < target - 1.0f;
+            if (m_game.state == GameState::eActive) {
+                const float target = m_game.ball.position.x + m_game.ball.size.x / 2.0f - m_game.player.size.x / 2.0f;
+                input.left = m_game.player.position.x > target + 1.0f;
+                input.right = m_game.player.position.x < target - 1.0f;
                 input.space = true;
-            } else if (game.state == GameState::eMenu) {
+            } else if (m_game.state == GameState::eMenu) {
                 input.enter = true;
             }
             // eWin: hold ENTER back for a second so a dump can catch the win
             // screen, then advance to the next level instead of waiting for a
             // human (which is what the reference's GAME_WIN state does).
         } else {
-            // 快照在 processInputEvents() 内构建，这里直接读取本帧状态。
+            // 快照在 FrameRunner 的 processInputEvents() 内构建，这里直接读取本帧状态。
             const InputSnapshot &snapshot = window.input();
             input.left = snapshot.keyDown(GLFW_KEY_A) || snapshot.keyDown(GLFW_KEY_LEFT);
             input.right = snapshot.keyDown(GLFW_KEY_D) || snapshot.keyDown(GLFW_KEY_RIGHT);
@@ -1591,25 +1508,20 @@ void test(const Options &options, const examples::RunOptions &run)
             input.down = snapshot.keyDown(GLFW_KEY_S);
         }
 
-        game.tick(dt, input);
-        if (options.demo) {
-            if (game.state == GameState::eWin) {
-                if (++winHold > 60) {
-                    game.advanceLevel();
-                    winHold = 0;
+        m_game.tick(dt, input);
+        if (m_cli.demo) {
+            if (m_game.state == GameState::eWin) {
+                if (++m_winHold > 60) {
+                    m_game.advanceLevel();
+                    m_winHold = 0;
                 }
             } else {
-                winHold = 0;
+                m_winHold = 0;
             }
         }
 
-        if (!sequence->prepareFrame()) {
-            continue;
-        }
-        const uint32_t frame = sequence->getFrameInFlight();
-
         // --- instance buffers from the game state ---
-        for (SpriteKind &target : spriteKinds) {
+        for (SpriteKind &target : m_spriteKinds) {
             target.instances.clear();
         }
         const auto addSprite = [&](Sprite kind, glm::vec2 position, glm::vec2 size, glm::vec3 color) {
@@ -1617,56 +1529,55 @@ void test(const Options &options, const examples::RunOptions &run)
             instance.position = position;
             instance.size = size;
             instance.color = glm::vec4(color, 1.0f);
-            spriteKinds[static_cast<size_t>(kind)].instances.push_back(instance);
+            m_spriteKinds[static_cast<size_t>(kind)].instances.push_back(instance);
         };
 
         // Painter's order, exactly as the reference draws: background, bricks,
         // paddle, power-ups, particles, ball.  There is no depth buffer.
-        addSprite(Sprite::eBackground, glm::vec2(0.0f), glm::vec2(gameWidth, gameHeight), glm::vec3(1.0f));
-        for (const GameObject &brick : game.levels[game.level].bricks) {
+        addSprite(Sprite::eBackground, glm::vec2(0.0f), glm::vec2(m_gameWidth, m_gameHeight), glm::vec3(1.0f));
+        for (const GameObject &brick : m_game.levels[m_game.level].bricks) {
             if (!brick.destroyed) {
-                addSprite(brick.solid ? Sprite::eBlockSolid : Sprite::eBlock, brick.position, brick.size,
-                          brick.color);
+                addSprite(brick.solid ? Sprite::eBlockSolid : Sprite::eBlock, brick.position, brick.size, brick.color);
             }
         }
-        addSprite(Sprite::ePaddle, game.player.position, game.player.size, game.player.color);
-        for (const PowerUp &powerUp : game.powerUps) {
+        addSprite(Sprite::ePaddle, m_game.player.position, m_game.player.size, m_game.player.color);
+        for (const PowerUp &powerUp : m_game.powerUps) {
             if (!powerUp.body.destroyed) {
-                addSprite(powerUpSprite(powerUp.type), powerUp.body.position, powerUp.body.size,
-                          powerUp.body.color);
+                addSprite(powerUpSprite(powerUp.type), powerUp.body.position, powerUp.body.size, powerUp.body.color);
             }
         }
-        addSprite(Sprite::eBall, game.ball.position, game.ball.size, game.ball.color);
+        addSprite(Sprite::eBall, m_game.ball.position, m_game.ball.size, m_game.ball.color);
 
         // Particles: only the live ones go to the GPU, so the draw count is the
         // real particle count instead of a discard-everything 500.
-        particleInstances.clear();
-        for (const Particle &particle : game.particles.particles) {
+        m_particleInstances.clear();
+        for (const Particle &particle : m_game.particles.particles()) {
             if (particle.life <= 0.0f) {
                 continue;
             }
             ParticleInstance instance;
             instance.position = particle.position;
             instance.color = particle.color;
-            particleInstances.push_back(instance);
+            m_particleInstances.push_back(instance);
         }
 
         // Text: rebuilt every frame because the HUD shows the lives count.
-        glyphQuads.clear();
+        m_glyphQuads.clear();
         const float uiScale = 1.0f;
-        layoutRun(atlas, "Lives:" + std::to_string(game.lives), 5.0f, 5.0f, uiScale, glm::vec3(1.0f), glyphQuads);
-        if (game.state == GameState::eMenu) {
-            layoutRun(atlas, "Press ENTER to start", 250.0f, gameHeight / 2.0f, 1.0f, glm::vec3(1.0f), glyphQuads);
-            layoutRun(atlas, "Press W or S to select level", 245.0f, gameHeight / 2.0f + 20.0f, 0.75f,
-                      glm::vec3(1.0f), glyphQuads);
-        } else if (game.state == GameState::eWin) {
-            layoutRun(atlas, "You WON!!!", 320.0f, gameHeight / 2.0f - 20.0f, 1.0f, glm::vec3(0.0f, 1.0f, 0.0f),
-                      glyphQuads);
-            layoutRun(atlas, "Press ENTER to retry or ESC to quit", 130.0f, gameHeight / 2.0f, 1.0f,
-                      glm::vec3(1.0f, 1.0f, 0.0f), glyphQuads);
+        layoutRun(m_atlas, "Lives:" + std::to_string(m_game.lives), 5.0f, 5.0f, uiScale, glm::vec3(1.0f), m_glyphQuads);
+        if (m_game.state == GameState::eMenu) {
+            layoutRun(m_atlas, "Press ENTER to start", 250.0f, m_gameHeight / 2.0f, 1.0f, glm::vec3(1.0f),
+                      m_glyphQuads);
+            layoutRun(m_atlas, "Press W or S to select level", 245.0f, m_gameHeight / 2.0f + 20.0f, 0.75f,
+                      glm::vec3(1.0f), m_glyphQuads);
+        } else if (m_game.state == GameState::eWin) {
+            layoutRun(m_atlas, "You WON!!!", 320.0f, m_gameHeight / 2.0f - 20.0f, 1.0f, glm::vec3(0.0f, 1.0f, 0.0f),
+                      m_glyphQuads);
+            layoutRun(m_atlas, "Press ENTER to retry or ESC to quit", 130.0f, m_gameHeight / 2.0f, 1.0f,
+                      glm::vec3(1.0f, 1.0f, 0.0f), m_glyphQuads);
         }
-        if (glyphQuads.size() > kMaxGlyphQuads) {
-            glyphQuads.resize(kMaxGlyphQuads);
+        if (m_glyphQuads.size() > kMaxGlyphQuads) {
+            m_glyphQuads.resize(kMaxGlyphQuads);
         }
 
         // --- per-frame uploads ---
@@ -1676,208 +1587,208 @@ void test(const Options &options, const examples::RunOptions &run)
         // ortho(0, w, h, 0) with bottom/top swapped for the flipped NDC.
         // text_rendering does the opposite -- ortho(0, w, h, 0) -- because its
         // glyph rects are laid out with +y up (see DESIGN.md 26.4 / 27.5).
-        cameraBlock.projection = glm::ortho(0.0f, gameWidth, 0.0f, gameHeight, -1.0f, 1.0f);
+        cameraBlock.projection = glm::ortho(0.0f, m_gameWidth, 0.0f, m_gameHeight, -1.0f, 1.0f);
 
-        for (size_t kind = 0; kind < spriteKinds.size(); ++kind) {
-            SpriteKind &target = spriteKinds[kind];
+        for (size_t kind = 0; kind < m_spriteKinds.size(); ++kind) {
+            SpriteKind &target = m_spriteKinds[kind];
             if (target.instances.size() > target.capacity) {
                 throw std::runtime_error("breakout: " + std::string(kSpriteKinds[kind].name)
                                          + " instance bucket overflow");
             }
-            target.draw->OnUpdateRawData(ResourceId(0, 0), frame, cameraBlock);
+            target.draw->OnUpdateRawData(ResourceId(0, 0), slot, cameraBlock);
             target.pipeline->setInstanceCount(static_cast<uint32_t>(target.instances.size()));
             if (!target.instances.empty()) {
-                target.draw->OnUpdateRawData(ResourceId(1, 0), frame, target.instances);
+                target.draw->OnUpdateRawData(ResourceId(1, 0), slot, target.instances);
             }
         }
 
-        particleDraw->OnUpdateRawData(ResourceId(0, 0), frame, cameraBlock);
-        particlePipeline->setInstanceCount(static_cast<uint32_t>(particleInstances.size()));
-        if (!particleInstances.empty()) {
-            particleDraw->OnUpdateRawData(ResourceId(1, 0), frame, particleInstances);
+        m_particleDraw->OnUpdateRawData(ResourceId(0, 0), slot, cameraBlock);
+        m_particlePipeline->setInstanceCount(static_cast<uint32_t>(m_particleInstances.size()));
+        if (!m_particleInstances.empty()) {
+            m_particleDraw->OnUpdateRawData(ResourceId(1, 0), slot, m_particleInstances);
         }
 
         PostBlock postBlock;
-        const bool forceShake = options.effect == ForcedEffect::eShake;
-        const bool forceConfuse = options.effect == ForcedEffect::eConfuse;
-        const bool forceChaos = options.effect == ForcedEffect::eChaos;
-        postBlock.params = glm::vec4(simTime, (game.confuse || forceConfuse) ? 1.0f : 0.0f,
-                                     (game.chaos || forceChaos) ? 1.0f : 0.0f,
-                                     (game.shake || forceShake) ? 1.0f : 0.0f);
-        postDraw->OnUpdateRawData(ResourceId(0, 0), frame, postBlock);
+        const bool forceShake = m_cli.effect == ForcedEffect::eShake;
+        const bool forceConfuse = m_cli.effect == ForcedEffect::eConfuse;
+        const bool forceChaos = m_cli.effect == ForcedEffect::eChaos;
+        postBlock.params =
+            glm::vec4(m_simTime, (m_game.confuse || forceConfuse) ? 1.0f : 0.0f,
+                      (m_game.chaos || forceChaos) ? 1.0f : 0.0f, (m_game.shake || forceShake) ? 1.0f : 0.0f);
+        m_postDraw->OnUpdateRawData(ResourceId(0, 0), slot, postBlock);
 
-        textDraw->OnUpdateRawData(ResourceId(0, 0), frame, cameraBlock);
-        textPipeline->setInstanceCount(static_cast<uint32_t>(glyphQuads.size()));
-        if (!glyphQuads.empty()) {
-            textDraw->OnUpdateRawData(ResourceId(2, 0), frame, glyphQuads);
+        m_textDraw->OnUpdateRawData(ResourceId(0, 0), slot, cameraBlock);
+        m_textPipeline->setInstanceCount(static_cast<uint32_t>(m_glyphQuads.size()));
+        if (!m_glyphQuads.empty()) {
+            m_textDraw->OnUpdateRawData(ResourceId(2, 0), slot, m_glyphQuads);
         }
 
         // --- one-off data path check -----------------------------------------
         // Frame 0 only records the snapshot; the comparison runs once the first
         // frame has actually been submitted, otherwise the device copy has not
         // happened yet and the buffer still holds its allocation contents.
-        const SpriteKind &block = spriteKinds[static_cast<size_t>(Sprite::eBlock)];
-        if (run.verify && !verified && !verifyPending) {
-            verifySnapshot = block.instances;
-            verifyPending = true;
-        } else if (verifyPending && !verified) {
-            const size_t expected = verifySnapshot.size() * sizeof(SpriteInstance);
-            auto probe = mgr->UploadSequence();
+        const SpriteKind &block = m_spriteKinds[static_cast<size_t>(Sprite::eBlock)];
+        if (run.verify && !m_verified && !m_verifyPending) {
+            m_verifySnapshot = block.instances;
+            m_verifyPending = true;
+        } else if (m_verifyPending && !m_verified) {
+            const size_t expected = m_verifySnapshot.size() * sizeof(SpriteInstance);
+            auto probe = mgr.UploadSequence();
             const auto bytes = probe->ReadBack(block.asset, ResourceId(1, 0), expected);
-            const bool same = bytes.size() >= expected
-                              && std::memcmp(bytes.data(), verifySnapshot.data(), expected) == 0;
+            const bool same =
+                bytes.size() >= expected && std::memcmp(bytes.data(), m_verifySnapshot.data(), expected) == 0;
             examples::CurrentVerify().check(
-                std::string(kSpriteKinds[static_cast<size_t>(Sprite::eBlock)].name) +
-                    " instance buffer equals CPU array",
-                same, std::to_string(verifySnapshot.size()) + " x " + std::to_string(sizeof(SpriteInstance)) + " B");
-            verified = true;
+                std::string(kSpriteKinds[static_cast<size_t>(Sprite::eBlock)].name)
+                    + " instance buffer equals CPU array",
+                same, std::to_string(m_verifySnapshot.size()) + " x " + std::to_string(sizeof(SpriteInstance)) + " B");
+            m_verified = true;
         }
 
         // --- record ----------------------------------------------------------
-        sequence->beginRecording();
         // Every asset whose staging buffer changed this frame copies it into
         // the device buffer here; a missing one silently draws last frame's
         // data (the 24.12 pitfall).
-        for (const SpriteKind &target : spriteKinds) {
-            sequence->record(target.sync);
+        for (const SpriteKind &target : m_spriteKinds) {
+            sequence.record(target.sync);
         }
-        sequence->record(particleSync);
-        sequence->record(postFrameSync);
-        sequence->record(textFrameSync);
+        sequence.record(m_particleSync);
+        sequence.record(m_postFrameSync);
+        sequence.record(m_textFrameSync);
 
         // Scene: everything up to (but excluding) the ball, then the particles,
         // then the ball -- the reference's draw order.
-        sequence->recordPass(scenePass, [&]() {
+        sequence.recordPass(m_scenePass, [&]() {
             for (uint32_t kind = 0; kind < static_cast<uint32_t>(Sprite::eBall); ++kind) {
-                if (spriteKinds[kind].instances.empty()) {
+                if (m_spriteKinds[kind].instances.empty()) {
                     continue;
                 }
-                sequence->record(spriteKinds[kind].draw);
+                sequence.record(m_spriteKinds[kind].draw);
             }
-            if (!particleInstances.empty()) {
-                sequence->record(particleDraw);
+            if (!m_particleInstances.empty()) {
+                sequence.record(m_particleDraw);
             }
-            if (!spriteKinds[static_cast<size_t>(Sprite::eBall)].instances.empty()) {
-                sequence->record(spriteKinds[static_cast<size_t>(Sprite::eBall)].draw);
+            if (!m_spriteKinds[static_cast<size_t>(Sprite::eBall)].instances.empty()) {
+                sequence.record(m_spriteKinds[static_cast<size_t>(Sprite::eBall)].draw);
             }
         });
 
         // Screen: post-processing, then the HUD on top of it (the reference
         // renders text after the post-process quad for exactly this reason).
-        sequence->recordPass(screenPass, [&]() {
-            sequence->record(postDraw);
-            if (!glyphQuads.empty()) {
-                sequence->record(textDraw);
+        sequence.recordPass(m_screenPass, [&]() {
+            sequence.record(m_postDraw);
+            if (!m_glyphQuads.empty()) {
+                sequence.record(m_textDraw);
             }
         });
+    }
 
-        sequence->endRecording();
-        sequence->submitFrame();
+    std::vector<DumpRequest> captureRequests(examples::AppHost &host, const examples::FrameContext &frame) override
+    {
+        DumpRequest frameRequest;
+        frameRequest.label = m_cli.effect == ForcedEffect::eNone ? "frame" : "frame-effect";
+        frameRequest.image = host.manager().getSwapChain()->getImages()[frame.imageIndex];
+        frameRequest.format = m_swapFormat;
+        frameRequest.extent = m_extent;
+        frameRequest.layout = vk::ImageLayout::ePresentSrcKHR;
+        frameRequest.encoding = DumpEncoding::eColor;
 
-        if (runner.dumpDue(runner.rendered())) {
-            auto readback = ImageReadback(mgr->getLogicalDevice(), mgr->memoryProperties(),
-                                          mgr->getMemoryAllocator(), mgr->getGraphicsQueue(),
-                                          *mgr->getQueueFamilyIndices().graphicsFamily);
-            DumpRequest frameRequest;
-            frameRequest.label = options.effect == ForcedEffect::eNone ? "frame" : "frame-effect";
-            frameRequest.image = mgr->getSwapChain()->getImages()[sequence->getImageIndex()];
-            frameRequest.format = swapFormat;
-            frameRequest.extent = extent;
-            frameRequest.layout = vk::ImageLayout::ePresentSrcKHR;
-            frameRequest.encoding = DumpEncoding::eColor;
+        // The scene target is linear UNORM while the frame is sRGB-encoded
+        // by the swapchain, so the two means differ by the transfer curve
+        // (~0.735 vs 0.5 for mid grey).  The scene dump is there to separate
+        // "the post-processor did this" from "the scene really looks like
+        // that".
+        DumpRequest sceneRequest;
+        sceneRequest.label = "scene";
+        sceneRequest.image = m_scenePass->offscreenImages()[frame.frameInFlight];
+        sceneRequest.format = m_sceneFormat;
+        sceneRequest.extent = m_scenePass->extent();
+        sceneRequest.layout = vk::ImageLayout::eShaderReadOnlyOptimal;
+        sceneRequest.encoding = DumpEncoding::eColor;
 
-            // The scene target is linear UNORM while the frame is sRGB-encoded
-            // by the swapchain, so the two means differ by the transfer curve
-            // (~0.735 vs 0.5 for mid grey).  The scene dump is there to separate
-            // "the post-processor did this" from "the scene really looks like
-            // that".
-            DumpRequest sceneRequest;
-            sceneRequest.label = "scene";
-            sceneRequest.image = scenePass->offscreenImages()[frame];
-            sceneRequest.format = sceneFormat;
-            sceneRequest.extent = scenePass->extent();
-            sceneRequest.layout = vk::ImageLayout::eShaderReadOnlyOptimal;
-            sceneRequest.encoding = DumpEncoding::eColor;
+        return {frameRequest, sceneRequest};
+    }
 
-            const auto results = DumpImages(readback, {frameRequest, sceneRequest}, run.dumpDir, 0);
-            for (const DumpResult &result : results) {
-                std::cout << "[dump] " << result.path.string() << " mean=(" << result.meanColor.r << ","
-                          << result.meanColor.g << "," << result.meanColor.b << ")\n";
-            }
-            ++dumpsWritten;
+    void verify(examples::AppHost *host, examples::VerifyContext &checks) override
+    {
+        if (host == nullptr) {
+            // --self-test：纯 CPU 自检，不创建窗口 / Vulkan；失败抛异常映射退出码 1。
+            runSelfTests();
+            return;
         }
-
-        if (!sequence->presentFrame()) {
-            continue;
+        const examples::RunOptions &run = host->options();
+        if (run.frameLimit() > 0) {
+            checks.checkEqual("presented frames", host->framesPresented(), run.frameLimit());
+        } else {
+            checks.check("presented frames", host->framesPresented() > 0,
+                         "rendered=" + std::to_string(host->framesPresented()));
         }
-        runner.onFramePresented();
+        if (run.dump || run.capture) {
+            checks.check("capture written", host->dumpsWritten() > 0, "files=" + std::to_string(host->dumpsWritten()));
+        }
+        if (run.verify && !m_verified) {
+            checks.check("sprite buffer readback completed (needs at least two frames)", false,
+                         "--verify needs at least two frames (rendered=" + std::to_string(host->framesPresented())
+                             + ")");
+        }
     }
 
-    auto &verify = examples::CurrentVerify();
-    if (run.frameLimit() > 0) {
-        verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
-    } else {
-        verify.check("presented frames", runner.rendered() > 0,
-                     "rendered=" + std::to_string(runner.rendered()));
-    }
-    if (run.dump) {
-        verify.check("capture written", dumpsWritten > 0, "batches=" + std::to_string(dumpsWritten));
-    }
-    if (run.verify && !verified) {
-        verify.check("sprite buffer readback completed (needs at least two frames)", false,
-                     "--verify needs at least two frames (rendered=" + std::to_string(runner.rendered()) + ")");
-    }
-    if (run.stats) {
-        std::cout << "[stats] frames=" << runner.rendered() << " level=" << game.level << " lives=" << game.lives
-                  << " bricksDestroyed=" << game.bricksDestroyed << " bricksAlive="
-                  << game.levels[game.level].aliveCount() << " powerUpsSpawned=" << game.powerUpsSpawned
-                  << " powerUpsCollected=" << game.powerUpsCollected << " livesLost=" << game.livesLost
-                  << " levelsCleared=" << game.levelsCleared << "\n";
-        std::cout << "[stats] ball=(" << game.ball.position.x << "," << game.ball.position.y << ") paddle="
-                  << game.player.position.x << " particlesAlive=" << game.particles.aliveCount()
-                  << " effect=" << (game.chaos ? "chaos" : game.confuse ? "confuse" : game.shake ? "shake" : "none")
+    void stats(examples::AppHost &host) override
+    {
+        if (!host.options().stats) {
+            return;
+        }
+        const Game &game = m_game;
+        std::cout << "[stats] frames=" << host.framesPresented() << " level=" << game.level << " lives=" << game.lives
+                  << " bricksDestroyed=" << game.bricksDestroyed
+                  << " bricksAlive=" << game.levels[game.level].aliveCount()
+                  << " powerUpsSpawned=" << game.powerUpsSpawned << " powerUpsCollected=" << game.powerUpsCollected
+                  << " livesLost=" << game.livesLost << " levelsCleared=" << game.levelsCleared << "\n";
+        std::cout << "[stats] ball=(" << game.ball.position.x << "," << game.ball.position.y
+                  << ") paddle=" << game.player.position.x << " particlesAlive=" << game.particles.aliveCount()
+                  << " effect="
+                  << (game.chaos   ? "chaos" :
+                      game.confuse ? "confuse" :
+                      game.shake   ? "shake" :
+                                     "none")
                   << "\n";
     }
-}
+
+private:
+    Options m_cli;
+    Game m_game;
+    FontAtlas m_atlas;
+    std::shared_ptr<IRenderPass> m_scenePass;
+    std::shared_ptr<IRenderPass> m_screenPass;
+    std::array<SpriteKind, static_cast<size_t>(Sprite::eCount)> m_spriteKinds;
+    std::shared_ptr<vk::Sampler> m_sampler;
+    std::shared_ptr<ShaderAssetGroup> m_particleAsset;
+    std::shared_ptr<GraphicsPipeline> m_particlePipeline;
+    std::shared_ptr<CmdOpDrawFrame> m_particleDraw;
+    std::shared_ptr<CmdSyncDevice> m_particleSync;
+    std::shared_ptr<ShaderAssetGroup> m_postAsset;
+    std::shared_ptr<GraphicsPipeline> m_postPipeline;
+    std::shared_ptr<CmdOpDrawFrame> m_postDraw;
+    std::shared_ptr<CmdSyncDevice> m_postFrameSync;
+    std::shared_ptr<ShaderAssetGroup> m_textAsset;
+    std::shared_ptr<GraphicsPipeline> m_textPipeline;
+    std::shared_ptr<CmdOpDrawFrame> m_textDraw;
+    std::shared_ptr<CmdSyncDevice> m_textFrameSync;
+    std::vector<GlyphQuad> m_glyphQuads;
+    std::vector<ParticleInstance> m_particleInstances;
+    std::vector<SpriteInstance> m_verifySnapshot;
+    bool m_verifyPending = false;
+    bool m_verified = false;
+    float m_wallClock = 0.0f;
+    float m_simTime = 0.0f;
+    uint32_t m_winHold = 0;
+    float m_gameWidth = 0.0f;
+    float m_gameHeight = 0.0f;
+    vk::Extent2D m_extent{};
+    vk::Format m_sceneFormat = vk::Format::eR8G8B8A8Unorm;
+    vk::Format m_swapFormat = vk::Format::eUndefined;
+};
 
 int main(int argc, char **argv)
 {
-    return examples::RunMain(argc, argv, "breakout", [](examples::CommandLine &cli) {
-        Options options;
-        cli.onFlag("--demo", [&]() { options.demo = true; }, "自动演示模式（确定性输入）");
-        cli.onFlag("--self-test", [&]() { options.selfTest = true; }, "运行纯 CPU 自检后退出");
-        cli.onFlag("--no-blend", [&]() { options.blend = false; }, "关闭 alpha 混合");
-        cli.onOption("--msaa", [&](const std::string &value) {
-            options.msaa = examples::ParseU32("--msaa", value, 1, 64);
-        }, "MSAA 采样数（默认 4）", "N");
-        cli.onOption("--level", [&](const std::string &value) {
-            options.startLevel = examples::ParseU32("--level", value, 0, 3);
-        }, "起始关卡 0..3（默认 0）", "N");
-        cli.onOption("--effect", [&](const std::string &value) {
-            if (value == "none") {
-                options.effect = ForcedEffect::eNone;
-            } else if (value == "shake") {
-                options.effect = ForcedEffect::eShake;
-            } else if (value == "confuse") {
-                options.effect = ForcedEffect::eConfuse;
-            } else if (value == "chaos") {
-                options.effect = ForcedEffect::eChaos;
-            } else {
-                throw std::runtime_error("--effect expects none|shake|confuse|chaos");
-            }
-        }, "强制特效 none|shake|confuse|chaos", "NAME");
-        examples::RunOptions run = cli.parse();
-        // 保留示例原默认值：1280x720、固定种子、demo 600 帧、demo dump 在第 120 帧。
-        if (!run.widthSet) run.width = kDefaultWidth;
-        if (!run.heightSet) run.height = kDefaultHeight;
-        if (!run.seedSet) run.seed = kSeedDefault;
-        if (run.dump && !run.dumpAfterSet) run.dumpAfter = 120;
-        if (options.demo && run.frames == 0) run.frames = 600;
-        if (options.selfTest) {
-            runSelfTests();
-            return 0;
-        }
-        test(options, run);
-        return 0;
-    });
+    return examples::Run<Breakout>(argc, argv, "breakout");
 }

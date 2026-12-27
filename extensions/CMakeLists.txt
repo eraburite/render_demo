@@ -8,13 +8,16 @@
 #   texture/  - stb_image / KTX 1.0 decoders
 #   ui/       - Dear ImGui overlay, UIInputAdapter, FreeType glyph atlas
 #   debug/    - PPM dump built on the core's ImageReadback
+#   gameplay/ - pure-CPU 2D game helpers: collision geometry, particle pool,
+#               deterministic Rng, tile-grid reader (see DESIGN.md 24.1)
 #   raytracing/ - KHR ray tracing: capability probe, acceleration structures,
 #                 shader binding table, pipeline (see DESIGN.md 31)
 #
 # Third-party dependency policy (DESIGN.md 30.2):
 #   * zero third-party: ModelAsset / ModelLoader / PostProcess / Builder /
 #     BinaryReader / FormatsCommon, PMX / PMD / XFile / VMD, SkeletonAnimator,
-#     KtxLoader, ImageDump -- only Vulkan + GLM (already core deps) + stdlib.
+#     KtxLoader, ImageDump, and gameplay/* -- only Vulkan + GLM (already core
+#     deps) + stdlib (gameplay uses GLM + stdlib only).
 #   * header-only, supplied by tools/setup_external.ps1 into external/:
 #     tinygltf + stb_image (GltfModelLoader), tiny_obj_loader (ObjModelLoader),
 #     stb_image (TextureLoader).
@@ -57,6 +60,7 @@ file(GLOB FRAMEWORK_EXT_SRC CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/model/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/texture/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/debug/*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gameplay/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/raytracing/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/*.cpp")
 list(APPEND FRAMEWORK_EXT_SRC
@@ -73,6 +77,7 @@ target_include_directories(frameworkExtensions PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/model
     ${CMAKE_CURRENT_SOURCE_DIR}/texture
     ${CMAKE_CURRENT_SOURCE_DIR}/debug
+    ${CMAKE_CURRENT_SOURCE_DIR}/gameplay
     ${CMAKE_CURRENT_SOURCE_DIR}/raytracing
     ${CMAKE_CURRENT_SOURCE_DIR}/ui
 )

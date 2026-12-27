@@ -486,7 +486,7 @@ int main(int argc, char **argv)
 
 ---
 
-> 当前仓库中的 `simplest`、`offscreen`、`gbuffer`、`csm`、`ssao`、`hdr` 已按上述步骤迁移为 `Simplest` / `Offscreen` / `GBuffer` / `CSM` / `SSAO` / `HDR`；本文从「迁移前」视角描述过程，便于下一个示例复盘与照做。其余 42 个示例仍使用 `RunMain` + 旧式 `FrameRunner` 逐帧循环，可按本指南逐步迁移。
+> 当前仓库中的 `simplest`、`offscreen`、`gbuffer`、`csm`、`ssao`、`hdr`、`breakout` 已按上述步骤迁移为 `Simplest` / `Offscreen` / `GBuffer` / `CSM` / `SSAO` / `HDR` / `Breakout`；本文从「迁移前」视角描述过程，便于下一个示例复盘与照做。其余 41 个示例仍使用 `RunMain` + 旧式 `FrameRunner` 逐帧循环，可按本指南逐步迁移。
 
 ---
 
@@ -502,7 +502,7 @@ int main(int argc, char **argv)
 | `FrameRunner.h/.cpp` | 同一个 `examples::FrameRunner`：类式 `FrameRunner(host, dumps, options).run(example)` 与旧式逐帧 helper；`examples/common/FrameRunner.h` 为转发头 |
 | `Run.h` | `examples::Run<E>(argc, argv, name)` 生命周期模板：`setCollectUnknown → defineOptions → parse → configure(RunOptions&) → cpuOnly? → AppHost(options, camera(), deviceRequirement()) → setup → DumpService+FrameRunner.run → waitIdle → verify → stats → Finish` |
 
-迁移目标（6 个）：
+迁移目标（7 个）：
 
 - `examples/simplest/simplest.cpp` → `Simplest`（默认交换链捕获 `frame`，新增 `--dump/--capture` 能力）；
 - `examples/offscreen/offscreen.cpp` → `Offscreen`（`captureRequests()` 返回 512×512 `offscreen-color`）；
@@ -510,6 +510,9 @@ int main(int argc, char **argv)
 - `examples/csm/csm.cpp` → `CSM`（`deviceRequirement().geometryShader = true`；`defineOptions()` 注册 `--debug-*/--no-shadow/--shadow-res/--far/--light X Y Z`；`configure()` 补默认 1280×720；`captureRequests()` 返回交换链帧 + `shadow-layer0..4` 5 层；`afterDump()` 用 `results[1..5].rgb8` 打印每级联 `slice/covered/meanDepth`）；
 - `examples/ssao/ssao.cpp` → `SSAO`（`deviceRequirement().swapchainFormat = eB8G8R8A8Unorm`；`defineOptions()` 注册 `--no-ssao/--no-blur/--ssao-only/--no-ui`；`configure()` 补默认 1280×720；`setup()` 建 UIOverlay 并保持采样器成员存活；`record()` 保留 F1/UI 面板实时改开关；`captureRequests()` 返回 `frame*` + `ssao-raw/ssao-blur/ssao-position/ssao-normal/ssao-albedo` 6 张）。
 - `examples/hdr/hdr.cpp` → `HDR`（`defineOptions()` 注册 `--exposure F`（clamp 0..100）/`--no-hdr`/`--debug-raw`；`configure()` 补默认 1280×720；`setup()` 建 RGBA16F 离屏 pass + 交换链 pass，线性采样器由成员 `m_sampler` 持有；`captureRequests()` 返回交换链帧（标签 `frame` / `frame-no-hdr` / `frame-raw`）+ `hdr-color`（`eToneMap`）；主帧输出与迁移前逐字节一致）。
+- `examples/breakout/breakout.cpp` → `Breakout`（不覆盖 `camera()`（2D 游戏无相机）；`defineOptions()` 注册 `--demo/--self-test/--no-blend/--msaa N/--level N/--effect NAME`，非法 `--effect` 抛 `UsageError`→退出码 2；`configure()` 保留原默认：1280×720、seed 20221127、`--dump` 默认第 120 帧、`--demo` 默认 600 帧；`cpuOnly()` 返回 `--self-test`，`verify(nullptr, …)` 跑纯 CPU 自检；`record()` 逐帧推进 `Game` 状态机、重建精灵/粒子/文字实例并发起上传与 probe 回读；`captureRequests()` 返回交换链帧（`frame`/`frame-effect`）+ `scene`；采样器由成员 `m_sampler` 持有。通用 2D 件（碰撞几何、`ParticlePool<Capacity>`、`Rng`、`TileMap::loadTileGrid`）已抽到 `extensions/gameplay/`，示例只留 `GameObject::aabb()`/`Ball::circle()` 适配与 Breakout 规则）。
+
+`extensions/gameplay/`（2026-12-27 新增，纯 CPU、仅 GLM + stdlib）：`Collision2D.{h,cpp}`（`Aabb`/`Circle`/`CollisionInfo`/`vectorDirection`/`overlaps`/`intersect`）、`ParticlePool.h`（固定容量对象池）、`Rng.{h,cpp}`（确定性随机）、`TileMap.{h,cpp}`（`loadTileGrid` 整数网格读取）。任何 2D 示例可直接 `#include "Collision2D.h"` 等短名头文件，不依赖 Vulkan。
 
 CLI 补充：`CommandLine::setCollectUnknown(true)`（仅 `Run<E>` 启用）把未识别开关收进 `RunOptions::custom`，`configure()` 通过 `getU32/getI32/getFloat/getString/getFlag` 读取；需要多值（`--light X Y Z`）或需要出现在 `--help` 的开关用 `defineOptions(cli)` 注册（解析错误同样经 `UsageError` / `CommandLineError` 映射退出码 2）。`RunOptions` 在 `parse()` 后按值交给 `configure(RunOptions &)`，因此示例可在未显式传 `--width/--height` 时补自己的默认尺寸。
 
