@@ -124,7 +124,7 @@ const ResolvedRuntime &runtime()
             candidates.emplace_back(fromEnvironment);
         }
         // A bare name is resolved against the executable's directory first,
-        // which is where examples/model_loading's CMake copies the DLL.
+        // which is where examples/model_viewer's CMake copies the DLL.
         candidates.emplace_back("assimp-vc140-mt.dll");
         candidates.emplace_back(RENDER_DEMO_ASSIMP_DLL_HINT);
 

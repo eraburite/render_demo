@@ -208,7 +208,7 @@
       ]
     },
     {
-      "example": "model_loading",
+      "example": "model_viewer",
       "labels": [
         "smoke",
         "gpu"

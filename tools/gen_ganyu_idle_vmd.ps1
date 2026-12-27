@@ -1,5 +1,5 @@
 ﻿# 生成 assets/animations/ganyu_idle.vmd：一段自编的 4 秒循环 FK 演示动画，
-# 供 model_loading 配合 D:/Study/game/models/甘雨_by_原神/甘雨.pmx 使用。
+# 供 model_viewer 配合 D:/Study/game/models/甘雨_by_原神/甘雨.pmx 使用。
 # 只驱动标准 MMD 上半身/手臂/头部的 FK 骨（不含 IK/物理/morph），骨名按
 # Shift-JIS 写入 VMD，用来验证 VMD 日文骨名 -> PMX UTF-16 骨名的按名绑定。
 # 输出确定性：同一脚本重复运行得到逐字节相同的 VMD，不依赖外部资源。

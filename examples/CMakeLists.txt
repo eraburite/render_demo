@@ -16,7 +16,7 @@ add_subdirectory(geometryshader)
 # conditional guard keeps an incomplete checkout configurable while the example
 # directories are being populated; add the directory once its CMakeLists exists.
 foreach(example tessellation deferred terraintessellation gltfloading gltfscenerendering multithreading
-                texture texturecubemap texturearray parallaxmapping texture3d subpasses stencil model_loading oit
+                texture texturecubemap texturearray parallaxmapping texture3d subpasses stencil model_viewer oit
                 scene_graph heightmap_terrain csm hdr bloom gamma shadow_mapping point_shadow ssao
                 compute_shader physically_based_bloom area_lights text_rendering breakout
                 occlusion_query pipeline_statistics instancing model_formats mmd2obj

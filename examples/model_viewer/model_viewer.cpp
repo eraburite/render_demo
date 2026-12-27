@@ -1,4 +1,4 @@
-// model_loading: 加载模型并复刻 saba_viewer 的显示效果。
+// model_viewer: 加载模型并复刻 saba_viewer 的显示效果。
 //
 // 参考实现有两层：
 //   * 加载：LearnOpenGL/src/3.model_loading/1.model_loading（见 DESIGN.md §15）
@@ -129,13 +129,13 @@ void test(const Options &options, const examples::RunOptions &run)
 {
     // ----- 参数组合校验 ------------------------------------------------------
     if (options.staticPose && (options.clipIndex >= 0 || !options.animPath.empty() || options.animTimeSet)) {
-        throw std::runtime_error("model_loading: --static cannot be combined with --clip/--anim/--time");
+        throw std::runtime_error("model_viewer: --static cannot be combined with --clip/--anim/--time");
     }
     if (options.clipIndex >= 0 && !options.animPath.empty()) {
-        throw std::runtime_error("model_loading: --clip and --anim are mutually exclusive");
+        throw std::runtime_error("model_viewer: --clip and --anim are mutually exclusive");
     }
     if (options.animTimeSet && options.clipIndex < 0 && options.animPath.empty()) {
-        throw std::runtime_error("model_loading: --time requires --clip or --anim");
+        throw std::runtime_error("model_viewer: --time requires --clip or --anim");
     }
 
     // ----- 加载 ------------------------------------------------------------
@@ -152,7 +152,7 @@ void test(const Options &options, const examples::RunOptions &run)
     loadOptions.mmdDataDir = std::string(PROJECT_ROOT_PATH) + "/assets/mmd";
     const Model model = loadModel(options.modelPath, loadOptions);
     if (!model.valid()) {
-        throw std::runtime_error("model_loading: no triangle geometry in " + options.modelPath);
+        throw std::runtime_error("model_viewer: no triangle geometry in " + options.modelPath);
     }
 
     uint32_t primitiveCount = 0;
@@ -192,10 +192,10 @@ void test(const Options &options, const examples::RunOptions &run)
         animationSource = options.animPath;
     } else if (options.clipIndex >= 0) {
         if (model.clips.empty()) {
-            throw std::runtime_error("model_loading: '" + options.modelPath + "' contains no embedded animation clip");
+            throw std::runtime_error("model_viewer: '" + options.modelPath + "' contains no embedded animation clip");
         }
         if (options.clipIndex >= static_cast<int>(model.clips.size())) {
-            throw std::runtime_error("model_loading: --clip " + std::to_string(options.clipIndex)
+            throw std::runtime_error("model_viewer: --clip " + std::to_string(options.clipIndex)
                                      + " is out of range, '" + options.modelPath + "' has "
                                      + std::to_string(model.clips.size()) + " clip(s)");
         }
@@ -204,24 +204,24 @@ void test(const Options &options, const examples::RunOptions &run)
     }
     if (activeClip != nullptr) {
         if (!model.isSkinned()) {
-            throw std::runtime_error("model_loading: animation requires a skinned model: " + options.modelPath);
+            throw std::runtime_error("model_viewer: animation requires a skinned model: " + options.modelPath);
         }
         animationPlayer = std::make_unique<AnimationPlayer>();
         animationPlayer->bind(model, *activeClip);
         const uint32_t boundChannels = animationPlayer->binding().boundCount();
         const uint32_t totalChannels = static_cast<uint32_t>(activeClip->channels.size());
         if (boundChannels == 0) {
-            throw std::runtime_error("model_loading: no channel in '" + animationSource
+            throw std::runtime_error("model_viewer: no channel in '" + animationSource
                                      + "' matches a bone of '" + options.modelPath + "'");
         }
-        std::cout << "[model_loading] animation " << animationSource << ": clip '" << activeClip->name
+        std::cout << "[model_viewer] animation " << animationSource << ": clip '" << activeClip->name
                   << "', " << activeClip->durationSeconds() << " s at " << activeClip->ticksPerSecond
                   << " ticks/s, " << totalChannels << " channel(s), " << boundChannels << " bound, "
                   << (activeClip->semantics == AnimationSemantics::eMmdOffset ? "mmd-offset" : "absolute-local")
                   << ", " << animationPlayer->jointCount() << " joint(s), "
                   << (options.animTimeSet ? "frozen" : "playing") << std::endl;
         if (!animationPlayer->binding().unboundChannels.empty()) {
-            std::cout << "[model_loading] unbound channel(s) (" << animationPlayer->binding().unboundChannels.size()
+            std::cout << "[model_viewer] unbound channel(s) (" << animationPlayer->binding().unboundChannels.size()
                       << "):";
             size_t shown = 0;
             for (const std::string &name : animationPlayer->binding().unboundChannels) {
@@ -302,23 +302,23 @@ void test(const Options &options, const examples::RunOptions &run)
     }
     auto renderer = mmd::MmdRenderer::Create(mgr, model, viewConfig);
 
-    std::cout << "[model_loading] " << options.modelPath << ": " << model.vertices.size() << " vertices, "
+    std::cout << "[model_viewer] " << options.modelPath << ": " << model.vertices.size() << " vertices, "
               << model.indices.size() << " indices (" << model.indices.size() / 3 << " triangles), "
               << primitiveCount << " primitive(s) in " << materialBatches.size() << " material batch(es), "
               << model.nodes.size() << " node(s), " << model.images.size() << " image(s)" << std::endl;
-    std::cout << "[model_loading] bounds " << model.minBounds.x << "," << model.minBounds.y << ","
+    std::cout << "[model_viewer] bounds " << model.minBounds.x << "," << model.minBounds.y << ","
               << model.minBounds.z << " .. " << model.maxBounds.x << "," << model.maxBounds.y << ","
               << model.maxBounds.z << std::endl;
     if (animationPlayer) {
-        std::cout << "[model_loading] framing bounds (skinned clip envelope) " << framingMin.x << "," << framingMin.y
+        std::cout << "[model_viewer] framing bounds (skinned clip envelope) " << framingMin.x << "," << framingMin.y
                   << "," << framingMin.z << " .. " << framingMax.x << "," << framingMax.y << "," << framingMax.z
                   << std::endl;
     }
-    std::cout << "[model_loading] framed at eye (" << framing.eye.x << "," << framing.eye.y << ","
+    std::cout << "[model_viewer] framed at eye (" << framing.eye.x << "," << framing.eye.y << ","
               << framing.eye.z << ") yaw " << framing.yawDegrees << " deg, pitch " << framing.pitchDegrees
               << " deg, fov " << framing.fovYDegrees << " deg, near " << framing.nearClip << ", far "
               << framing.farClip << std::endl;
-    std::cout << "[model_loading] renderer: saba_viewer look, " << mmdMaterialCount << " MMD material(s), "
+    std::cout << "[model_viewer] renderer: saba_viewer look, " << mmdMaterialCount << " MMD material(s), "
               << "self-shadow " << (viewConfig.enableSelfShadow ? "on" : "off") << ", edge "
               << (viewConfig.enableEdge ? "on" : "off") << ", ground-shadow "
               << (viewConfig.enableGroundShadow ? "on" : "off") << ", grid "
@@ -380,7 +380,7 @@ void test(const Options &options, const examples::RunOptions &run)
             const std::vector<vk::Image> &swapImages = mgr->getSwapChain()->getImages();
             const uint32_t imageIndex = sequence->getImageIndex();
             if (imageIndex >= swapImages.size()) {
-                throw std::runtime_error("model_loading: swapchain image index out of range");
+                throw std::runtime_error("model_viewer: swapchain image index out of range");
             }
             DumpRequest request;
             request.label = "model";
@@ -454,7 +454,7 @@ void test(const Options &options, const examples::RunOptions &run)
 
 int main(int argc, char **argv)
 {
-    return examples::RunMain(argc, argv, "model_loading", [](examples::CommandLine &cli) {
+    return examples::RunMain(argc, argv, "model_viewer", [](examples::CommandLine &cli) {
         Options options;
         cli.setDescription("加载模型并以 saba_viewer 的显示效果渲染（默认 backpack；支持 --anim/--clip 蒙皮动画）");
         cli.onOption("--model", [&](const std::string &value) {

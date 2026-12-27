@@ -11,7 +11,7 @@
 #   gameplay/ - pure-CPU 2D game helpers: collision geometry, particle pool,
 #               deterministic Rng, tile-grid reader (see DESIGN.md 24.1)
 #   mmd/      - saba_viewer 风格的模型显示能力：toon/描边/地面影/级联自阴影、
-#               背景渐变与网格（见 DESIGN.md 附录 A 的 model_loading 记录）
+#               背景渐变与网格（见 DESIGN.md 附录 A 的 model_viewer（原 model_loading）记录）
 #   raytracing/ - KHR ray tracing: capability probe, acceleration structures,
 #                 shader binding table, pipeline (see DESIGN.md 31)
 #

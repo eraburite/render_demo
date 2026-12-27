@@ -3,7 +3,7 @@
 // 简单 Lambert 回退，让同一套渲染框架服务所有模型格式。
 //
 // 色彩空间：saba_viewer 的 GL 默认帧缓冲与贴图都不是 sRGB，所有运算都在
-// 文件里的 raw 值上做。model_loading 因此使用 UNORM 交换链 + UNORM 贴图，
+// 文件里的 raw 值上做。model_viewer 因此使用 UNORM 交换链 + UNORM 贴图，
 // 这里不做任何 gamma 转换，输出字节与 saba_viewer 同口径。
 //
 // 贴图 V 方向：saba 加载时 stb 翻转了行序，GL 的 v=0 是图像底部；Vulkan
