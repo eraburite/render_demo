@@ -303,10 +303,20 @@ Material convertMaterial(const aiMaterial *source, const aiScene *scene, const s
 
     float opacity = 1.0f;
     unsigned int maxValues = 1;
-    if (api.materialFloatArray(source, AI_MATKEY_OPACITY, &opacity, &maxValues) == AI_SUCCESS) {
+    const bool hasOpacity = api.materialFloatArray(source, AI_MATKEY_OPACITY, &opacity, &maxValues) == AI_SUCCESS;
+    // COLLADA 的 <transparent opaque="RGB_ZERO"> + <transparency>1</transparency>
+    // 会被 assimp 折算成 opacity=0（assets/models/vampire/dancing_vampire.dae）；
+    // 这类材质实际是不透明漫反射贴图，但 MmdRenderer 通用路径在 alpha==0 时会
+    // discard，导致整个模型不可见。opacity/diffuse alpha 非正时按不透明兜底。
+    if (hasOpacity) {
+        if (!(opacity > 0.0f)) {
+            opacity = 1.0f;
+        }
         material.baseColorFactor.a = opacity;
-        material.alphaMode = opacity < 0.999f ? AlphaMode::eBlend : AlphaMode::eOpaque;
+    } else if (!(material.baseColorFactor.a > 0.0f)) {
+        material.baseColorFactor.a = 1.0f;
     }
+    material.alphaMode = material.baseColorFactor.a < 0.999f ? AlphaMode::eBlend : AlphaMode::eOpaque;
 
     aiColor4D emissive(0.0f, 0.0f, 0.0f, 1.0f);
     if (api.materialColor(source, AI_MATKEY_COLOR_EMISSIVE, &emissive) == AI_SUCCESS) {

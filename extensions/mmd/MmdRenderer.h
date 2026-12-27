@@ -59,6 +59,14 @@ struct ViewConfig {
     // 控制（默认关，常用 4x）；这里默认 4x 让边缘/网格/描边与开启 MSAA 的
     // saba_viewer 观感一致。设备不支持请求值时自动降级 8 -> 4 -> 2 -> 1。
     uint32_t msaaSamples = 4;
+
+    // 可选取景包围盒：蒙皮模型的顶点位于网格空间（如 .dae 的 0.01 根缩放），
+    // 像素实际落在关节矩阵变换后的世界空间，此时由调用方传入蒙皮后的包围盒
+    // （当前姿态或整段剪辑包络），而不是让渲染器用 Model::minBounds/maxBounds
+    // 推算相机与 near/far/grid。false 时沿用 computeFraming(model)。
+    bool useFramingBounds = false;
+    glm::vec3 framingMinBounds{0.0f};
+    glm::vec3 framingMaxBounds{0.0f};
 };
 
 // saba Viewer::InitializeScene / Camera::Initialize 的取景参数。
@@ -77,6 +85,8 @@ struct Framing {
 // 按模型包围盒计算 saba 风格的取景（eye = center + (0.5, 0.5, 1) * radius * 5，
 // radius 为半对角线长度；near/far = radius * {0.01, 100}）。
 Framing computeFraming(const Model &model);
+// 同上，但包围盒由调用方给出（用于蒙皮后几何的取景，见 ViewConfig 说明）。
+Framing computeFraming(const glm::vec3 &minBounds, const glm::vec3 &maxBounds);
 
 class MmdRenderer {
 public:

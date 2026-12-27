@@ -217,7 +217,8 @@
       "assets": [
         "assets/models/backpack/backpack.obj",
         "assets/models/formats/sample.pmx",
-        "assets/models/formats/sample.vmd"
+        "assets/models/formats/sample.vmd",
+        "assets/models/vampire/dancing_vampire.dae"
       ]
     },
     {
@@ -491,17 +492,6 @@
       ],
       "assets": [
         "assets/textures/awesomeface.png"
-      ]
-    },
-    {
-      "example": "skeletal_animation",
-      "labels": [
-        "smoke",
-        "gpu"
-      ],
-      "args": [],
-      "assets": [
-        "assets/models/vampire/dancing_vampire.dae"
       ]
     },
     {

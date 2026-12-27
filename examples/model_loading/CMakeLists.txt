@@ -1,8 +1,4 @@
-vulkan_compile_shader(INFILE shader/model.vert OUTFILE shader/model_vert.hpp NAMESPACE "shader")
-vulkan_compile_shader(INFILE shader/model.frag OUTFILE shader/model_frag.hpp NAMESPACE "shader")
-
-add_render_example(model_loading model_loading.cpp
-    shader/model_vert.hpp shader/model_frag.hpp)
+add_render_example(model_loading model_loading.cpp)
 
 # AssimpModelLoader resolves the importer by bare file name first, so put a copy
 # next to the executable when CMake found an SDK.  Nothing is linked against it:
@@ -19,3 +15,8 @@ add_render_test(model_loading TEST_NAME model_loading_skinned_smoke LABELS "smok
     ARGS --model assets/models/formats/sample.pmx
          --anim assets/models/formats/sample.vmd
          --time 1)
+# 内嵌剪辑冒烟（原 skeletal_animation 场景并入）：assimp .dae + Model::clips。
+add_render_test(model_loading TEST_NAME model_loading_clip_smoke LABELS "smoke;gpu"
+    ARGS --model assets/models/vampire/dancing_vampire.dae
+         --clip 0
+         --time 0.57)

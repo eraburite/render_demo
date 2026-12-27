@@ -602,9 +602,14 @@ std::vector<uint32_t> toVector(const std::array<uint32_t, N> &spirv)
 // ---------------------------------------------------------------------------
 Framing computeFraming(const Model &model)
 {
+    return computeFraming(model.minBounds, model.maxBounds);
+}
+
+Framing computeFraming(const glm::vec3 &minBounds, const glm::vec3 &maxBounds)
+{
     Framing framing;
-    const glm::vec3 low = model.minBounds;
-    const glm::vec3 high = model.maxBounds;
+    const glm::vec3 low = minBounds;
+    const glm::vec3 high = maxBounds;
     framing.center = (low + high) * 0.5f;
     float radius = glm::length(high - framing.center);
     if (!(radius > 1.0e-6f)) {
@@ -774,7 +779,8 @@ std::shared_ptr<MmdRenderer> MmdRenderer::Create(const std::shared_ptr<RenderMan
     auto impl = std::make_unique<Impl>();
     impl->manager = manager;
     impl->config = config;
-    impl->framing = computeFraming(model);
+    impl->framing = config.useFramingBounds ? computeFraming(config.framingMinBounds, config.framingMaxBounds)
+                                            : computeFraming(model);
     impl->groundShadowMatrix = computeGroundShadowMatrix(config.lightDirection);
 
     const vk::Format depthFormat = manager->DefaultDepthFormat();

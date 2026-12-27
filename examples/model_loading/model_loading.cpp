@@ -15,6 +15,11 @@
 // 解析命令行 → 加载模型 → 建窗口/RenderManager → 调 MmdRenderer 的
 // UpdateFrame / RecordFrame → dump/verify。
 //
+// 原 skeletal_animation 示例已合并到本示例（2026-12-28）：模型内嵌剪辑
+// （assimp/glTF 的 Model::clips）用 --clip N 播放，外部动画文件用 --anim PATH；
+// 两者都交给 extensions/model 的 AnimationPlayer 统一采样，再把关节矩阵传给
+// MmdRenderer 做 GPU 蒙皮；--static 强制绑定姿态。
+//
 // 与 saba_viewer 一致，交换链必须是 UNORM（非 sRGB）：saba 的 GL 默认帧缓冲、
 // 贴图都不做 sRGB 转换，用 UNORM 交换链 + UNORM 贴图才能让混合与输出字节同口径。
 // 非 MMD 材质的模型（OBJ / glTF / …）共用同一套背景/网格/光照框架，材质退化为
@@ -62,6 +67,8 @@ struct Options {
     std::string modelPath = PROJECT_ROOT_PATH "/assets/models/backpack/backpack.obj";
     std::string loader; // "" = 按扩展名/魔数分派
     std::string animPath; // 可选：独立动画文件（如 VMD），与模型加载解耦
+    int clipIndex = -1;   // >= 0 时播放模型内嵌剪辑 Model::clips[clipIndex]（如 assimp .dae）
+    bool staticPose = false; // 强制绑定姿态（兼容原 skeletal_animation --static）
     bool animTimeSet = false;
     float animTime = 0.0f;
     float yawDegrees = 0.0f;
@@ -120,6 +127,17 @@ void analyseFrame(const std::vector<uint8_t> &rgb, uint32_t width, uint32_t heig
 
 void test(const Options &options, const examples::RunOptions &run)
 {
+    // ----- 参数组合校验 ------------------------------------------------------
+    if (options.staticPose && (options.clipIndex >= 0 || !options.animPath.empty() || options.animTimeSet)) {
+        throw std::runtime_error("model_loading: --static cannot be combined with --clip/--anim/--time");
+    }
+    if (options.clipIndex >= 0 && !options.animPath.empty()) {
+        throw std::runtime_error("model_loading: --clip and --anim are mutually exclusive");
+    }
+    if (options.animTimeSet && options.clipIndex < 0 && options.animPath.empty()) {
+        throw std::runtime_error("model_loading: --time requires --clip or --anim");
+    }
+
     // ----- 加载 ------------------------------------------------------------
     // 与 saba_viewer 一致，这里**不**做 normalizeSize：模型保留文件原始单位，
     // 相机取景（eye = center + (0.5,0.5,1)*radius*5、near/far = radius*{0.01,100}）、
@@ -157,34 +175,49 @@ void test(const Options &options, const examples::RunOptions &run)
     }
 
     // ----- 可选：模型与动画解耦的蒙皮动画 ------------------------------------
-    // 动画由独立的动画加载器（如 VMD）读成 AnimationClip，再按骨名绑定到模型
-    // 骨骼（AnimationBinding/AnimationPlayer）；模型加载器不知道动画格式，
-    // 剪辑也不会回写模型。帧循环里把关节矩阵交给 MmdRenderer 做 GPU 蒙皮。
-    std::unique_ptr<AnimationClip> animationClip;
+    // 动画有两个来源，都产出/引用只读 AnimationClip，再按骨名绑定到模型骨骼
+    // （AnimationBinding/AnimationPlayer）：
+    //   * --anim PATH：外部动画文件（如 VMD），经独立的动画加载器解析，模型
+    //     加载器不知道动画格式；
+    //   * --clip N  ：模型内嵌剪辑 Model::clips[N]（glTF/assimp 路径，如
+    //     vampire.dae）。原 skeletal_animation 示例已合并到本示例。
+    // 剪辑/模型互不改写；帧循环里把关节矩阵交给 MmdRenderer 做 GPU 蒙皮。
+    std::unique_ptr<AnimationClip> externalClip;
     std::unique_ptr<AnimationPlayer> animationPlayer;
+    const AnimationClip *activeClip = nullptr;
+    std::string animationSource;
     if (!options.animPath.empty()) {
-        if (!model.isSkinned()) {
-            throw std::runtime_error("model_loading: --anim requires a skinned model: " + options.modelPath);
+        externalClip = std::make_unique<AnimationClip>(loadModelAnimation(options.animPath));
+        activeClip = externalClip.get();
+        animationSource = options.animPath;
+    } else if (options.clipIndex >= 0) {
+        if (model.clips.empty()) {
+            throw std::runtime_error("model_loading: '" + options.modelPath + "' contains no embedded animation clip");
         }
-        animationClip = std::make_unique<AnimationClip>(loadModelAnimation(options.animPath));
+        if (options.clipIndex >= static_cast<int>(model.clips.size())) {
+            throw std::runtime_error("model_loading: --clip " + std::to_string(options.clipIndex)
+                                     + " is out of range, '" + options.modelPath + "' has "
+                                     + std::to_string(model.clips.size()) + " clip(s)");
+        }
+        activeClip = &model.clips[static_cast<size_t>(options.clipIndex)];
+        animationSource = "embedded clip " + std::to_string(options.clipIndex);
+    }
+    if (activeClip != nullptr) {
+        if (!model.isSkinned()) {
+            throw std::runtime_error("model_loading: animation requires a skinned model: " + options.modelPath);
+        }
         animationPlayer = std::make_unique<AnimationPlayer>();
-        animationPlayer->bind(model, *animationClip);
+        animationPlayer->bind(model, *activeClip);
         const uint32_t boundChannels = animationPlayer->binding().boundCount();
-        const uint32_t totalChannels = static_cast<uint32_t>(animationClip->channels.size());
+        const uint32_t totalChannels = static_cast<uint32_t>(activeClip->channels.size());
         if (boundChannels == 0) {
-            throw std::runtime_error("model_loading: no channel in '" + options.animPath
+            throw std::runtime_error("model_loading: no channel in '" + animationSource
                                      + "' matches a bone of '" + options.modelPath + "'");
         }
-        if (options.animTimeSet) {
-            // 固定时间用于可复现 dump：钳到 [0, duration]，停在末帧而不是跳回第 0 帧。
-            animationPlayer->setLooping(false);
-            animationPlayer->setPlaying(false);
-            animationPlayer->setTime(options.animTime);
-        }
-        std::cout << "[model_loading] animation " << options.animPath << ": clip '" << animationClip->name
-                  << "', " << animationClip->durationSeconds() << " s at " << animationClip->ticksPerSecond
+        std::cout << "[model_loading] animation " << animationSource << ": clip '" << activeClip->name
+                  << "', " << activeClip->durationSeconds() << " s at " << activeClip->ticksPerSecond
                   << " ticks/s, " << totalChannels << " channel(s), " << boundChannels << " bound, "
-                  << (animationClip->semantics == AnimationSemantics::eMmdOffset ? "mmd-offset" : "absolute-local")
+                  << (activeClip->semantics == AnimationSemantics::eMmdOffset ? "mmd-offset" : "absolute-local")
                   << ", " << animationPlayer->jointCount() << " joint(s), "
                   << (options.animTimeSet ? "frozen" : "playing") << std::endl;
         if (!animationPlayer->binding().unboundChannels.empty()) {
@@ -202,9 +235,43 @@ void test(const Options &options, const examples::RunOptions &run)
         }
     }
 
-    // saba_viewer 的取景：eye = center + (0.5,0.5,1)*radius*5、fovY = 30°，
-    // near/far = radius*{0.01, 100}（Camera 的 fov 上限是 45°，30° 合法）。
-    const mmd::Framing framing = mmd::computeFraming(model);
+    // ----- 取景 --------------------------------------------------------------
+    // 静态模型沿用 saba_viewer 的 Model 包围盒取景（eye = center +
+    // (0.5,0.5,1)*radius*5、fovY = 30°、near/far = radius*{0.01,100}）。
+    // 播放动画时按整段剪辑的 CPU 蒙皮包络取景：PMX/PMD 的网格空间与世界空间
+    // 同尺度（包络只避免挥手出框），而 .dae 等文件的顶点在网格空间（如 0.01
+    // 根缩放），必须用关节矩阵变换后的包围盒，否则相机会按 270 单位网格取景。
+    glm::vec3 framingMin = model.minBounds;
+    glm::vec3 framingMax = model.maxBounds;
+    if (animationPlayer) {
+        const float duration = animationPlayer->duration();
+        constexpr int kEnvelopeSamples = 24;
+        animationPlayer->setLooping(false);
+        for (int sample = 0; sample <= kEnvelopeSamples; ++sample) {
+            animationPlayer->setTime(duration * static_cast<float>(sample) / static_cast<float>(kEnvelopeSamples));
+            glm::vec3 lo(0.0f);
+            glm::vec3 hi(0.0f);
+            animationPlayer->computeSkinnedBounds(lo, hi);
+            if (sample == 0) {
+                framingMin = lo;
+                framingMax = hi;
+            } else {
+                framingMin = glm::min(framingMin, lo);
+                framingMax = glm::max(framingMax, hi);
+            }
+        }
+        // 恢复用户请求的初始姿态/播放状态（冻结到 --time，或从 0 开始循环）。
+        if (options.animTimeSet) {
+            animationPlayer->setPlaying(false);
+            animationPlayer->setTime(options.animTime);
+        } else {
+            animationPlayer->setLooping(true);
+            animationPlayer->setPlaying(true);
+            animationPlayer->setTime(0.0f);
+        }
+    }
+    const mmd::Framing framing = animationPlayer ? mmd::computeFraming(framingMin, framingMax)
+                                                 : mmd::computeFraming(model);
     Camera::Config cameraConfig;
     cameraConfig.position = framing.eye;
     cameraConfig.yawDegrees = framing.yawDegrees;
@@ -227,6 +294,12 @@ void test(const Options &options, const examples::RunOptions &run)
     viewConfig.enableGrid = !options.noGrid;
     viewConfig.enableBackground = !options.noBackground;
     viewConfig.msaaSamples = options.msaaSamples;
+    if (animationPlayer) {
+        // 渲染器内部（投影 near/far、网格尺度）与示例相机必须用同一套包围盒。
+        viewConfig.useFramingBounds = true;
+        viewConfig.framingMinBounds = framingMin;
+        viewConfig.framingMaxBounds = framingMax;
+    }
     auto renderer = mmd::MmdRenderer::Create(mgr, model, viewConfig);
 
     std::cout << "[model_loading] " << options.modelPath << ": " << model.vertices.size() << " vertices, "
@@ -236,6 +309,11 @@ void test(const Options &options, const examples::RunOptions &run)
     std::cout << "[model_loading] bounds " << model.minBounds.x << "," << model.minBounds.y << ","
               << model.minBounds.z << " .. " << model.maxBounds.x << "," << model.maxBounds.y << ","
               << model.maxBounds.z << std::endl;
+    if (animationPlayer) {
+        std::cout << "[model_loading] framing bounds (skinned clip envelope) " << framingMin.x << "," << framingMin.y
+                  << "," << framingMin.z << " .. " << framingMax.x << "," << framingMax.y << "," << framingMax.z
+                  << std::endl;
+    }
     std::cout << "[model_loading] framed at eye (" << framing.eye.x << "," << framing.eye.y << ","
               << framing.eye.z << ") yaw " << framing.yawDegrees << " deg, pitch " << framing.pitchDegrees
               << " deg, fov " << framing.fovYDegrees << " deg, near " << framing.nearClip << ", far "
@@ -346,7 +424,7 @@ void test(const Options &options, const examples::RunOptions &run)
     if (animationPlayer) {
         verify.check("animation channels bound", animationPlayer->binding().boundCount() > 0,
                      std::to_string(animationPlayer->binding().boundCount()) + " / " +
-                         std::to_string(animationClip->channels.size()) + " channel(s) bound");
+                         std::to_string(activeClip->channels.size()) + " channel(s) bound");
         verify.check("skin joint matrices available",
                      model.isSkinned() && animationPlayer->jointCount() == model.skins[0].joints.size()
                          && animationPlayer->jointCount() > 0,
@@ -378,7 +456,7 @@ int main(int argc, char **argv)
 {
     return examples::RunMain(argc, argv, "model_loading", [](examples::CommandLine &cli) {
         Options options;
-        cli.setDescription("加载模型并以 saba_viewer 的显示效果渲染（默认 backpack）");
+        cli.setDescription("加载模型并以 saba_viewer 的显示效果渲染（默认 backpack；支持 --anim/--clip 蒙皮动画）");
         cli.onOption("--model", [&](const std::string &value) {
             if (value.empty()) {
                 throw std::runtime_error("--model needs a non-empty path");
@@ -393,10 +471,15 @@ int main(int argc, char **argv)
             }
             options.animPath = value;
         }, "可选：独立动画文件（如 VMD），与模型解耦加载并按骨名绑定", "PATH");
+        cli.onOption("--clip", [&](const std::string &value) {
+            options.clipIndex = examples::ParseI32("--clip", value);
+        }, "可选：播放模型内嵌剪辑 Model::clips[N]（如 assimp 的 .dae）；与 --anim 互斥", "N");
+        cli.onFlag("--static", [&]() { options.staticPose = true; },
+                   "强制绑定姿态（兼容原 skeletal_animation --static；不能与 --clip/--anim/--time 同用）");
         cli.onOption("--time", [&](const std::string &value) {
             options.animTime = examples::ParseFloat("--time", value, 0.0f, 1.0e6f);
             options.animTimeSet = true;
-        }, "固定动画时间（秒，配合 --anim；不给则实时循环播放）", "SEC");
+        }, "固定动画时间（秒，配合 --anim/--clip；不给则实时循环播放）", "SEC");
         cli.onOption("--yaw", [&](const std::string &value) {
             options.yawDegrees = examples::ParseFloat("--yaw", value, -3600.0f, 3600.0f);
         }, "绕 Y 轴旋转角度", "DEG");
