@@ -1,4 +1,5 @@
 #include "KtxLoader.h"
+#include "Utf8Path.h"
 
 #include <array>
 #include <cstring>
@@ -73,7 +74,7 @@ KtxTexture KtxTexture::withSrgb(bool srgb) const
 
 KtxTexture loadKtx(const std::string &path, bool preferSrgb)
 {
-    std::ifstream file(path, std::ios::binary);
+    std::ifstream file = pathutf8::openInput(path);
     if (!file) {
         throw std::runtime_error("KTX: cannot open '" + path + "'");
     }

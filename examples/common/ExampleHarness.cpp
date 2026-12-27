@@ -9,9 +9,66 @@
 #include "GraphicsDebugger.h"
 #include "TestReport.h"
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shellapi.h>
+#pragma comment(lib, "shell32.lib")
+#endif
+
 namespace examples {
 
 namespace {
+
+// Recover the command line as UTF-8 on Windows.
+//
+// MSVC parses argv into the ANSI code page, while every path inside the
+// framework is UTF-8 (PMX/glTF side-car names are decoded to UTF-8, and the
+// model/texture loaders open paths as UTF-8).  A CJK folder or file name on
+// the command line would otherwise reach the loaders as GBK bytes and fail to
+// open.  The wide command line is the lossless source, so re-encode it once
+// at the entry point; the strings live for the whole RunMain call.
+void NormalizeArgsToUtf8(int &argc, char **&argv)
+{
+#if defined(_WIN32) && defined(_MSC_VER)
+    int wideCount = 0;
+    LPWSTR *wideArgs = ::CommandLineToArgvW(::GetCommandLineW(), &wideCount);
+    if (wideArgs == nullptr || wideCount <= 0) {
+        if (wideArgs != nullptr) {
+            ::LocalFree(wideArgs);
+        }
+        return;
+    }
+    static std::vector<std::string> storage;
+    static std::vector<char *> pointers;
+    storage.clear();
+    pointers.clear();
+    storage.reserve(static_cast<size_t>(wideCount));
+    pointers.reserve(static_cast<size_t>(wideCount) + 1);
+    for (int i = 0; i < wideCount; ++i) {
+        const int bytes = ::WideCharToMultiByte(CP_UTF8, 0, wideArgs[i], -1, nullptr, 0, nullptr, nullptr);
+        std::string utf8;
+        if (bytes > 1) {
+            std::vector<char> buffer(static_cast<size_t>(bytes), '\0');
+            ::WideCharToMultiByte(CP_UTF8, 0, wideArgs[i], -1, buffer.data(), bytes, nullptr, nullptr);
+            utf8.assign(buffer.data(), static_cast<size_t>(bytes - 1));
+        }
+        storage.push_back(std::move(utf8));
+    }
+    ::LocalFree(wideArgs);
+    for (std::string &value : storage) {
+        pointers.push_back(value.data());
+    }
+    pointers.push_back(nullptr);
+    argc = wideCount;
+    argv = pointers.data();
+#else
+    (void)argc;
+    (void)argv;
+#endif
+}
 
 thread_local VerifyContext *g_currentVerify = nullptr;
 
@@ -89,6 +146,7 @@ VerifyContext &CurrentVerify()
 
 int RunMain(int argc, char **argv, const char *exampleName, ExampleMain body)
 {
+    NormalizeArgsToUtf8(argc, argv);
     GraphicsDebugger::resetValidationCounts();
     const std::string name = exampleName != nullptr ? exampleName : "example";
     CommandLine cli(argc, argv, name);
@@ -125,6 +183,7 @@ int RunMain(int argc, char **argv, const char *exampleName, ExampleMain body)
 
 int RunMain(int argc, char **argv, const char *exampleName, LegacyExampleMain body)
 {
+    NormalizeArgsToUtf8(argc, argv);
     GraphicsDebugger::resetValidationCounts();
     const std::string name = exampleName != nullptr ? exampleName : "example";
 

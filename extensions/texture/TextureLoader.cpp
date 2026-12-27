@@ -1,7 +1,8 @@
 #include "TextureLoader.h"
 #include "root_directory.h"
+#include "Utf8Path.h"
 #include <cmath>
-#include <filesystem>
+#include <cstdio>
 #include <stdexcept>
 #include <iostream>
 
@@ -12,18 +13,25 @@
 LoadedTexture loadTexture(const std::string &path)
 {
     std::string resolved = path;
-    if (!std::filesystem::exists(resolved)) {
+    if (!pathutf8::exists(resolved)) {
         std::string candidate = std::string(PROJECT_ROOT_PATH) + "/" + path;
-        if (std::filesystem::exists(candidate)) {
+        if (pathutf8::exists(candidate)) {
             resolved = candidate;
         }
     }
-    if (!std::filesystem::exists(resolved)) {
+    if (!pathutf8::exists(resolved)) {
         throw std::runtime_error("texture not found: " + path);
     }
 
+    // _wfopen on Windows: stbi_load's own fopen would re-encode the UTF-8 path
+    // through the ANSI code page and fail on non-ASCII names.
+    std::FILE *file = pathutf8::openBinary(resolved);
+    if (file == nullptr) {
+        throw std::runtime_error("failed to open texture: " + path);
+    }
     int width = 0, height = 0, channels = 0;
-    stbi_uc *pixels = stbi_load(resolved.c_str(), &width, &height, &channels, STBI_rgb_alpha);
+    stbi_uc *pixels = stbi_load_from_file(file, &width, &height, &channels, STBI_rgb_alpha);
+    std::fclose(file);
     if (pixels == nullptr || width <= 0 || height <= 0) {
         throw std::runtime_error("failed to load texture: " + path);
     }

@@ -38,6 +38,36 @@ enum class AlphaMode {
     eBlend,
 };
 
+// MMD（PMX / PMD）材质的显示状态。
+//
+// Material 上的通用字段（baseColorFactor / shininess / …）给中性渲染器看；
+// 这里保存 saba_viewer 的 MMD 着色器额外需要的输入：toon 阶梯贴图、sphere
+// 贴图、描边参数与阴影开关。非 MMD 格式 present == false。
+// 字段语义与 saba::MMDMaterial 一一对应，便于逐项对拍。
+struct MmdMaterial {
+    bool present = false;
+
+    glm::vec3 ambient{0.5f, 0.5f, 0.5f};
+    glm::vec3 specular{0.0f};
+    float specularPower = 1.0f;
+
+    // sphere 贴图模式：0 = 无，1 = 乘算（Mul），2 = 加算（Add）。
+    uint8_t sphereMode = 0;
+    int sphereTexture = -1; // Model::images 下标，-1 表示未使用
+    // toon 模式：0 = 无，1 = 使用 toonTexture 作为阶梯贴图。
+    uint8_t toonMode = 0;
+    int toonTexture = -1; // Model::images 下标（公共 toonXX.bmp 或独立文件）
+
+    bool bothFace = false;
+    bool edgeEnabled = false;
+    glm::vec4 edgeColor{0.0f, 0.0f, 0.0f, 1.0f};
+    float edgeSize = 0.0f;
+
+    bool groundShadow = true;
+    bool shadowCaster = true;
+    bool shadowReceiver = true;
+};
+
 struct Material {
     std::string name;
     glm::vec4 baseColorFactor{1.0f};
@@ -61,6 +91,8 @@ struct Material {
     // Phong specular exponent carried by MMD / DirectX X materials.  PBR
     // shaders ignore it; the MMD post-process hook derives a roughness from it.
     float shininess = 0.0f;
+    // MMD 专属显示状态（仅 PMX / PMD 加载器填充）。
+    MmdMaterial mmd;
 };
 
 // Attribute presence bits.  Loaders fill the ones the file really carried;

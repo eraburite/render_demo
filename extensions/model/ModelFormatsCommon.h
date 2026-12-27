@@ -2,10 +2,12 @@
 #include "ModelAsset.h"
 #include "ModelLoader.h"
 #include "TextureLoader.h"
+#include "Utf8Path.h"
 
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <map>
 #include <string>
 
 // ---------------------------------------------------------------------------
@@ -45,9 +47,9 @@ inline void finalizeMaterials(Model &model)
 {
     for (Material &material : model.materials) {
         if (!isPhongMaterial(material)) continue;
-        // MMD draws both faces by convention (toon outlines rely on it), and
-        // its diffuse alpha -- not glTF's alphaMode -- decides blending.
-        material.doubleSided = true;
+        // doubleSided 保留 makePhongMaterial 读取到的文件标志（PMX drawMode
+        // 的双面位；PMD 没有该位，恒为单面）。此前这里强制 true 是迁移期简化，
+        // 会让 MMD 渲染无法按 saba 的 m_bothFace 决定背面剔除。
         material.alphaMode = material.baseColorFactor.a < 1.0f ? AlphaMode::eBlend : AlphaMode::eOpaque;
         // Phong shininess -> a PBR-roughness approximation:
         //   roughness ~ sqrt(2 / (shininess + 2))
@@ -61,15 +63,23 @@ inline void finalizeMaterials(Model &model)
 // Resolve a side-car texture relative to the model file.  A missing or
 // undecodable texture is not fatal: MMD models routinely reference toon/sphere
 // files that are not shipped with the model.  Returns -1 when unavailable.
-inline int loadSideCarTexture(Model &model, const std::string &baseDirectory, const std::string &name)
+//
+// `cache` 以“目录 + 文件名”为键复用已解码的图片：MMD 一句话模型常常十几个材质
+// 共用同一张 2048² 贴图，逐材质重复解码会让显存按材质数翻倍。
+inline int loadSideCarTexture(Model &model, const std::string &baseDirectory, const std::string &name,
+                              std::map<std::string, int> *cache = nullptr)
 {
     if (name.empty()) return -1;
     std::string path = name;
     if (!baseDirectory.empty()) path = baseDirectory + "/" + name;
-    {
-        std::ifstream probe(path, std::ios::binary);
-        if (!probe) return -1;
+    if (cache != nullptr) {
+        const auto cached = cache->find(path);
+        if (cached != cache->end()) return cached->second;
     }
+    // PMX/PMD texture names are decoded to UTF-8, and the model path is UTF-8
+    // after argv normalisation; probe and decode through the UTF-8 helpers so
+    // non-ASCII folder/file names survive on Windows.
+    if (!pathutf8::exists(path)) return -1;
     try {
         const LoadedTexture loaded = loadTexture(path);
         if (loaded.pixels.empty() || loaded.width <= 0 || loaded.height <= 0) return -1;
@@ -80,7 +90,9 @@ inline int loadSideCarTexture(Model &model, const std::string &baseDirectory, co
         image.mipLevels = loaded.mipLevels;
         image.name = name;
         model.images.push_back(std::move(image));
-        return static_cast<int>(model.images.size()) - 1;
+        const int index = static_cast<int>(model.images.size()) - 1;
+        if (cache != nullptr) (*cache)[path] = index;
+        return index;
     } catch (...) {
         return -1;
     }

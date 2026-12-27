@@ -10,6 +10,8 @@
 #   debug/    - PPM dump built on the core's ImageReadback
 #   gameplay/ - pure-CPU 2D game helpers: collision geometry, particle pool,
 #               deterministic Rng, tile-grid reader (see DESIGN.md 24.1)
+#   mmd/      - saba_viewer 风格的模型显示能力：toon/描边/地面影/级联自阴影、
+#               背景渐变与网格（见 DESIGN.md 附录 A 的 model_loading 记录）
 #   raytracing/ - KHR ray tracing: capability probe, acceleration structures,
 #                 shader binding table, pipeline (see DESIGN.md 31)
 #
@@ -54,6 +56,21 @@ set(RENDER_DEMO_IMGUI_SOURCES
 vulkan_compile_shader(INFILE ui/shader/ui.vert OUTFILE ui/shader/ui_vert.hpp NAMESPACE "ui_shader")
 vulkan_compile_shader(INFILE ui/shader/ui.frag OUTFILE ui/shader/ui_frag.hpp NAMESPACE "ui_shader")
 
+# ---- MMD 渲染能力（extensions/mmd）的着色器 ---------------------------------
+vulkan_compile_shader(INFILE mmd/shader/mmd.vert OUTFILE mmd/shader/mmd_vert.hpp NAMESPACE "mmd_shader")
+vulkan_compile_shader(INFILE mmd/shader/mmd.frag OUTFILE mmd/shader/mmd_frag.hpp NAMESPACE "mmd_shader")
+vulkan_compile_shader(INFILE mmd/shader/mmd_edge.vert OUTFILE mmd/shader/mmd_edge_vert.hpp NAMESPACE "mmd_shader")
+vulkan_compile_shader(INFILE mmd/shader/mmd_edge.frag OUTFILE mmd/shader/mmd_edge_frag.hpp NAMESPACE "mmd_shader")
+vulkan_compile_shader(INFILE mmd/shader/mmd_shadow.vert OUTFILE mmd/shader/mmd_shadow_vert.hpp NAMESPACE "mmd_shader")
+vulkan_compile_shader(INFILE mmd/shader/mmd_shadow.geom OUTFILE mmd/shader/mmd_shadow_geom.hpp NAMESPACE "mmd_shader")
+vulkan_compile_shader(INFILE mmd/shader/mmd_shadow.frag OUTFILE mmd/shader/mmd_shadow_frag.hpp NAMESPACE "mmd_shader")
+vulkan_compile_shader(INFILE mmd/shader/mmd_ground_shadow.vert OUTFILE mmd/shader/mmd_ground_shadow_vert.hpp NAMESPACE "mmd_shader")
+vulkan_compile_shader(INFILE mmd/shader/mmd_ground_shadow.frag OUTFILE mmd/shader/mmd_ground_shadow_frag.hpp NAMESPACE "mmd_shader")
+vulkan_compile_shader(INFILE mmd/shader/mmd_bg.vert OUTFILE mmd/shader/mmd_bg_vert.hpp NAMESPACE "mmd_shader")
+vulkan_compile_shader(INFILE mmd/shader/mmd_bg.frag OUTFILE mmd/shader/mmd_bg_frag.hpp NAMESPACE "mmd_shader")
+vulkan_compile_shader(INFILE mmd/shader/mmd_grid.vert OUTFILE mmd/shader/mmd_grid_vert.hpp NAMESPACE "mmd_shader")
+vulkan_compile_shader(INFILE mmd/shader/mmd_grid.frag OUTFILE mmd/shader/mmd_grid_frag.hpp NAMESPACE "mmd_shader")
+
 file(GLOB FRAMEWORK_EXT_SRC CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/interaction/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/interaction/platform/*.cpp"
@@ -61,12 +78,26 @@ file(GLOB FRAMEWORK_EXT_SRC CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/texture/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/debug/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/gameplay/*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/mmd/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/raytracing/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/*.cpp")
 list(APPEND FRAMEWORK_EXT_SRC
     ${RENDER_DEMO_IMGUI_SOURCES}
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/shader/ui_vert.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/ui/shader/ui_frag.hpp")
+    "${CMAKE_CURRENT_SOURCE_DIR}/ui/shader/ui_frag.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/mmd/shader/mmd_vert.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/mmd/shader/mmd_frag.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/mmd/shader/mmd_edge_vert.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/mmd/shader/mmd_edge_frag.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/mmd/shader/mmd_shadow_vert.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/mmd/shader/mmd_shadow_geom.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/mmd/shader/mmd_shadow_frag.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/mmd/shader/mmd_ground_shadow_vert.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/mmd/shader/mmd_ground_shadow_frag.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/mmd/shader/mmd_bg_vert.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/mmd/shader/mmd_bg_frag.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/mmd/shader/mmd_grid_vert.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/mmd/shader/mmd_grid_frag.hpp")
 add_library(frameworkExtensions STATIC ${FRAMEWORK_EXT_SRC})
 
 # Keep the short, unqualified #include "ModelLoader.h" / "GLFWwindow.h" style
@@ -78,6 +109,7 @@ target_include_directories(frameworkExtensions PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/texture
     ${CMAKE_CURRENT_SOURCE_DIR}/debug
     ${CMAKE_CURRENT_SOURCE_DIR}/gameplay
+    ${CMAKE_CURRENT_SOURCE_DIR}/mmd
     ${CMAKE_CURRENT_SOURCE_DIR}/raytracing
     ${CMAKE_CURRENT_SOURCE_DIR}/ui
 )

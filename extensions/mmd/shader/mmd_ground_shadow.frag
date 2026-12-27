@@ -1,0 +1,26 @@
+#version 450
+// 地面投影影片元阶段：输出统一的 groundShadowColor（saba u_ShadowColor）。
+layout(std140, set = 1, binding = 0) uniform SceneBlock
+{
+    mat4 view;
+    mat4 proj;
+    mat4 model;
+    mat4 lightWVP[4];
+    mat4 groundShadowMatrix;
+    vec4 lightColor;
+    vec4 lightDirView;
+    vec4 splitPositions;
+    vec4 splitFar;
+    vec4 groundShadowColor;
+    vec4 screenSize;
+    vec4 shadowParams;
+    vec4 bgColorTop;
+    vec4 bgColorBottom;
+} scene;
+
+layout(location = 0) out vec4 out_Color;
+
+void main()
+{
+    out_Color = scene.groundShadowColor;
+}

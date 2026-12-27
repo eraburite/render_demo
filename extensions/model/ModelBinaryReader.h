@@ -10,6 +10,8 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 
+#include "Utf8Path.h"
+
 // ---------------------------------------------------------------------------
 // Shared little-endian binary reader for the MMD formats (PMX / PMD / VMD).
 //
@@ -122,10 +124,40 @@ public:
     int32_t i32() { return pod<int32_t>(); }
     float f32() { return pod<float>(); }
 
-    glm::vec2 vec2() { return glm::vec2(f32(), f32()); }
-    glm::vec3 vec3() { return glm::vec3(f32(), f32(), f32()); }
-    glm::vec4 vec4() { return glm::vec4(f32(), f32(), f32(), f32()); }
-    glm::quat quat() { return glm::quat(f32(), f32(), f32(), f32()); } // memory order x,y,z,w
+    // Read components into locals first: the order of function-argument
+    // evaluation is unspecified in C++, and MSVC evaluates right-to-left, so
+    // glm::vec3(f32(), f32(), f32()) read z, y, x and handed them to the
+    // constructor in that order (PMX positions came out mirrored on X/Z and
+    // UVs swapped).  Sequential statements make the read order the file order.
+    glm::vec2 vec2()
+    {
+        const float x = f32();
+        const float y = f32();
+        return glm::vec2(x, y);
+    }
+    glm::vec3 vec3()
+    {
+        const float x = f32();
+        const float y = f32();
+        const float z = f32();
+        return glm::vec3(x, y, z);
+    }
+    glm::vec4 vec4()
+    {
+        const float x = f32();
+        const float y = f32();
+        const float z = f32();
+        const float w = f32();
+        return glm::vec4(x, y, z, w);
+    }
+    glm::quat quat()
+    {
+        const float x = f32();
+        const float y = f32();
+        const float z = f32();
+        const float w = f32();
+        return glm::quat(w, x, y, z); // glm::quat's constructor order is w, x, y, z
+    }
 
     void skip(size_t bytes)
     {
@@ -206,7 +238,7 @@ private:
 
 inline std::vector<uint8_t> readBinaryFile(const std::string &path)
 {
-    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    std::ifstream file = pathutf8::openInput(path, std::ios::binary | std::ios::ate);
     if (!file) throw std::runtime_error("model loader: cannot open '" + path + "'");
     const std::streamoff size = file.tellg();
     if (size <= 0) throw std::runtime_error("model loader: empty file '" + path + "'");

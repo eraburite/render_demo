@@ -35,7 +35,17 @@ struct PmxMaterial {
     uint8_t toonMode = 0;
     int32_t toonTextureIndex = -1;
     int32_t faceVertexCount = 0;
-    std::string textureName;
+    glm::vec4 edgeColor{};
+    float edgeSize = 0.0f;
+};
+
+// PMX drawMode 位（与 saba PMXDrawModeFlags 一致）。
+enum : uint8_t {
+    kDrawBothFace = 0x01,
+    kDrawGroundShadow = 0x02,
+    kDrawCastSelfShadow = 0x04,
+    kDrawReceiveSelfShadow = 0x08,
+    kDrawEdge = 0x10,
 };
 
 struct PmxBone {
@@ -213,8 +223,8 @@ Model PmxModelLoader::load(const std::string &path, const ModelLoadOptions &opti
         material.shininess = r.f32();
         material.ambient = r.vec3();
         material.drawMode = r.u8();
-        r.vec4(); // edge colour
-        r.f32();  // edge size
+        material.edgeColor = r.vec4(); // edge colour
+        material.edgeSize = r.f32();  // edge size
         material.textureIndex = r.signedIndex(textureIndexSize);
         material.sphereTextureIndex = r.signedIndex(textureIndexSize);
         material.sphereMode = r.u8();
@@ -223,9 +233,6 @@ Model PmxModelLoader::load(const std::string &path, const ModelLoadOptions &opti
         else material.toonTextureIndex = r.u8();
         string(); // memo
         material.faceVertexCount = r.i32();
-        if (material.textureIndex >= 0 && material.textureIndex < static_cast<int32_t>(textureNames.size())) {
-            material.textureName = textureNames[static_cast<size_t>(material.textureIndex)];
-        }
     }
 
     // --- bones --------------------------------------------------------------
@@ -263,41 +270,116 @@ Model PmxModelLoader::load(const std::string &path, const ModelLoadOptions &opti
     // and the bone tree are complete, so the parser intentionally stops here.
 
     // --- build Model --------------------------------------------------------
+    // saba 的 PMXModel 把 MMD 左手系转成右手系：位置/法线 Z 取反、三角形绕序
+    // 反转。UV 保持文件原值——Vulkan 采样原点与 MMD 一样在左上，不需要再翻 V。
+    // 不做这步时从 +Z 相机看模型是背面（原先 model_loading 的 yaw 0 现象），
+    // 绕序也必须同步反转，否则背面剔除和描边的正面剔除全部反过来。
     ModelBuilder builder;
     const size_t meshIndex = builder.addMesh(modelName.empty() ? "PMXMesh" : modelName);
     for (const PmxVertex &vertex : vertices) {
         MeshVertex out;
-        out.position = vertex.position;
-        out.normal = vertex.normal;
+        out.position = glm::vec3(vertex.position.x, vertex.position.y, -vertex.position.z);
+        out.normal = glm::vec3(vertex.normal.x, vertex.normal.y, -vertex.normal.z);
         out.texCoord = vertex.uv;
         builder.addVertex(out);
     }
 
     const std::string baseDir = modelformats::baseDirectoryFor(path, options);
+    std::map<std::string, int> textureCache;
+    const auto textureNameAt = [&textureNames](int32_t index) -> const std::string * {
+        if (index < 0 || index >= static_cast<int32_t>(textureNames.size())) return nullptr;
+        return &textureNames[static_cast<size_t>(index)];
+    };
+    const auto toonFileName = [](int32_t index) {
+        const int32_t number = index + 1;
+        std::string name = "toon";
+        if (number < 10) name += '0';
+        name += std::to_string(number) + ".bmp";
+        return name;
+    };
+    // 每个三角面按反向绕序写入索引（见上方右手系转换）。
+    const auto addReversedTriangles = [&builder, &faces](uint32_t begin, uint32_t count) {
+        for (uint32_t k = 0; k + 2 < count; k += 3) {
+            builder.addIndex(faces[begin + k + 2]);
+            builder.addIndex(faces[begin + k + 1]);
+            builder.addIndex(faces[begin + k]);
+        }
+    };
+
     uint32_t cursor = 0;
     for (size_t i = 0; i < materials.size(); ++i) {
         const PmxMaterial &source = materials[i];
+        const bool bothFace = (source.drawMode & kDrawBothFace) != 0;
         Material material = modelformats::makePhongMaterial(
             source.name.empty() ? "material" + std::to_string(i) : source.name,
-            source.diffuse, source.specular, source.shininess,
-            (source.drawMode & 0x01) != 0);
+            source.diffuse, source.specular, source.shininess, bothFace);
         const int materialIndex = builder.addMaterial(material);
-        const int textureIndex = modelformats::loadSideCarTexture(builder.model(), baseDir, source.textureName);
-        if (textureIndex >= 0) builder.model().materials[static_cast<size_t>(materialIndex)].baseColorTexture = textureIndex;
+        Material &dstMaterial = builder.model().materials[static_cast<size_t>(materialIndex)];
+
+        MmdMaterial &mmd = dstMaterial.mmd;
+        mmd.present = true;
+        mmd.ambient = source.ambient;
+        mmd.specular = source.specular;
+        mmd.specularPower = source.shininess;
+        mmd.bothFace = bothFace;
+        mmd.edgeEnabled = (source.drawMode & kDrawEdge) != 0;
+        mmd.edgeColor = source.edgeColor;
+        mmd.edgeSize = source.edgeSize;
+        mmd.groundShadow = (source.drawMode & kDrawGroundShadow) != 0;
+        mmd.shadowCaster = (source.drawMode & kDrawCastSelfShadow) != 0;
+        mmd.shadowReceiver = (source.drawMode & kDrawReceiveSelfShadow) != 0;
+
+        if (const std::string *name = textureNameAt(source.textureIndex)) {
+            const int textureIndex = modelformats::loadSideCarTexture(builder.model(), baseDir, *name, &textureCache);
+            if (textureIndex >= 0) dstMaterial.baseColorTexture = textureIndex;
+        }
+        // sphere 贴图：模式 1 = 乘算、2 = 加算，3（SubTexture）saba 也未实现。
+        if (source.sphereMode == 1 || source.sphereMode == 2) {
+            if (const std::string *name = textureNameAt(source.sphereTextureIndex)) {
+                const int sphereIndex = modelformats::loadSideCarTexture(builder.model(), baseDir, *name, &textureCache);
+                if (sphereIndex >= 0) {
+                    mmd.sphereTexture = sphereIndex;
+                    mmd.sphereMode = source.sphereMode;
+                }
+            }
+        }
+        // toon 贴图（PMX 规范与 saba PMXToonMode 一致）：
+        //   toonMode == 0 (Separate)：toonTextureIndex 是本文件纹理表的下标，
+        //                              对应独立 toon 文件；
+        //   toonMode == 1 (Common)  ：toonTextureIndex 是 0..9 的公共序号，
+        //                              对应 mmdDataDir 下的 toon{index+1}.bmp。
+        if (source.toonMode == 0) {
+            if (const std::string *name = textureNameAt(source.toonTextureIndex)) {
+                const int toonIndex = modelformats::loadSideCarTexture(builder.model(), baseDir, *name, &textureCache);
+                if (toonIndex >= 0) {
+                    mmd.toonTexture = toonIndex;
+                    mmd.toonMode = 1;
+                }
+            }
+        } else if (source.toonMode == 1) {
+            if (!options.mmdDataDir.empty() && source.toonTextureIndex >= 0) {
+                const int toonIndex = modelformats::loadSideCarTexture(
+                    builder.model(), options.mmdDataDir, toonFileName(source.toonTextureIndex), &textureCache);
+                if (toonIndex >= 0) {
+                    mmd.toonTexture = toonIndex;
+                    mmd.toonMode = 1;
+                }
+            }
+        }
 
         const uint32_t attributes = VertexAttribute::ePosition | VertexAttribute::eNormal |
                                     VertexAttribute::eTexCoord;
         builder.addPrimitive(meshIndex, materialIndex, attributes);
         uint32_t count = source.faceVertexCount > 0 ? static_cast<uint32_t>(source.faceVertexCount) : 0;
-        if (i + 1 == materials.size()) count = static_cast<uint32_t>(faces.size()) - cursor; // last one absorbs the rest
+        if (i + 1 == materials.size()) count = static_cast<uint32_t>(faces.size()) - cursor; // 最后一个材质吸收剩余面
         count = std::min<uint32_t>(count, static_cast<uint32_t>(faces.size()) - cursor);
-        for (uint32_t k = 0; k < count; ++k) builder.addIndex(faces[cursor + k]);
+        addReversedTriangles(cursor, count);
         cursor += count;
     }
     if (materials.empty() && !faces.empty()) {
         builder.addPrimitive(meshIndex, -1, VertexAttribute::ePosition | VertexAttribute::eNormal |
                                                 VertexAttribute::eTexCoord);
-        for (uint32_t index : faces) builder.addIndex(index);
+        addReversedTriangles(0, static_cast<uint32_t>(faces.size()));
     }
 
     // One node for the mesh, then one node per bone with the file's parent
@@ -309,12 +391,14 @@ Model PmxModelLoader::load(const std::string &path, const ModelLoadOptions &opti
     for (size_t i = 0; i < bones.size(); ++i) {
         const int parent = bones[i].parent >= 0 && static_cast<size_t>(bones[i].parent) < bones.size()
                                ? boneNodes[static_cast<size_t>(bones[i].parent)] : -1;
-        const glm::mat4 transform = glm::translate(glm::mat4(1.0f), bones[i].position);
+        // 骨骼位置与顶点同口径做 Z 取反，保证与蒙皮/动画数据同一坐标系。
+        const glm::vec3 bonePos(bones[i].position.x, bones[i].position.y, -bones[i].position.z);
+        const glm::mat4 transform = glm::translate(glm::mat4(1.0f), bonePos);
         boneNodes[i] = builder.addNode(bones[i].name, transform, -1, parent);
         Joint joint;
         joint.name = bones[i].name;
         joint.nodeIndex = boneNodes[i];
-        joint.inverseBindMatrix = glm::translate(glm::mat4(1.0f), -bones[i].position);
+        joint.inverseBindMatrix = glm::translate(glm::mat4(1.0f), -bonePos);
         joints.push_back(std::move(joint));
     }
     if (!joints.empty()) {

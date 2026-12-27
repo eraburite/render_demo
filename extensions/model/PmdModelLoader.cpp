@@ -28,8 +28,10 @@ struct PmdMaterial {
     float shininess = 0.0f;
     glm::vec3 specular{};
     glm::vec3 ambient{};
+    uint8_t toonIndex = 255;
+    uint8_t edgeFlag = 0;
     uint32_t faceVertexCount = 0;
-    std::string textureName;
+    std::string textureName; // 原始字段，可能形如 "diffuse.png*sphere.spa"
 };
 
 struct PmdBone {
@@ -38,12 +40,42 @@ struct PmdBone {
     glm::vec3 position{};
 };
 
-// PMD texture fields can be "diffuse.png*sphere.spa"; only the first entry is
-// a colour map, the rest are sphere/toon overlays.
-std::string primaryTexture(const std::string &field)
+std::string extensionOf(const std::string &name)
 {
+    const size_t dot = name.find_last_of('.');
+    return dot == std::string::npos ? std::string() : name.substr(dot + 1);
+}
+
+// PMD 的材质贴图字段用 '*' 分隔漫反射贴图与 sphere 贴图；没有 '*' 时整个
+// 字段可以是 .sph/.spa（只有 sphere，没有漫反射贴图）。语义与 saba PMDModel 一致。
+void splitPmdTextureField(const std::string &field, std::string &diffuseName, std::string &sphereName,
+                          uint8_t &sphereMode)
+{
+    diffuseName.clear();
+    sphereName.clear();
+    sphereMode = 0;
     const size_t star = field.find('*');
-    return star == std::string::npos ? field : field.substr(0, star);
+    if (star == std::string::npos) {
+        const std::string ext = extensionOf(field);
+        if (ext == "sph") {
+            sphereName = field;
+            sphereMode = 1;
+        } else if (ext == "spa") {
+            sphereName = field;
+            sphereMode = 2;
+        } else {
+            diffuseName = field;
+        }
+        return;
+    }
+    diffuseName = field.substr(0, star);
+    sphereName = field.substr(star + 1);
+    const std::string ext = extensionOf(sphereName);
+    if (ext == "sph") {
+        sphereMode = 1;
+    } else if (ext == "spa") {
+        sphereMode = 2;
+    }
 }
 
 } // namespace
@@ -107,10 +139,10 @@ Model PmdModelLoader::load(const std::string &path, const ModelLoadOptions &opti
         material.shininess = r.f32();
         material.specular = r.vec3();
         material.ambient = r.vec3();
-        r.u8(); // toon index
-        r.u8(); // edge flag
+        material.toonIndex = r.u8(); // toon index
+        material.edgeFlag = r.u8(); // edge flag
         material.faceVertexCount = r.u32();
-        material.textureName = primaryTexture(r.fixedString(20));
+        material.textureName = r.fixedString(20);
     }
 
     const uint16_t boneCount = r.u16();
@@ -131,35 +163,92 @@ Model PmdModelLoader::load(const std::string &path, const ModelLoadOptions &opti
     const size_t meshIndex = builder.addMesh(modelName.empty() ? "PMDMesh" : modelName);
     for (const PmdVertex &vertex : vertices) {
         MeshVertex out;
-        out.position = vertex.position;
-        out.normal = vertex.normal;
+        // 与 saba PMDModel 一致：MMD 左手系转右手系，Z 取反（UV 保持原值）。
+        out.position = glm::vec3(vertex.position.x, vertex.position.y, -vertex.position.z);
+        out.normal = glm::vec3(vertex.normal.x, vertex.normal.y, -vertex.normal.z);
         out.texCoord = vertex.uv;
         builder.addVertex(out);
     }
 
     const std::string baseDir = modelformats::baseDirectoryFor(path, options);
+    std::map<std::string, int> textureCache;
+    const auto addReversedTriangles = [&builder, &faces](uint32_t begin, uint32_t count) {
+        for (uint32_t k = 0; k + 2 < count; k += 3) {
+            builder.addIndex(faces[begin + k + 2]);
+            builder.addIndex(faces[begin + k + 1]);
+            builder.addIndex(faces[begin + k]);
+        }
+    };
+    const auto toonFileName = [](uint8_t index) {
+        const int number = static_cast<int>(index) + 1;
+        std::string name = "toon";
+        if (number < 10) name += '0';
+        name += std::to_string(number) + ".bmp";
+        return name;
+    };
+
     uint32_t cursor = 0;
     for (size_t i = 0; i < materials.size(); ++i) {
         const PmdMaterial &source = materials[i];
         Material material = modelformats::makePhongMaterial(
             "material" + std::to_string(i), glm::vec4(source.diffuse, source.alpha),
-            source.specular, source.shininess, true);
+            source.specular, source.shininess, false);
         const int materialIndex = builder.addMaterial(material);
-        const int textureIndex = modelformats::loadSideCarTexture(builder.model(), baseDir, source.textureName);
-        if (textureIndex >= 0) builder.model().materials[static_cast<size_t>(materialIndex)].baseColorTexture = textureIndex;
+        Material &dstMaterial = builder.model().materials[static_cast<size_t>(materialIndex)];
+
+        std::string diffuseName;
+        std::string sphereName;
+        uint8_t sphereMode = 0;
+        splitPmdTextureField(source.textureName, diffuseName, sphereName, sphereMode);
+        if (!diffuseName.empty()) {
+            const int textureIndex =
+                modelformats::loadSideCarTexture(builder.model(), baseDir, diffuseName, &textureCache);
+            if (textureIndex >= 0) dstMaterial.baseColorTexture = textureIndex;
+        }
+
+        MmdMaterial &mmd = dstMaterial.mmd;
+        mmd.present = true;
+        mmd.ambient = source.ambient;
+        mmd.specular = source.specular;
+        mmd.specularPower = source.shininess;
+        mmd.bothFace = false; // PMD 没有双面标志（saba 亦然）
+        mmd.edgeEnabled = source.edgeFlag != 0;
+        mmd.edgeSize = source.edgeFlag != 0 ? 1.0f : 0.0f; // saba：有 edge 标志即固定 1.0
+        if (!sphereName.empty() && sphereMode != 0) {
+            const int sphereIndex =
+                modelformats::loadSideCarTexture(builder.model(), baseDir, sphereName, &textureCache);
+            if (sphereIndex >= 0) {
+                mmd.sphereTexture = sphereIndex;
+                mmd.sphereMode = sphereMode;
+            }
+        }
+        // PMD 的 toon 索引指向 10 张标准 toon 名（toon01.bmp ~ toon10.bmp）；
+        // saba 先查模型所在目录，再查公共 MMD 资源目录。
+        if (source.toonIndex != 255) {
+            const std::string toonName = toonFileName(source.toonIndex);
+            int toonIndex = modelformats::loadSideCarTexture(builder.model(), baseDir, toonName, &textureCache);
+            if (toonIndex < 0 && !options.mmdDataDir.empty()) {
+                toonIndex = modelformats::loadSideCarTexture(builder.model(), options.mmdDataDir, toonName,
+                                                             &textureCache);
+            }
+            if (toonIndex >= 0) {
+                mmd.toonTexture = toonIndex;
+                mmd.toonMode = 1;
+            }
+        }
 
         builder.addPrimitive(meshIndex, materialIndex,
                              VertexAttribute::ePosition | VertexAttribute::eNormal | VertexAttribute::eTexCoord);
         uint32_t count = source.faceVertexCount;
         if (i + 1 == materials.size()) count = static_cast<uint32_t>(faces.size()) - cursor;
         count = std::min<uint32_t>(count, static_cast<uint32_t>(faces.size()) - cursor);
-        for (uint32_t k = 0; k < count; ++k) builder.addIndex(faces[cursor + k]);
+        addReversedTriangles(cursor, count);
         cursor += count;
     }
     if (materials.empty() && !faces.empty()) {
         builder.addPrimitive(meshIndex, -1,
                              VertexAttribute::ePosition | VertexAttribute::eNormal | VertexAttribute::eTexCoord);
-        for (uint32_t index : faces) builder.addIndex(index);
+        addReversedTriangles(0, static_cast<uint32_t>(faces.size()));
     }
 
     builder.addNode("mesh", glm::mat4(1.0f), static_cast<int>(meshIndex));
@@ -168,12 +257,13 @@ Model PmdModelLoader::load(const std::string &path, const ModelLoadOptions &opti
     for (size_t i = 0; i < bones.size(); ++i) {
         const int parent = bones[i].parent >= 0 && static_cast<size_t>(bones[i].parent) < bones.size()
                                ? boneNodes[static_cast<size_t>(bones[i].parent)] : -1;
-        const glm::mat4 transform = glm::translate(glm::mat4(1.0f), bones[i].position);
+        const glm::vec3 bonePos(bones[i].position.x, bones[i].position.y, -bones[i].position.z);
+        const glm::mat4 transform = glm::translate(glm::mat4(1.0f), bonePos);
         boneNodes[i] = builder.addNode(bones[i].name, transform, -1, parent);
         Joint joint;
         joint.name = bones[i].name;
         joint.nodeIndex = boneNodes[i];
-        joint.inverseBindMatrix = glm::translate(glm::mat4(1.0f), -bones[i].position);
+        joint.inverseBindMatrix = glm::translate(glm::mat4(1.0f), -bonePos);
         joints.push_back(std::move(joint));
     }
     if (!joints.empty()) {

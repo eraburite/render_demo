@@ -1,64 +1,46 @@
-// model_loading: draw a model read off disk, textured, no lighting.
-// Reference: D:/LearnOpenGL/src/3.model_loading/1.model_loading (model_loading.cpp).
+// model_loading: 加载模型并复刻 saba_viewer 的显示效果。
 //
-// What the port keeps: one dark-cleared, depth-tested pass; a single uniform
-// model matrix (the tutorial's `scale(model, 0.25)`); a fragment shader that
-// samples one diffuse map and writes it out; a free-flying camera with mouse
-// look, WASD and scroll zoom.
+// 参考实现有两层：
+//   * 加载：LearnOpenGL/src/3.model_loading/1.model_loading（见 DESIGN.md §15）
+//     与本仓库的格式无关加载器（extensions/model，含 Saba Model/ 迁移的 PMX /
+//     PMD 等格式，见 §16）；
+//   * 显示：D:/saba 的 saba_viewer（Viewer + GLMMDModelDrawer + ShadowMap）：
+//     非 sRGB 的 raw 色彩通路、MMD toon 着色（diffuse/ambient/specular + diffuse
+//     贴图 + toon 阶梯贴图 + 可选 sphere 贴图 + 材质/贴图 alpha）、描边外壳、
+//     地面投影影、4 级联自阴影（默认关、--self-shadow 打开）、渐变背景与地面
+//     网格，相机取景与光照也沿用 saba 的默认参数。
 //
-// What it changes, all of it forced by the engine rather than chosen:
-//   * the transforms are one std140 block in set 1 instead of three loose
-//     uniforms, because the framework's descriptor layout is the only way data
-//     reaches a shader;
-//   * the scene is flattened (ModelLoadOptions::flattenScene).  The tutorial
-//     walks assimp's node tree but drops every aiNode::mTransformation, which
-//     silently flattens hierarchical files; the loader instead bakes each node's
-//     world matrix into the vertices.  Backpack's 79 nodes are identity, so its
-//     output is unaffected -- anything with real node transforms now lands in the
-//     right place, and the bounds used for framing describe what is drawn;
-//   * materials own a pipeline.  The diffuse map lives in a static descriptor
-//     set (set 0), so two materials cannot share one; a batch is "all primitives
-//     that share a material", and DrawRange keeps that batch to a single
-//     pipeline bind and one draw per primitive window.
+// 这些可复用的渲染逻辑（MmdShadow 的阴影数学与 MmdRenderer 的整套绘制能力）
+// 已经收进 frameworkExtensions 的 extensions/mmd，示例本身只负责：
+// 解析命令行 → 加载模型 → 建窗口/RenderManager → 调 MmdRenderer 的
+// UpdateFrame / RecordFrame → dump/verify。
 //
-// Loading is format-agnostic: --loader assimp forces the assimp importer on the
-// same .obj the tiny_obj loader reads by default, which is how the two paths get
-// compared (see DESIGN.md §19).
+// 与 saba_viewer 一致，交换链必须是 UNORM（非 sRGB）：saba 的 GL 默认帧缓冲、
+// 贴图都不做 sRGB 转换，用 UNORM 交换链 + UNORM 贴图才能让混合与输出字节同口径。
+// 非 MMD 材质的模型（OBJ / glTF / …）共用同一套背景/网格/光照框架，材质退化为
+// 简单 Lambert + 贴图（见 extensions/mmd/shader/mmd.frag）。
 #include <algorithm>
-#include <cmath>
 #include <cstdint>
 #include <iostream>
-#include <map>
-#include <memory>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
-#include <utility>
 #include <vector>
 
 #include <glm/gtc/matrix_transform.hpp>
 
 #include "Camera.h"
 #include "GLFWwindow.h"
+#include "MmdRenderer.h"
 #include "ModelLoader.h"
-#include "RenderCommon.h"
 
-#include "AttachmentDetailConfig.h"
-#include "DescriptorLayoutConfig.h"
 #include "ImageDump.h"
-#include "VertexInputStateConfig.h"
-
-#include "CmdOpDrawFrame.h"
-#include "CmdSyncDevice.h"
-#include "IRenderPass.h"
 #include "ImageReadback.h"
 #include "LoopSequence.h"
-#include "OnceSequence.h"
 #include "RenderManager.h"
 #include "root_directory.h"
 
-#include "shader/model_frag.hpp"
-#include "shader/model_vert.hpp"
 #include "CommandLine.h"
 #include "ExampleHarness.h"
 #include "FrameRunner.h"
@@ -66,233 +48,54 @@
 
 namespace {
 
-// Scale comes from the loader, not from this file.
-//
-// The tutorial hard-codes `glm::scale(model, glm::vec3(0.25f))`, which is only
-// right for the one asset it ships with.  This example takes --model, and real
-// files differ by orders of magnitude (the LearnOpenGL backpack is ~4 units tall,
-// its vampire .dae is 210 because the nodes carry a scale), so the load below asks
-// for ModelLoadOptions::normalizeSize: centred at the origin, longest axis 2 units.
-// Everything downstream -- the framing maths, and the fixed near/far inside
-// RenderCommon::MakeCameraMatrix -- then works for any input.
-
-struct ModelViewBlock {
-    alignas(16) glm::mat4 view;
-    alignas(16) glm::mat4 proj;
-    alignas(16) glm::mat4 model;
-};
-static_assert(sizeof(ModelViewBlock) == 192, "std140 block must be 3 mat4");
-
 struct Options {
     std::string modelPath = PROJECT_ROOT_PATH "/assets/models/backpack/backpack.obj";
-    std::string loader; // "" = extension dispatch
+    std::string loader; // "" = 按扩展名/魔数分派
     float yawDegrees = 0.0f;
+    bool selfShadow = false;
+    bool noEdge = false;
+    bool noGroundShadow = false;
+    bool noGrid = false;
+    bool noBackground = false;
+    uint32_t msaaSamples = 4;
 };
 
-// Camera placement derived from the model's bounds.
+// 覆盖率与不同色数（诊断输出，不参与断言）。
 //
-// The reference hard-codes eye (0, 3, 5) looking straight down -Z, which only
-// works because it also hard-codes one asset: with backpack's own bounds that eye
-// puts the model's centre 2.9 units below the view axis at ~5 units distance, i.e.
-// outside a 45 degree frustum.  Since this example takes --model, it frames
-// whatever it loaded instead: the eye sits on the model's vertical axis offset by
-// a fixed fraction of its radius, at the distance where the bounding sphere just
-// fits the vertical field of view.
-struct CameraFraming {
-    glm::vec3 eye{0.0f, 0.0f, 0.0f};
-    float pitchDegrees = 0.0f;
-    float distance = 0.0f;
-};
-
-CameraFraming frameModel(const Model &model)
-{
-    const glm::vec3 low = model.minBounds;
-    const glm::vec3 high = model.maxBounds;
-    const glm::vec3 size = high - low;
-    const glm::vec3 center = (low + high) * 0.5f;
-
-    // Half of the longest axis, not half of the 3D diagonal: a box diagonal is
-    // up to sqrt(3) times a single side, and fitting that sphere leaves the
-    // object filling barely half the viewport.
-    const float radius = std::max(0.001f, 0.5f * std::max({size.x, size.y, size.z}));
-
-    // Sphere-fit distance; 0.85 of the half-angle leaves a margin so nothing
-    // touches the frame edge.  The half depth is added on top because the fit
-    // has to hold at the *nearest* surface, not at the centre -- without it the
-    // bottom of a deep object gets clipped.
-    constexpr float kVerticalFov = 45.0f;
-    constexpr float kFillFraction = 0.85f;
-    const float halfFov = glm::radians(kVerticalFov * 0.5f);
-    const float distance = radius / (kFillFraction * std::sin(halfFov)) + 0.5f * size.z;
-
-    CameraFraming framing;
-    framing.distance = distance;
-    // Eye on the model's vertical axis, a little above the centre, so the object
-    // is seen slightly from above like the reference's (0, 3, 5) eye.
-    framing.eye = center + glm::vec3(0.0f, 0.45f * radius, distance);
-    // Yaw -90 looks down -Z; the pitch aims the eye at the centre and comes out
-    // negative because the eye sits above it.
-    framing.pitchDegrees = glm::degrees(std::atan2(center.y - framing.eye.y, distance));
-    return framing;
-}
-
-// The engine's vertex layout, filled from a loader-neutral MeshVertex after the
-// node's world matrix is applied.
-struct Geometry {
-    std::vector<Vertex> vertices;
-    std::vector<uint32_t> indices;
-    // material index -> index windows of every (node, primitive) using it.
-    std::map<int, std::vector<DrawRange>> batches;
-    uint32_t primitiveCount = 0;
-};
-
-Geometry buildGeometry(const Model &model)
-{
-    Geometry geometry;
-    // The load below asks for ModelLoaderOptions::flattenScene, so the model
-    // arrives as world-space geometry with identity nodes and this only has to
-    // re-pack each primitive into the engine's interleaved Vertex and remember
-    // its index window.  Without the flatten step the same loop would have to
-    // apply node matrices, and -- more importantly -- the bounds that decide the
-    // framing would not describe what is drawn (see DESIGN.md §19.4).
-    //
-    // Re-packing per primitive rather than expanding the whole model into one
-    // triangle stream is what keeps the index windows, and therefore the material
-    // split, intact.
-    for (const Mesh &mesh : model.meshes) {
-        for (const Primitive &primitive : mesh.primitives) {
-            const uint32_t firstIndex = static_cast<uint32_t>(geometry.indices.size());
-            const uint32_t end = std::min<uint32_t>(primitive.firstIndex + primitive.indexCount,
-                                                    static_cast<uint32_t>(model.indices.size()));
-
-            std::unordered_map<uint32_t, uint32_t> remap;
-            for (uint32_t i = primitive.firstIndex; i < end; ++i) {
-                const uint32_t source = model.indices[i];
-                if (source >= model.vertices.size()) {
-                    continue;
-                }
-                const auto existing = remap.find(source);
-                if (existing != remap.end()) {
-                    geometry.indices.push_back(existing->second);
-                    continue;
-                }
-                const MeshVertex &src = model.vertices[source];
-                Vertex vertex;
-                vertex.position = src.position;
-                vertex.normal = src.normal;
-                vertex.texCoord = src.texCoord;
-                vertex.tangent = src.tangent;
-                vertex.color = src.color;
-                const uint32_t index = static_cast<uint32_t>(geometry.vertices.size());
-                geometry.vertices.push_back(vertex);
-                remap.emplace(source, index);
-                geometry.indices.push_back(index);
-            }
-
-            const uint32_t indexCount = static_cast<uint32_t>(geometry.indices.size()) - firstIndex;
-            if (indexCount == 0) {
-                continue;
-            }
-            DrawRange range;
-            range.firstIndex = firstIndex;
-            range.indexCount = indexCount;
-            geometry.batches[primitive.materialIndex].push_back(range);
-            ++geometry.primitiveCount;
-        }
-    }
-    return geometry;
-}
-
-// One sampleable image per material: the diffuse map, or a 1x1 white stand-in so
-// a material without one still has something bound (the tutorial would sample an
-// unbound GL texture, which reads as black).
-struct MaterialTexture {
-    TextureImageSpec spec;
-    std::vector<uint8_t> pixels;
-    std::string name;
-};
-
-MaterialTexture makeTexture(const Model &model, int materialIndex)
-{
-    const Material *material = (materialIndex >= 0 && materialIndex < static_cast<int>(model.materials.size()))
-                                   ? &model.materials[materialIndex]
-                                   : nullptr;
-    const int imageIndex = material ? material->baseColorTexture : -1;
-    if (imageIndex >= 0 && imageIndex < static_cast<int>(model.images.size())) {
-        const TextureImage &image = model.images[imageIndex];
-        if (image.width > 0 && image.height > 0 && !image.pixels.empty()) {
-            MaterialTexture texture;
-            texture.spec.width = static_cast<uint32_t>(image.width);
-            texture.spec.height = static_cast<uint32_t>(image.height);
-            texture.spec.channels = 4;
-            texture.spec.miplevels = std::max(1u, image.mipLevels);
-            // sRGB: the swapchain encodes on write, so a linear-format upload
-            // would come out washed out.  The GPU blits the mip chain
-            // (mipsInData = false), matching the tutorial's glGenerateMipmap.
-            texture.spec.format = vk::Format::eR8G8B8A8Srgb;
-            texture.spec.mipsInData = false;
-            texture.spec.addressMode = vk::SamplerAddressMode::eRepeat; // GL_REPEAT
-            texture.pixels = image.pixels;
-            texture.name = image.name;
-            return texture;
-        }
-    }
-
-    MaterialTexture fallback;
-    fallback.spec.width = 1;
-    fallback.spec.height = 1;
-    fallback.spec.channels = 4;
-    fallback.spec.miplevels = 1;
-    fallback.spec.format = vk::Format::eR8G8B8A8Srgb;
-    fallback.spec.mipsInData = false;
-    fallback.pixels = {255, 255, 255, 255};
-    fallback.name = "(none)";
-    return fallback;
-}
-
-std::shared_ptr<DescriptorLayoutAtlas> makeLayout(const TextureImageSpec &textureSpec)
-{
-    auto layout = std::make_shared<DescriptorLayoutAtlas>(MAX_FRAMES_IN_FLIGHT);
-
-    auto globalSet = DescriptorLayoutAtlas::makeSet<GlobalComponent, GlobalComponentTable>(
-        0, {GlobalComponent::ebaseColor}, UpdateFrequency::eStatic, true);
-    globalSet.specs[0] = textureSpec;
-
-    auto environmentSet = DescriptorLayoutAtlas::makeSet<EnvironmentComponent, EnvironmentComponentTable>(
-        1, {EnvironmentComponent::eCameraMatrix}, UpdateFrequency::eEachFrame, false);
-    environmentSet.specs[0] =
-        GBufferSpec{1, static_cast<uint32_t>(sizeof(ModelViewBlock)), DataTypes::eCustom};
-
-    layout->setDetails({globalSet, environmentSet});
-    return layout;
-}
-
-// Coverage from the dump itself: the pass clears every texel, so the most
-// frequent 8-bit colour *is* the background, and everything else is geometry.
-// Deriving it instead of hard-coding the clear value keeps the measurement valid
-// on an sRGB swapchain, where the stored bytes are the encoded form of the clear
-// colour (0.05 -> 63, not 13).
-//
-// Unique-colour count is the cheap proof that the diffuse map was really
-// sampled: a flat or single-colour surface lands in single digits, a photographic
-// map in the hundreds or thousands.
-void analyseFrame(const std::vector<uint8_t> &rgb, float &coverage, size_t &uniqueColors)
+// 新渲染路径的背景是竖直渐变：每一行是常数色、行与行不同，所以不能用
+// “全局出现最多的颜色”当背景。这里取每行最左侧像素作为该行背景色，与它
+// 相同的像素计为背景，其余计为前景；uniqueColors 仍是出现 >= 16 texel 的
+// 颜色数，用来确认贴图真的被采样了。
+void analyseFrame(const std::vector<uint8_t> &rgb, uint32_t width, uint32_t height, float &coverage,
+                  size_t &uniqueColors)
 {
     std::unordered_map<uint32_t, uint32_t> histogram;
     histogram.reserve(4096);
-    const size_t texels = rgb.size() / 3;
-    for (size_t i = 0; i + 2 < rgb.size(); i += 3) {
-        const uint32_t key = (static_cast<uint32_t>(rgb[i]) << 16) | (static_cast<uint32_t>(rgb[i + 1]) << 8)
-                             | static_cast<uint32_t>(rgb[i + 2]);
-        ++histogram[key];
+    size_t backgroundCount = 0;
+    size_t texels = 0;
+    for (uint32_t y = 0; y < height; ++y) {
+        const size_t rowStart = static_cast<size_t>(y) * width * 3;
+        if (rowStart + static_cast<size_t>(width) * 3 > rgb.size()) {
+            break;
+        }
+        const uint32_t backgroundKey = (static_cast<uint32_t>(rgb[rowStart]) << 16)
+                                       | (static_cast<uint32_t>(rgb[rowStart + 1]) << 8)
+                                       | static_cast<uint32_t>(rgb[rowStart + 2]);
+        for (uint32_t x = 0; x < width; ++x) {
+            const size_t i = rowStart + static_cast<size_t>(x) * 3;
+            const uint32_t key = (static_cast<uint32_t>(rgb[i]) << 16)
+                                 | (static_cast<uint32_t>(rgb[i + 1]) << 8)
+                                 | static_cast<uint32_t>(rgb[i + 2]);
+            ++histogram[key];
+            ++texels;
+            if (key == backgroundKey) {
+                ++backgroundCount;
+            }
+        }
     }
-
-    uint32_t backgroundCount = 0;
     uniqueColors = 0;
     for (const auto &[key, count] : histogram) {
         (void)key;
-        backgroundCount = std::max(backgroundCount, count);
-        // 16 texels filters out single-pixel noise at geometry edges.
         if (count >= 16) {
             ++uniqueColors;
         }
@@ -304,113 +107,93 @@ void analyseFrame(const std::vector<uint8_t> &rgb, float &coverage, size_t &uniq
 
 void test(const Options &options, const examples::RunOptions &run)
 {
-    // ----- Load ------------------------------------------------------------
-    // Before the window: the camera is framed from the loaded bounds, and the
-    // loader needs nothing but the file path.
+    // ----- 加载 ------------------------------------------------------------
+    // 与 saba_viewer 一致，这里**不**做 normalizeSize：模型保留文件原始单位，
+    // 相机取景（eye = center + (0.5,0.5,1)*radius*5、near/far = radius*{0.01,100}）、
+    // 网格单位（AdjustSceneUnitScale）与阴影裁剪（near*10 .. far*0.1）全部按
+    // 原始尺度推导，画面比例与 saba_viewer 逐项一致（归一化会改变模型与网格
+    // 的尺度比）。flattenScene 仍开启，节点矩阵烘进顶点后 saba 风格的取景对
+    // 任意层级文件都成立；蒙皮模型（PMX/PMD）由加载器跳过 flatten。
+    // mmdDataDir 指向公共 toon 阶梯贴图（assets/mmd/toonXX.bmp）。
     ModelLoadOptions loadOptions;
     loadOptions.preferredLoader = options.loader;
-    // See the comment above: the loader (not this example) owns the scale, and it
-    // has to flatten the scene first for the scale to mean anything.
     loadOptions.flattenScene = true;
-    loadOptions.normalizeSize = true;
+    loadOptions.mmdDataDir = std::string(PROJECT_ROOT_PATH) + "/assets/mmd";
     const Model model = loadModel(options.modelPath, loadOptions);
     if (!model.valid()) {
         throw std::runtime_error("model_loading: no triangle geometry in " + options.modelPath);
     }
 
-    const Geometry geometry = buildGeometry(model);
-    if (geometry.batches.empty()) {
-        throw std::runtime_error("model_loading: model produced no drawable primitives");
+    uint32_t primitiveCount = 0;
+    std::set<int> materialBatches;
+    for (const Mesh &mesh : model.meshes) {
+        for (const Primitive &primitive : mesh.primitives) {
+            ++primitiveCount;
+            materialBatches.insert(primitive.materialIndex);
+        }
     }
-    const CameraFraming framing = frameModel(model);
+    if (model.meshes.empty() || primitiveCount == 0) {
+        primitiveCount = 1;
+        materialBatches.insert(-1);
+    }
+    size_t mmdMaterialCount = 0;
+    for (const Material &material : model.materials) {
+        if (material.mmd.present) {
+            ++mmdMaterialCount;
+        }
+    }
 
-    auto camera =
-        std::make_shared<Camera>(framing.eye, glm::vec3(0.0f, 1.0f, 0.0f), -90.0f, framing.pitchDegrees);
+    // saba_viewer 的取景：eye = center + (0.5,0.5,1)*radius*5、fovY = 30°，
+    // near/far = radius*{0.01, 100}（Camera 的 fov 上限是 45°，30° 合法）。
+    const mmd::Framing framing = mmd::computeFraming(model);
+    Camera::Config cameraConfig;
+    cameraConfig.position = framing.eye;
+    cameraConfig.yawDegrees = framing.yawDegrees;
+    cameraConfig.pitchDegrees = framing.pitchDegrees;
+    cameraConfig.fovDegrees = framing.fovYDegrees;
+    auto camera = std::make_shared<Camera>(cameraConfig);
     GLFWwindow window(run.width, run.height, camera, run.hidden);
-    auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT);
 
-    std::cout << "[model_loading] " << options.modelPath << ": " << geometry.vertices.size() << " vertices, "
-              << geometry.indices.size() << " indices (" << geometry.indices.size() / 3 << " triangles), "
-              << geometry.primitiveCount << " primitive(s) in " << geometry.batches.size() << " material batch(es), "
+    // UNORM 交换链复刻 saba_viewer 的非 sRGB 帧缓冲；自阴影用几何阶段写 4 层
+    // gl_Layer，需要设备开启 geometryShader。
+    DeviceRequirement requirement;
+    requirement.swapchainFormat = vk::Format::eB8G8R8A8Unorm;
+    requirement.geometryShader = options.selfShadow;
+    auto mgr = RenderManager::Create(window, MAX_FRAMES_IN_FLIGHT, requirement);
+
+    mmd::ViewConfig viewConfig;
+    viewConfig.enableSelfShadow = options.selfShadow;
+    viewConfig.enableEdge = !options.noEdge;
+    viewConfig.enableGroundShadow = !options.noGroundShadow;
+    viewConfig.enableGrid = !options.noGrid;
+    viewConfig.enableBackground = !options.noBackground;
+    viewConfig.msaaSamples = options.msaaSamples;
+    auto renderer = mmd::MmdRenderer::Create(mgr, model, viewConfig);
+
+    std::cout << "[model_loading] " << options.modelPath << ": " << model.vertices.size() << " vertices, "
+              << model.indices.size() << " indices (" << model.indices.size() / 3 << " triangles), "
+              << primitiveCount << " primitive(s) in " << materialBatches.size() << " material batch(es), "
               << model.nodes.size() << " node(s), " << model.images.size() << " image(s)" << std::endl;
     std::cout << "[model_loading] bounds " << model.minBounds.x << "," << model.minBounds.y << ","
               << model.minBounds.z << " .. " << model.maxBounds.x << "," << model.maxBounds.y << ","
               << model.maxBounds.z << std::endl;
     std::cout << "[model_loading] framed at eye (" << framing.eye.x << "," << framing.eye.y << ","
-              << framing.eye.z << ") pitch " << framing.pitchDegrees << " deg, distance " << framing.distance
+              << framing.eye.z << ") yaw " << framing.yawDegrees << " deg, pitch " << framing.pitchDegrees
+              << " deg, fov " << framing.fovYDegrees << " deg, near " << framing.nearClip << ", far "
+              << framing.farClip << std::endl;
+    std::cout << "[model_loading] renderer: saba_viewer look, " << mmdMaterialCount << " MMD material(s), "
+              << "self-shadow " << (viewConfig.enableSelfShadow ? "on" : "off") << ", edge "
+              << (viewConfig.enableEdge ? "on" : "off") << ", ground-shadow "
+              << (viewConfig.enableGroundShadow ? "on" : "off") << ", grid "
+              << (viewConfig.enableGrid ? "on" : "off") << ", background "
+              << (viewConfig.enableBackground ? "on" : "off") << ", MSAA " << options.msaaSamples << "x"
               << std::endl;
 
-    // ----- Render pass -----------------------------------------------------
-    auto renderPass = mgr->CreateRenderPass(std::make_shared<SimpleAttachmentDetail>(
-        SimpleAttachmentDetail::Mode::eDirect, *mgr->getSwapChain()->getImageFormat(),
-        mgr->DefaultDepthFormat()));
-
-    // ----- One pipeline per material ---------------------------------------
-    // Culling stays off: the reference never enables GL_CULL_FACE, and an OBJ
-    // importer has no winding guarantee to cull against.
-    GraphicsPipelineConfig pipelineConfig;
-    pipelineConfig.depthCompareOp = vk::CompareOp::eLessOrEqual;
-    pipelineConfig.cullMode = vk::CullModeFlagBits::eNone;
-
-    auto upload = mgr->UploadSequence();
-    std::vector<std::shared_ptr<CmdOpDrawFrame>> draws;
-    std::vector<std::shared_ptr<CmdSyncDevice>> frameSyncs;
-
-    for (const auto &[materialIndex, ranges] : geometry.batches) {
-        const MaterialTexture texture = makeTexture(model, materialIndex);
-        const std::string materialName =
-            (materialIndex >= 0 && materialIndex < static_cast<int>(model.materials.size()))
-                ? model.materials[materialIndex].name
-                : std::string("(no material)");
-
-        auto layout = makeLayout(texture.spec);
-        auto asset = mgr->CreateShaderAssetGroup(layout);
-        asset->addShaderSpirvCode("vert",
-                                  std::vector<uint32_t>(shader::MODEL_VERT_SPV.begin(), shader::MODEL_VERT_SPV.end()));
-        asset->addShaderSpirvCode("frag",
-                                  std::vector<uint32_t>(shader::MODEL_FRAG_SPV.begin(), shader::MODEL_FRAG_SPV.end()));
-
-        auto vertexInput = std::make_shared<VertexInputAtlas>(
-            0, std::vector<VertexComponent>{VertexComponent::ePosition, VertexComponent::eUV},
-            static_cast<uint32_t>(geometry.vertices.size()), static_cast<uint32_t>(geometry.indices.size()),
-            DataTypes::eUnsignedInt);
-        auto pipeline = mgr->CreatePipeline(vertexInput, layout, asset, renderPass, 0, pipelineConfig);
-
-        // Each material owns its asset, and CreatePipeline gives every asset its
-        // own vertex/index buffer, so the geometry is uploaded once per batch.
-        // With one material that is one upload; a many-material file trades
-        // memory for the per-material descriptor set the engine is built around.
-        auto sync = std::make_shared<CmdSyncDevice>(asset);
-        sync->OnUpdateRawData(ResourceTypes::eVertex, geometry.vertices);
-        sync->OnUpdateRawData(ResourceTypes::eIndex, geometry.indices);
-        sync->OnUpdateRawData(ResourceId(0, 0), 0u, texture.pixels);
-        upload->submit(sync, asset);
-        // The same op is re-recorded every frame: it issues the staging copies
-        // for whatever got dirty (the per-frame UBO), and skips everything that
-        // did not (geometry, texture).
-        frameSyncs.push_back(sync);
-
-        auto draw = std::make_shared<CmdOpDrawFrame>(pipeline);
-        draw->setDrawRanges(ranges);
-        draws.push_back(draw);
-
-        std::cout << "[model_loading] material " << materialIndex << " '" << materialName << "': "
-                  << ranges.size() << " primitive window(s), diffuse map '" << texture.name << "' ("
-                  << texture.spec.width << "x" << texture.spec.height << ", " << texture.spec.miplevels << " mips)"
-                  << std::endl;
-    }
-
-    // ----- Frame loop ------------------------------------------------------
+    // ----- 帧循环 ----------------------------------------------------------
     auto sequence = mgr->DrawFrameSequence();
-
-    // Identity apart from the optional inspection yaw: the model already arrives
-    // centred and scaled by the loader.
+    // 模型已由加载器居中并缩放；这里只有可选的检查用绕 Y 旋转。
     const glm::mat4 modelMatrix =
         glm::rotate(glm::mat4(1.0f), glm::radians(options.yawDegrees), glm::vec3(0.0f, 1.0f, 0.0f));
-
-    std::cout << "[model_loading] " << draws.size() << " draw(s) per frame, yaw " << options.yawDegrees << " deg"
-              << std::endl;
-
 
     bool dumpPending = false;
     uint32_t dumpsWritten = 0;
@@ -428,29 +211,17 @@ void test(const Options &options, const examples::RunOptions &run)
         }
         const uint32_t frame = sequence->getFrameInFlight();
         const vk::Extent2D extent = *mgr->getSwapChain()->getExtent2D();
+        const float aspect = static_cast<float>(extent.width)
+                             / static_cast<float>(extent.height > 0 ? extent.height : 1);
 
         if (runner.dumpDue(runner.rendered())) {
             dumpPending = true;
         }
 
-        const CameraMatrix cameraMatrix = MakeCameraMatrix(*camera, extent);
-        ModelViewBlock block{};
-        block.view = cameraMatrix.view;
-        block.proj = cameraMatrix.proj;
-        block.model = modelMatrix;
-        for (const auto &draw : draws) {
-            draw->OnUpdateRawData(ResourceId(1, 0), frame, block);
-        }
+        renderer->UpdateFrame(frame, camera->viewMatrix(), aspect, modelMatrix);
 
         sequence->beginRecording();
-        for (const auto &sync : frameSyncs) {
-            sequence->record(sync);
-        }
-        sequence->recordPass(renderPass, [&]() {
-            for (const auto &draw : draws) {
-                sequence->record(draw);
-            }
-        });
+        renderer->RecordFrame(*sequence, frame);
         sequence->endRecording();
         sequence->submitFrame();
 
@@ -474,7 +245,7 @@ void test(const Options &options, const examples::RunOptions &run)
 
             float coverage = 0.0f;
             size_t uniqueColors = 0;
-            analyseFrame(results[0].rgb8, coverage, uniqueColors);
+            analyseFrame(results[0].rgb8, extent.width, extent.height, coverage, uniqueColors);
             std::cout << "[dump] " << results[0].path.string() << " coverage=" << coverage
                       << " uniqueColors=" << uniqueColors << " mean=(" << results[0].meanColor.r << ","
                       << results[0].meanColor.g << "," << results[0].meanColor.b << ")" << std::endl;
@@ -490,9 +261,9 @@ void test(const Options &options, const examples::RunOptions &run)
     }
 
     auto &verify = examples::CurrentVerify();
-    verify.check("model has triangle geometry", model.valid() && !geometry.batches.empty(),
-                 std::to_string(geometry.vertices.size()) + " vertices, " +
-                     std::to_string(geometry.batches.size()) + " batch(es)");
+    verify.check("model has triangle geometry", model.valid() && !model.indices.empty(),
+                 std::to_string(model.vertices.size()) + " vertices, " +
+                     std::to_string(materialBatches.size()) + " batch(es)");
     if (run.frameLimit() > 0) {
         verify.checkEqual("presented frames", runner.rendered(), run.frameLimit());
     } else {
@@ -503,8 +274,8 @@ void test(const Options &options, const examples::RunOptions &run)
         verify.check("capture written", dumpsWritten > 0, "batches=" + std::to_string(dumpsWritten));
     }
     if (run.stats) {
-        std::cout << "[stats] frames=" << runner.rendered() << " vertices=" << geometry.vertices.size()
-                  << " indices=" << geometry.indices.size() << " draws=" << draws.size() << "\n";
+        std::cout << "[stats] frames=" << runner.rendered() << " vertices=" << model.vertices.size()
+                  << " indices=" << model.indices.size() << " draws=" << materialBatches.size() << "\n";
     }
 }
 
@@ -512,7 +283,7 @@ int main(int argc, char **argv)
 {
     return examples::RunMain(argc, argv, "model_loading", [](examples::CommandLine &cli) {
         Options options;
-        cli.setDescription("加载模型并渲染（默认 backpack）");
+        cli.setDescription("加载模型并以 saba_viewer 的显示效果渲染（默认 backpack）");
         cli.onOption("--model", [&](const std::string &value) {
             if (value.empty()) {
                 throw std::runtime_error("--model needs a non-empty path");
@@ -520,10 +291,19 @@ int main(int argc, char **argv)
             options.modelPath = value;
         }, "模型文件路径", "PATH");
         cli.onOption("--loader", [&](const std::string &value) { options.loader = value; },
-                     "指定加载器（默认按扩展名分派）", "NAME");
+                     "指定加载器（默认按扩展名/魔数分派）", "NAME");
         cli.onOption("--yaw", [&](const std::string &value) {
             options.yawDegrees = examples::ParseFloat("--yaw", value, -3600.0f, 3600.0f);
         }, "绕 Y 轴旋转角度", "DEG");
+        cli.onFlag("--self-shadow", [&]() { options.selfShadow = true; },
+                   "启用 4 级联自阴影（默认关，与 saba_viewer 默认一致）");
+        cli.onFlag("--no-edge", [&]() { options.noEdge = true; }, "关闭 MMD 描边外壳");
+        cli.onFlag("--no-ground-shadow", [&]() { options.noGroundShadow = true; }, "关闭地面投影影");
+        cli.onFlag("--no-grid", [&]() { options.noGrid = true; }, "关闭地面网格");
+        cli.onFlag("--no-background", [&]() { options.noBackground = true; }, "关闭渐变背景（用清屏色）");
+        cli.onOption("--msaa", [&](const std::string &value) {
+            options.msaaSamples = examples::ParseU32("--msaa", value, 1, 64);
+        }, "主 pass MSAA 采样数（1 关闭，默认 4，超出设备支持时自动降级）", "N");
         const examples::RunOptions &run = cli.parse();
         test(options, run);
         return 0;

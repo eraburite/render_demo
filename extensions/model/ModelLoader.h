@@ -61,6 +61,11 @@ struct ModelLoadOptions {
     // "the model file's own directory".
     std::string baseDirectory;
 
+    // MMD 公共资源目录（saba_viewer 里的 resource/mmd）：PMX 公共 toon 模式
+    // （toon01.bmp ~ toon10.bmp）在这里解析；为空时跳公共 toon，材质仍可加载，
+    // 只是没有阶梯贴图（与 saba 找不到 toon 文件时的行为一致）。
+    std::string mmdDataDir;
+
     // Name of an IModelLoader to use instead of dispatch ("" = dispatch).
     // A/B-ing two loaders on the same file needs this: assimp and tiny_obj both
     // read .obj, and dispatch always hands the file to the hand-written one.

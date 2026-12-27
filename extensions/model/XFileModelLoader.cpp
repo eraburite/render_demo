@@ -301,7 +301,7 @@ void XFileModelLoader::postProcess(Model &model, const ModelLoadOptions &) const
 
 Model XFileModelLoader::load(const std::string &path, const ModelLoadOptions &options) const
 {
-    std::ifstream file(path);
+    std::ifstream file = pathutf8::openInput(path, std::ios::in);
     if (!file) throw std::runtime_error("XFile: cannot open '" + path + "'");
     std::ostringstream buffer;
     buffer << file.rdbuf();

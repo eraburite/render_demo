@@ -1,6 +1,7 @@
 #include "ModelLoader.h"
 
 #include "ModelPostProcess.h"
+#include "Utf8Path.h"
 
 #include <algorithm>
 #include <array>
@@ -30,7 +31,7 @@ std::string lowerExtension(const std::string &path)
 
 std::vector<uint8_t> readHeader(const std::string &path)
 {
-    std::ifstream file(path, std::ios::binary);
+    std::ifstream file = pathutf8::openInput(path);
     if (!file) return {};
     std::array<char, kProbeBytes> buffer{};
     file.read(buffer.data(), buffer.size());
