@@ -702,6 +702,9 @@ Model AssimpModelLoader::load(const std::string &path, const ModelLoadOptions &o
             }
             AnimationChannel channel;
             channel.nodeIndex = node->second;
+            // 同时记录节点名，使剪辑可以被 AnimationBinding 按名字重新绑定
+            // 到别的模型（模型与动画解耦），而不仅依赖本文件内的 nodeIndex。
+            channel.nodeName = sourceChannel->mNodeName.C_Str() ? sourceChannel->mNodeName.C_Str() : "";
 
             channel.positions.reserve(sourceChannel->mNumPositionKeys);
             for (unsigned k = 0; k < sourceChannel->mNumPositionKeys; ++k) {

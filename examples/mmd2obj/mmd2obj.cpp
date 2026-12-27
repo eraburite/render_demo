@@ -8,10 +8,10 @@
 //     写出的 OBJ 数值一致）；
 //   * 材质数值取 Material + MmdMaterial；map_Kd 写模型内原始相对路径（如
 //     tex/面.png），修复参考实现只写 basename 会把 tex/ 子目录丢掉的问题；
-//   * 支持 --vmd / --time：按 MMD 的 VMD 语义（平移为相对骨骼的偏移、旋转与
-//     绑定旋转相乘）重建骨骼局部矩阵，再用 CPU 线性混合蒙皮（权重矩阵加权
-//     m = Σ w_i·joint[i]，位置 m·p，法线 normalize(mat3(m)·n)，与 saba
-//     PMXModel::Update 的 Weight1/2/4 一致）导出指定时刻的姿态；
+//   * 支持 --vmd / --time：通过框架的 AnimationPlayer（extensions/model）
+//     绑定并采样剪辑，再按 saba PMXModel::Update 的线性混合蒙皮口径（权重矩阵
+//     加权 m = Σ w_i·joint[i]，位置 m·p，法线 normalize(mat3(m)·n)）导出指定
+//     时刻的姿态；剪辑只读，模型与动画数据完全解耦；
 //   * 不迁移 -vpd 与 MMD 物理/IK/形变：render_demo 没有 VPD 解析与 MMD 物理；
 //     VMD 的 Bezier 插值曲线也不读取（关键帧间按线性/slerp，与 VmdAnimationLoader
 //     现有实现一致）。
@@ -29,6 +29,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 
+#include "AnimationPlayer.h"
 #include "ModelAsset.h"
 #include "ModelFormatsCommon.h"
 #include "ModelLoader.h"
@@ -68,133 +69,6 @@ std::string utf8String(const std::filesystem::path &path)
     return std::string(reinterpret_cast<const char *>(text.data()), text.size());
 }
 
-float segmentFactor(float previousTime, float nextTime, float tick)
-{
-    const float span = nextTime - previousTime;
-    return span > 0.0f ? (tick - previousTime) / span : 0.0f;
-}
-
-// 关键帧采样：与 SkeletonAnimator 相同（线性 / slerp，端点上钳制）。
-glm::vec3 samplePositions(const std::vector<VectorKey> &keys, float tick, const glm::vec3 &fallback)
-{
-    if (keys.empty()) {
-        return fallback;
-    }
-    if (keys.size() == 1 || tick <= keys.front().time) {
-        return keys.front().value;
-    }
-    if (tick >= keys.back().time) {
-        return keys.back().value;
-    }
-    const auto it = std::upper_bound(keys.begin(), keys.end(), tick,
-                                     [](float value, const VectorKey &key) { return value < key.time; });
-    const size_t hi = static_cast<size_t>(it - keys.begin());
-    if (hi == 0) {
-        return keys.front().value;
-    }
-    return glm::mix(keys[hi - 1].value, keys[hi].value, segmentFactor(keys[hi - 1].time, keys[hi].time, tick));
-}
-
-glm::quat sampleRotations(const std::vector<QuaternionKey> &keys, float tick, const glm::quat &fallback)
-{
-    if (keys.empty()) {
-        return fallback;
-    }
-    if (keys.size() == 1 || tick <= keys.front().time) {
-        return glm::normalize(keys.front().value);
-    }
-    if (tick >= keys.back().time) {
-        return glm::normalize(keys.back().value);
-    }
-    const auto it = std::upper_bound(keys.begin(), keys.end(), tick,
-                                     [](float value, const QuaternionKey &key) { return value < key.time; });
-    const size_t hi = static_cast<size_t>(it - keys.begin());
-    if (hi == 0) {
-        return glm::normalize(keys.front().value);
-    }
-    return glm::normalize(glm::slerp(keys[hi - 1].value, keys[hi].value,
-                                     segmentFactor(keys[hi - 1].time, keys[hi].time, tick)));
-}
-
-// VMD 姿态蒙皮：返回顶点位置/法线，与 saba mmd2obj 的 Update 结果同口径。
-// clip 为空时用绑定姿态（节点保持文件里的局部矩阵）：依然按骨骼权重做混合蒙皮，
-// 与 saba mmd2obj 始终调用 mmdModel->Update() 的口径一致（权重和不为 1 时
-// saba 同样不做归一化；权重和为 0 时保持原始顶点）。
-void skinWithAnimationPose(const Model &model, const AnimationClip *clip, float timeSeconds,
-                           std::vector<glm::vec3> &outPositions, std::vector<glm::vec3> &outNormals,
-                           float &maxDisplacement)
-{
-    // 节点局部矩阵：初始为文件的绑定局部矩阵；VMD 轨道的平移是相对绑定平移
-    // 的偏移、旋转与绑定旋转相乘（saba MMDNode::AnimateTranslate / AnimateRotate）。
-    // PMX/PMD 加载器的骨骼节点 transform 只有平移，因此可以直接取平移与旋转部分。
-    std::vector<glm::mat4> locals(model.nodes.size());
-    for (size_t i = 0; i < model.nodes.size(); ++i) {
-        locals[i] = model.nodes[i].transform;
-    }
-    if (clip != nullptr) {
-        const float tick = timeSeconds * clip->ticksPerSecond;
-        for (const AnimationChannel &channel : clip->channels) {
-            if (channel.nodeIndex < 0 || channel.nodeIndex >= static_cast<int>(model.nodes.size())) {
-                continue;
-            }
-            const size_t node = static_cast<size_t>(channel.nodeIndex);
-            const glm::mat4 &bindTransform = model.nodes[node].transform;
-            const glm::vec3 bindTranslation(bindTransform[3]);
-            const glm::quat bindRotation = glm::quat_cast(glm::mat3(bindTransform));
-            const glm::vec3 offset = samplePositions(channel.positions, tick, glm::vec3(0.0f));
-            const glm::quat animated =
-                sampleRotations(channel.rotations, tick, glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
-            locals[node] = glm::translate(glm::mat4(1.0f), bindTranslation + offset)
-                           * glm::mat4_cast(animated * bindRotation);
-        }
-    }
-
-    const std::vector<glm::mat4> world = computeNodeWorldMatrices(model, locals);
-    static const std::vector<Joint> kNoJoints;
-    const std::vector<Joint> &joints = model.skins.empty() ? kNoJoints : model.skins[0].joints;
-    std::vector<glm::mat4> jointMatrices(joints.size(), glm::mat4(1.0f));
-    for (size_t j = 0; j < joints.size(); ++j) {
-        const Joint &joint = joints[j];
-        if (joint.nodeIndex >= 0 && joint.nodeIndex < static_cast<int>(world.size())) {
-            jointMatrices[j] = world[static_cast<size_t>(joint.nodeIndex)] * joint.inverseBindMatrix;
-        }
-    }
-
-    outPositions.resize(model.vertices.size());
-    outNormals.resize(model.vertices.size());
-    maxDisplacement = 0.0f;
-    const bool skinned = model.isSkinned() && !jointMatrices.empty();
-    for (size_t i = 0; i < model.vertices.size(); ++i) {
-        const MeshVertex &vertex = model.vertices[i];
-        glm::mat4 blend(0.0f);
-        float total = 0.0f;
-        if (skinned) {
-            const glm::uvec4 &boneIndices = model.boneIndices[i];
-            const glm::vec4 &boneWeights = model.boneWeights[i];
-            for (int k = 0; k < 4; ++k) {
-                const float weight = boneWeights[k];
-                if (weight <= 0.0f || boneIndices[k] >= jointMatrices.size()) {
-                    continue;
-                }
-                blend += jointMatrices[boneIndices[k]] * weight;
-                total += weight;
-            }
-        }
-        if (total <= 0.0f) {
-            outPositions[i] = vertex.position;
-            const float length = glm::length(vertex.normal);
-            outNormals[i] = length > 1.0e-8f ? vertex.normal / length : vertex.normal;
-            continue;
-        }
-        const glm::vec3 position = glm::vec3(blend * glm::vec4(vertex.position, 1.0f));
-        const glm::vec3 normal = glm::mat3(blend) * vertex.normal;
-        const float normalLength = glm::length(normal);
-        outPositions[i] = position;
-        outNormals[i] = normalLength > 1.0e-8f ? normal / normalLength : vertex.normal;
-        maxDisplacement = std::max(maxDisplacement, glm::length(position - vertex.position));
-    }
-}
-
 ExportResult convertModel(const Options &options, examples::VerifyContext &checks)
 {
     ExportResult result;
@@ -227,22 +101,35 @@ ExportResult convertModel(const Options &options, examples::VerifyContext &check
     result.imageCount = model.images.size();
 
     // ----- 姿态：无 VMD 时导出绑定姿态；有 VMD 时按 MMD 偏移语义采样并蒙皮 --
+    // 采样、绑定与蒙皮都在框架的 AnimationPlayer 里（模型与剪辑互不改写），
+    // 这里只负责把结果写进 OBJ。
     std::vector<glm::vec3> positions;
     std::vector<glm::vec3> normals;
     if (!options.vmdPath.empty()) {
         if (!pathutf8::exists(options.vmdPath)) {
             throw std::runtime_error("mmd2obj: VMD not found: " + options.vmdPath);
         }
-        AnimationClip clip = loadModelAnimation(options.vmdPath);
-        result.boundChannels = modelformats::bindAnimationChannelsToModel(clip, model);
+        const AnimationClip clip = loadModelAnimation(options.vmdPath);
+        AnimationPlayer player;
+        player.bind(model, clip);
+        player.setLooping(false); // 离线采样：超过末帧保持末帧（与 saba 一致）
+        player.setTime(options.timeSeconds);
+        result.boundChannels = player.binding().boundCount();
         checks.check("VMD channels bound to nodes", result.boundChannels > 0,
-                     std::to_string(result.boundChannels) + " channel(s) bound");
-        skinWithAnimationPose(model, &clip, options.timeSeconds, positions, normals, result.maxDisplacement);
+                     std::to_string(result.boundChannels) + " / " +
+                         std::to_string(clip.channels.size()) + " channel(s) bound");
+        player.skinVertices(positions, normals);
+        for (size_t i = 0; i < positions.size(); ++i) {
+            result.maxDisplacement =
+                std::max(result.maxDisplacement, glm::length(positions[i] - model.vertices[i].position));
+        }
         result.animated = true;
         checks.check("VMD pose changes vertices", result.maxDisplacement > 1.0e-4f,
                      "maxDisplacement=" + std::to_string(result.maxDisplacement));
     } else {
-        skinWithAnimationPose(model, nullptr, 0.0f, positions, normals, result.maxDisplacement);
+        AnimationPlayer player;
+        player.bindPose(model);
+        player.skinVertices(positions, normals);
     }
 
     // ----- 输出路径：OBJ + 同名 MTL ------------------------------------------

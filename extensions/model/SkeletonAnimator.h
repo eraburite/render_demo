@@ -3,6 +3,7 @@
 #include <vector>
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
+#include "AnimationPlayer.h"
 #include "ModelAsset.h"
 
 // Plays one AnimationClip against a Model and produces the per-joint matrices a
@@ -19,6 +20,10 @@
 //
 // which is the identity at bind pose -- that property is what the static
 // cross-check in DESIGN.md §21.5 exploits.
+//
+// 实现已委托给通用的 AnimationPlayer（模型/动画解耦层）：本类保留原有 API，
+// 供既有示例与旧调用点零改动使用；新代码可直接用 AnimationPlayer 绑定独立
+// 加载的剪辑（如 VMD）或 Model::clips。
 class SkeletonAnimator {
 public:
     SkeletonAnimator() = default;
@@ -38,17 +43,17 @@ public:
 
     // Jump to an absolute time in seconds (wrapped into [0, duration)).
     void setTime(float seconds);
-    void setPlaying(bool playing) { m_playing = playing; }
-    bool playing() const { return m_playing; }
+    void setPlaying(bool playing) { m_player.setPlaying(playing); }
+    bool playing() const { return m_player.playing(); }
 
-    bool hasClip() const { return m_clip != nullptr; }
-    float time() const { return m_timeSeconds; }
+    bool hasClip() const { return m_player.hasClip(); }
+    float time() const { return m_player.time(); }
     // 0 when there is no clip.
-    float duration() const;
-    uint32_t jointCount() const { return static_cast<uint32_t>(m_jointMatrices.size()); }
+    float duration() const { return m_player.duration(); }
+    uint32_t jointCount() const { return m_player.jointCount(); }
 
-    const std::vector<glm::mat4> &jointMatrices() const { return m_jointMatrices; }
-    const std::vector<glm::mat4> &nodeWorldMatrices() const { return m_nodeWorld; }
+    const std::vector<glm::mat4> &jointMatrices() const { return m_player.jointMatrices(); }
+    const std::vector<glm::mat4> &nodeWorldMatrices() const { return m_player.nodeWorldMatrices(); }
 
     // Bounds of the geometry at the current pose, computed by skinning every
     // vertex on the CPU with the same weights the shader uses.
@@ -61,22 +66,5 @@ public:
     void computeSkinnedBounds(glm::vec3 &outMin, glm::vec3 &outMax) const;
 
 private:
-    void sampleFromTracks();
-    void resolveWorldAndJoints();
-    float wrapTime(float seconds) const;
-
-    const Model *m_model = nullptr;
-    const AnimationClip *m_clip = nullptr;
-
-    std::vector<glm::mat4> m_locals;
-    std::vector<glm::mat4> m_nodeWorld;
-    std::vector<glm::mat4> m_jointMatrices;
-
-    // Bind-pose TRS per node, used for whichever track a channel does not carry.
-    std::vector<glm::vec3> m_bindTranslation;
-    std::vector<glm::quat> m_bindRotation;
-    std::vector<glm::vec3> m_bindScale;
-
-    float m_timeSeconds = 0.0f;
-    bool m_playing = true;
+    AnimationPlayer m_player;
 };

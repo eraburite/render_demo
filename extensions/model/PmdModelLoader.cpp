@@ -256,11 +256,18 @@ Model PmdModelLoader::load(const std::string &path, const ModelLoadOptions &opti
     std::vector<int> boneNodes(bones.size(), -1);
     std::vector<Joint> joints;
     for (size_t i = 0; i < bones.size(); ++i) {
-        const int parent = bones[i].parent >= 0 && static_cast<size_t>(bones[i].parent) < bones.size()
-                               ? boneNodes[static_cast<size_t>(bones[i].parent)] : -1;
+        const bool hasParent = bones[i].parent >= 0 && static_cast<size_t>(bones[i].parent) < bones.size();
+        const int parent = hasParent ? boneNodes[static_cast<size_t>(bones[i].parent)] : -1;
         const glm::vec3 bonePos(bones[i].position.x, bones[i].position.y, -bones[i].position.z);
-        const glm::mat4 transform = glm::translate(glm::mat4(1.0f), bonePos);
-        boneNodes[i] = builder.addNode(bones[i].name, transform, -1, parent);
+        // 与 saba PMDModel 一致：节点局部平移是相对父骨骼的差值，inverseBind
+        // 仍是绝对位置的逆，绑定姿态下世界矩阵乘 inverseBind 为单位阵。
+        glm::vec3 localPos = bonePos;
+        if (hasParent) {
+            const PmdBone &parentBone = bones[static_cast<size_t>(bones[i].parent)];
+            localPos -= glm::vec3(parentBone.position.x, parentBone.position.y, -parentBone.position.z);
+        }
+        const glm::mat4 local = glm::translate(glm::mat4(1.0f), localPos);
+        boneNodes[i] = builder.addNode(bones[i].name, local, -1, parent);
         Joint joint;
         joint.name = bones[i].name;
         joint.nodeIndex = boneNodes[i];

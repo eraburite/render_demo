@@ -197,11 +197,22 @@ struct AnimationChannel {
     std::vector<VectorKey> scales;
 };
 
+// 动画通道数值的解释方式，决定播放器如何把采样值合成节点局部变换。
+// 剪辑自带这一语义，模型不需要知道动画来自哪种格式。
+enum class AnimationSemantics {
+    // 通道值就是节点的局部 TRS（glTF / assimp 剪辑）。
+    eAbsoluteLocal,
+    // MMD/VMD 语义：平移是相对绑定局部平移的偏移，旋转与绑定旋转相乘
+    // （saba MMDNode::AnimateTranslate / AnimateRotate），缩放不变。
+    eMmdOffset,
+};
+
 struct AnimationClip {
     std::string name;
     float duration = 0.0f;         // ticks
     float ticksPerSecond = 25.0f;  // 0 in the file means "unspecified"
     std::vector<AnimationChannel> channels;
+    AnimationSemantics semantics = AnimationSemantics::eAbsoluteLocal;
 
     float durationSeconds() const { return ticksPerSecond > 0.0f ? duration / ticksPerSecond : duration; }
 };

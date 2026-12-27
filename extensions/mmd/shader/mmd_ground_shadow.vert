@@ -1,6 +1,8 @@
 #version 450
 // 地面投影影顶点阶段：沿光线把模型投影到 y = 0 平面（saba 的 wsvp 矩阵）。
 layout(location = 0) in vec3 inPos;
+layout(location = 3) in uvec4 inBoneIds;
+layout(location = 4) in vec4 inBoneWeights;
 
 layout(std140, set = 1, binding = 0) uniform SceneBlock
 {
@@ -18,11 +20,36 @@ layout(std140, set = 1, binding = 0) uniform SceneBlock
     vec4 shadowParams;
     vec4 bgColorTop;
     vec4 bgColorBottom;
+    vec4 skinParams; // x = 1 时启用 GPU 蒙皮（调用方提供关节矩阵）
 } scene;
+
+layout(std430, set = 1, binding = 2) readonly buffer JointBlock
+{
+    mat4 joints[];
+} skin;
 
 void main()
 {
-    vec4 clip = scene.proj * scene.view * scene.groundShadowMatrix * scene.model * vec4(inPos, 1.0);
+    vec3 skinnedPos = inPos;
+    if (scene.skinParams.x > 0.5)
+    {
+        const float total = inBoneWeights.x + inBoneWeights.y + inBoneWeights.z + inBoneWeights.w;
+        if (total > 0.0)
+        {
+            mat4 blend = mat4(0.0);
+            for (int i = 0; i < 4; ++i)
+            {
+                const float weight = inBoneWeights[i];
+                if (weight > 0.0)
+                {
+                    blend += skin.joints[inBoneIds[i]] * weight;
+                }
+            }
+            skinnedPos = (blend * vec4(inPos, 1.0)).xyz;
+        }
+    }
+
+    vec4 clip = scene.proj * scene.view * scene.groundShadowMatrix * scene.model * vec4(skinnedPos, 1.0);
     // saba 用 glPolygonOffset(-1, -1) 把投影影略微拉向相机，使其盖过同样位于
     // y = 0 的网格线。图形管线没有暴露 depth bias，这里在裁剪空间做等价的固定
     // 深度偏移：偏移量沿 w 缩放，透视下远近一致。

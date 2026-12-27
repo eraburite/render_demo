@@ -2,6 +2,8 @@
 
 #include <cstdint>
 #include <memory>
+#include <span>
+#include <vector>
 
 #include <glm/glm.hpp>
 
@@ -92,7 +94,14 @@ public:
     //   aspect      = 交换链宽高比
     //   modelMatrix = 模型矩阵（如 --yaw 的绕 Y 旋转）
     // 投影使用 computeFraming 得到的 fovY / near / far（Vulkan 深度 + Y 翻转）。
-    void UpdateFrame(uint32_t frameInFlight, const glm::mat4 &view, float aspect, const glm::mat4 &modelMatrix);
+    //
+    // jointMatrices（可选）：顺序与 model.skins[0].joints 一致的关节矩阵
+    // （world(node) * inverseBind）。传入非空数组时启用 GPU 蒙皮（主/描边/
+    // 地面影/自阴影四个顶点阶段都做加权蒙皮，关节矩阵走 SSBO，无 64 骨上限）；
+    // 空数组表示不蒙皮（静态路径逐字节保持原样；蒙皮模型等同绑定姿态）。
+    // 渲染器不认识 AnimationClip/Player：动画数据由调用方解耦地提供。
+    void UpdateFrame(uint32_t frameInFlight, const glm::mat4 &view, float aspect, const glm::mat4 &modelMatrix,
+                     std::span<const glm::mat4> jointMatrices = {});
 
     // 在 sequence->beginRecording() 与 endRecording() 之间调用：
     // 录制本帧 UBO 同步操作、阴影 pass（启用时）与主 pass。

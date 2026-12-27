@@ -16,6 +16,7 @@ layout(std140, set = 1, binding = 0) uniform SceneBlock
     vec4 shadowParams;
     vec4 bgColorTop;
     vec4 bgColorBottom;
+    vec4 skinParams; // x = 1 时启用 GPU 蒙皮（调用方提供关节矩阵）
 } scene;
 
 layout(location = 0) out vec4 out_Color;

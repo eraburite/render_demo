@@ -84,6 +84,7 @@ AnimationClip VmdAnimationLoader::loadAnimation(const std::string &path) const
     clip.name = modelName.empty() ? "vmd" : modelName;
     clip.ticksPerSecond = 30.0f; // VMD's fixed frame rate
     clip.duration = static_cast<float>(maxFrame);
+    clip.semantics = AnimationSemantics::eMmdOffset;
 
     // Group by bone name while preserving first-seen order.
     std::unordered_map<std::string, size_t> channelByBone;

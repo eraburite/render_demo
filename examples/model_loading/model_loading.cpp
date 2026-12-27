@@ -19,10 +19,19 @@
 // 贴图都不做 sRGB 转换，用 UNORM 交换链 + UNORM 贴图才能让混合与输出字节同口径。
 // 非 MMD 材质的模型（OBJ / glTF / …）共用同一套背景/网格/光照框架，材质退化为
 // 简单 Lambert + 贴图（见 extensions/mmd/shader/mmd.frag）。
+//
+// 可选 --anim PATH 播放与模型解耦加载的骨架动画（如 VMD）：extensions/model 的
+// AnimationBinding/AnimationPlayer 按骨名绑定并采样（模型与剪辑互不改写），
+// 关节矩阵交给 MmdRenderer 做 GPU 蒙皮（主/描边/地面影/自阴影全部 pass）。
+// --time SEC 冻结姿态用于可复现 dump；不给则按帧时间循环播放。不带动画时
+// 静态画面与未加蒙皮前逐字节一致。
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <iostream>
+#include <memory>
 #include <set>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -30,6 +39,7 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include "AnimationPlayer.h"
 #include "Camera.h"
 #include "GLFWwindow.h"
 #include "MmdRenderer.h"
@@ -51,6 +61,9 @@ namespace {
 struct Options {
     std::string modelPath = PROJECT_ROOT_PATH "/assets/models/backpack/backpack.obj";
     std::string loader; // "" = 按扩展名/魔数分派
+    std::string animPath; // 可选：独立动画文件（如 VMD），与模型加载解耦
+    bool animTimeSet = false;
+    float animTime = 0.0f;
     float yawDegrees = 0.0f;
     bool selfShadow = false;
     bool noEdge = false;
@@ -143,6 +156,52 @@ void test(const Options &options, const examples::RunOptions &run)
         }
     }
 
+    // ----- 可选：模型与动画解耦的蒙皮动画 ------------------------------------
+    // 动画由独立的动画加载器（如 VMD）读成 AnimationClip，再按骨名绑定到模型
+    // 骨骼（AnimationBinding/AnimationPlayer）；模型加载器不知道动画格式，
+    // 剪辑也不会回写模型。帧循环里把关节矩阵交给 MmdRenderer 做 GPU 蒙皮。
+    std::unique_ptr<AnimationClip> animationClip;
+    std::unique_ptr<AnimationPlayer> animationPlayer;
+    if (!options.animPath.empty()) {
+        if (!model.isSkinned()) {
+            throw std::runtime_error("model_loading: --anim requires a skinned model: " + options.modelPath);
+        }
+        animationClip = std::make_unique<AnimationClip>(loadModelAnimation(options.animPath));
+        animationPlayer = std::make_unique<AnimationPlayer>();
+        animationPlayer->bind(model, *animationClip);
+        const uint32_t boundChannels = animationPlayer->binding().boundCount();
+        const uint32_t totalChannels = static_cast<uint32_t>(animationClip->channels.size());
+        if (boundChannels == 0) {
+            throw std::runtime_error("model_loading: no channel in '" + options.animPath
+                                     + "' matches a bone of '" + options.modelPath + "'");
+        }
+        if (options.animTimeSet) {
+            // 固定时间用于可复现 dump：钳到 [0, duration]，停在末帧而不是跳回第 0 帧。
+            animationPlayer->setLooping(false);
+            animationPlayer->setPlaying(false);
+            animationPlayer->setTime(options.animTime);
+        }
+        std::cout << "[model_loading] animation " << options.animPath << ": clip '" << animationClip->name
+                  << "', " << animationClip->durationSeconds() << " s at " << animationClip->ticksPerSecond
+                  << " ticks/s, " << totalChannels << " channel(s), " << boundChannels << " bound, "
+                  << (animationClip->semantics == AnimationSemantics::eMmdOffset ? "mmd-offset" : "absolute-local")
+                  << ", " << animationPlayer->jointCount() << " joint(s), "
+                  << (options.animTimeSet ? "frozen" : "playing") << std::endl;
+        if (!animationPlayer->binding().unboundChannels.empty()) {
+            std::cout << "[model_loading] unbound channel(s) (" << animationPlayer->binding().unboundChannels.size()
+                      << "):";
+            size_t shown = 0;
+            for (const std::string &name : animationPlayer->binding().unboundChannels) {
+                if (shown++ >= 8) {
+                    std::cout << " ...";
+                    break;
+                }
+                std::cout << " " << name;
+            }
+            std::cout << std::endl;
+        }
+    }
+
     // saba_viewer 的取景：eye = center + (0.5,0.5,1)*radius*5、fovY = 30°，
     // near/far = radius*{0.01, 100}（Camera 的 fov 上限是 45°，30° 合法）。
     const mmd::Framing framing = mmd::computeFraming(model);
@@ -198,6 +257,8 @@ void test(const Options &options, const examples::RunOptions &run)
     bool dumpPending = false;
     uint32_t dumpsWritten = 0;
     examples::FrameRunner runner(run);
+    float previousAnimTime = 0.0f;
+    bool firstAnimFrame = true;
 
     while (!window.shouldClose() && runner.shouldContinue()) {
         window.poolEvents();
@@ -205,6 +266,12 @@ void test(const Options &options, const examples::RunOptions &run)
         float currentTime = 0.0f;
         window.processInputEvents(currentTime);
         currentTime = runner.frameTime(currentTime);
+        if (animationPlayer && !options.animTimeSet) {
+            const float delta = firstAnimFrame ? 0.0f : std::max(0.0f, currentTime - previousAnimTime);
+            animationPlayer->update(delta);
+            previousAnimTime = currentTime;
+            firstAnimFrame = false;
+        }
 
         if (!sequence->prepareFrame()) {
             continue;
@@ -218,7 +285,10 @@ void test(const Options &options, const examples::RunOptions &run)
             dumpPending = true;
         }
 
-        renderer->UpdateFrame(frame, camera->viewMatrix(), aspect, modelMatrix);
+        const std::span<const glm::mat4> jointMatrices =
+            animationPlayer ? std::span<const glm::mat4>(animationPlayer->jointMatrices())
+                            : std::span<const glm::mat4>();
+        renderer->UpdateFrame(frame, camera->viewMatrix(), aspect, modelMatrix, jointMatrices);
 
         sequence->beginRecording();
         renderer->RecordFrame(*sequence, frame);
@@ -273,9 +343,34 @@ void test(const Options &options, const examples::RunOptions &run)
     if (run.dump) {
         verify.check("capture written", dumpsWritten > 0, "batches=" + std::to_string(dumpsWritten));
     }
+    if (animationPlayer) {
+        verify.check("animation channels bound", animationPlayer->binding().boundCount() > 0,
+                     std::to_string(animationPlayer->binding().boundCount()) + " / " +
+                         std::to_string(animationClip->channels.size()) + " channel(s) bound");
+        verify.check("skin joint matrices available",
+                     model.isSkinned() && animationPlayer->jointCount() == model.skins[0].joints.size()
+                         && animationPlayer->jointCount() > 0,
+                     std::to_string(animationPlayer->jointCount()) + " joint(s)");
+        bool finite = true;
+        for (const glm::mat4 &matrix : animationPlayer->jointMatrices()) {
+            for (int column = 0; column < 4; ++column) {
+                for (int row = 0; row < 4; ++row) {
+                    if (!std::isfinite(matrix[column][row])) {
+                        finite = false;
+                    }
+                }
+            }
+        }
+        verify.check("joint matrices are finite", finite);
+    }
     if (run.stats) {
         std::cout << "[stats] frames=" << runner.rendered() << " vertices=" << model.vertices.size()
-                  << " indices=" << model.indices.size() << " draws=" << materialBatches.size() << "\n";
+                  << " indices=" << model.indices.size() << " draws=" << materialBatches.size();
+        if (animationPlayer) {
+            std::cout << " animTime=" << animationPlayer->time() << " joints=" << animationPlayer->jointCount()
+                      << " boundChannels=" << animationPlayer->binding().boundCount();
+        }
+        std::cout << "\n";
     }
 }
 
@@ -292,6 +387,16 @@ int main(int argc, char **argv)
         }, "模型文件路径", "PATH");
         cli.onOption("--loader", [&](const std::string &value) { options.loader = value; },
                      "指定加载器（默认按扩展名/魔数分派）", "NAME");
+        cli.onOption("--anim", [&](const std::string &value) {
+            if (value.empty()) {
+                throw std::runtime_error("--anim needs a non-empty path");
+            }
+            options.animPath = value;
+        }, "可选：独立动画文件（如 VMD），与模型解耦加载并按骨名绑定", "PATH");
+        cli.onOption("--time", [&](const std::string &value) {
+            options.animTime = examples::ParseFloat("--time", value, 0.0f, 1.0e6f);
+            options.animTimeSet = true;
+        }, "固定动画时间（秒，配合 --anim；不给则实时循环播放）", "SEC");
         cli.onOption("--yaw", [&](const std::string &value) {
             options.yawDegrees = examples::ParseFloat("--yaw", value, -3600.0f, 3600.0f);
         }, "绕 Y 轴旋转角度", "DEG");

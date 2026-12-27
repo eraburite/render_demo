@@ -215,7 +215,9 @@
       ],
       "args": [],
       "assets": [
-        "assets/models/backpack/backpack.obj"
+        "assets/models/backpack/backpack.obj",
+        "assets/models/formats/sample.pmx",
+        "assets/models/formats/sample.vmd"
       ]
     },
     {

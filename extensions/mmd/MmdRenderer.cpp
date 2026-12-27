@@ -70,16 +70,21 @@ struct SceneBlock {
     alignas(16) glm::vec4 shadowParams; // x 自阴影开关，y 深度偏移
     alignas(16) glm::vec4 bgColorTop;
     alignas(16) glm::vec4 bgColorBottom;
+    alignas(16) glm::vec4 skinParams; // x = 1 启用 GPU 蒙皮（调用方提供关节矩阵）
 };
-static_assert(sizeof(SceneBlock) == 8 * 64 + 9 * 16, "SceneBlock 必须与 std140 布局一致");
+static_assert(sizeof(SceneBlock) == 8 * 64 + 10 * 16, "SceneBlock 必须与 std140 布局一致");
 
-// 逐顶点数据：主/描边/地面影/阴影四个 pass 共用 32 B 的紧凑布局。
+// 逐顶点数据：主/描边/地面影/阴影四个 pass 共用 64 B 布局。
+// 静态模型的 boneIndices/boneWeights 全 0；skinParams.x=0 时着色器直接走原始
+// 顶点（与加入蒙皮前逐字节一致），蒙皮模型才读取骨骼属性。
 struct ModelVertex {
     glm::vec3 position;
     glm::vec3 normal;
     glm::vec2 texCoord;
+    glm::uvec4 boneIndices;
+    glm::vec4 boneWeights;
 };
-static_assert(sizeof(ModelVertex) == 32, "ModelVertex 必须是紧密的 32 字节");
+static_assert(sizeof(ModelVertex) == 64, "ModelVertex 必须是紧密的 64 字节");
 
 struct GridVertex {
     glm::vec3 position;
@@ -167,32 +172,60 @@ vk::VertexInputAttributeDescription makeAttribute(uint32_t location, vk::Format 
 }
 
 // 每个 pass 只声明它真正读取的属性：管线里多余的顶点属性会被验证层报
-// “attribute not consumed by vertex shader”。位置固定为 location 0，法线 1，
-// 不声明 UV 时 UV 不再是 2（各 pass 的着色器按分量顺序取 location）。
+// “attribute not consumed by vertex shader”。各语义使用固定 location（位置 0、
+// 法线 1、UV 2、骨骼索引 3、骨骼权重 4），因此同一套着色器对静态/蒙皮顶点
+// 都成立，不声明 UV 的 pass 也不会把后面属性的 location 往前挤。
 enum class ModelAttribute {
     ePosition,
     eNormal,
     eTexCoord,
+    eBoneIndices,
+    eBoneWeights,
 };
+
+uint32_t modelAttributeLocation(ModelAttribute component)
+{
+    switch (component) {
+    case ModelAttribute::ePosition:
+        return 0;
+    case ModelAttribute::eNormal:
+        return 1;
+    case ModelAttribute::eTexCoord:
+        return 2;
+    case ModelAttribute::eBoneIndices:
+        return 3;
+    case ModelAttribute::eBoneWeights:
+        return 4;
+    }
+    return 0;
+}
 
 std::shared_ptr<StaticVertexInput> makeModelVertexInput(const std::vector<ModelAttribute> &components,
                                                         uint32_t vertexCount, uint32_t indexCount)
 {
     std::vector<vk::VertexInputAttributeDescription> attributes;
-    uint32_t location = 0;
     for (const ModelAttribute component : components) {
+        const uint32_t location = modelAttributeLocation(component);
         switch (component) {
         case ModelAttribute::ePosition:
-            attributes.push_back(makeAttribute(location++, vk::Format::eR32G32B32Sfloat,
+            attributes.push_back(makeAttribute(location, vk::Format::eR32G32B32Sfloat,
                                                static_cast<uint32_t>(offsetof(ModelVertex, position))));
             break;
         case ModelAttribute::eNormal:
-            attributes.push_back(makeAttribute(location++, vk::Format::eR32G32B32Sfloat,
+            attributes.push_back(makeAttribute(location, vk::Format::eR32G32B32Sfloat,
                                                static_cast<uint32_t>(offsetof(ModelVertex, normal))));
             break;
         case ModelAttribute::eTexCoord:
-            attributes.push_back(makeAttribute(location++, vk::Format::eR32G32Sfloat,
+            attributes.push_back(makeAttribute(location, vk::Format::eR32G32Sfloat,
                                                static_cast<uint32_t>(offsetof(ModelVertex, texCoord))));
+            break;
+        case ModelAttribute::eBoneIndices:
+            attributes.push_back(makeAttribute(location, vk::Format::eR32G32B32A32Uint,
+                                               static_cast<uint32_t>(offsetof(ModelVertex, boneIndices))));
+            break;
+        case ModelAttribute::eBoneWeights:
+            attributes.push_back(makeAttribute(location, vk::Format::eR32G32B32A32Sfloat,
+                                               static_cast<uint32_t>(offsetof(ModelVertex, boneWeights))));
             break;
         }
     }
@@ -228,6 +261,7 @@ enum class MmdComponent {
     eMaterial,
     eScene,
     eShadowMap,
+    eJointMatrices,
 };
 using MmdComponentConfig = DescriptorComponentSpec<MmdComponent>;
 inline constexpr auto kMmdComponentTable = std::make_tuple(
@@ -243,23 +277,30 @@ inline constexpr auto kMmdComponentTable = std::make_tuple(
                        vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eGeometry
                            | vk::ShaderStageFlagBits::eFragment},
     MmdComponentConfig{MmdComponent::eShadowMap, vk::DescriptorType::eCombinedImageSampler, 1,
-                       vk::ShaderStageFlagBits::eFragment});
+                       vk::ShaderStageFlagBits::eFragment},
+    MmdComponentConfig{MmdComponent::eJointMatrices, vk::DescriptorType::eStorageBuffer, 1,
+                       vk::ShaderStageFlagBits::eVertex});
 
 using MmdLayoutTemplate = DescriptorSetDetailTemplate<MmdComponent, kMmdComponentTable>;
 
-std::shared_ptr<MmdLayoutTemplate> makeMaterialLayout(uint32_t maxFrames)
+std::shared_ptr<MmdLayoutTemplate> makeMaterialLayout(uint32_t maxFrames, uint32_t jointCapacity)
 {
     std::vector<SetDetailConfig<MmdComponent>> sets;
     sets.emplace_back(0,
                       std::vector<MmdComponent>{MmdComponent::eDiffuse, MmdComponent::eSphere,
                                                 MmdComponent::eToon, MmdComponent::eMaterial},
                       UpdateFrequency::eStatic, true);
-    sets.emplace_back(1, std::vector<MmdComponent>{MmdComponent::eScene, MmdComponent::eShadowMap},
+    sets.emplace_back(1,
+                      std::vector<MmdComponent>{MmdComponent::eScene, MmdComponent::eShadowMap,
+                                                MmdComponent::eJointMatrices},
                       UpdateFrequency::eEachFrame, false);
     auto layout = std::make_shared<MmdLayoutTemplate>(std::move(sets), maxFrames);
     // 绑定序号 = 组件在列表中的位置（见 DescriptorSetDetailTemplate 的构造）。
     layout->setSpec(0, 3, GBufferSpec{1, static_cast<uint32_t>(sizeof(MaterialBlock)), DataTypes::eCustom});
     layout->setSpec(1, 0, GBufferSpec{1, static_cast<uint32_t>(sizeof(SceneBlock)), DataTypes::eCustom});
+    // set1 binding2：关节矩阵 SSBO（mat4 数组，std430 步长 64 B）。容量固定为
+    // max(1, joints.size())，静态模型也有一份 1 项占位缓冲。
+    layout->setSpec(1, 2, GBufferSpec{jointCapacity, static_cast<uint32_t>(sizeof(glm::mat4)), DataTypes::eCustom});
     return layout;
 }
 
@@ -619,6 +660,10 @@ struct MmdRenderer::Impl {
     ViewConfig config;
     Framing framing;
     glm::mat4 groundShadowMatrix{1.0f};
+    // GPU 蒙皮：skinJointCount = 模型 skin 的关节数（非蒙皮模型为 0），
+    // jointCapacity = 关节 SSBO 的 mat4 槽位数（至少 1，静态模型放单位矩阵）。
+    uint32_t skinJointCount = 0;
+    uint32_t jointCapacity = 1;
 
     // 声明顺序即销毁顺序的反向：sampler / pass 先于使用它们的 asset 声明，
     // 保证 asset 里的 TextureSamplerCombine 释放前采样器和视图都还活着。
@@ -755,14 +800,19 @@ std::shared_ptr<MmdRenderer> MmdRenderer::Create(const std::shared_ptr<RenderMan
     impl->whiteTexture = createTextureResource(manager, whitePixel, sizeof(whitePixel), 1, 1, 1, false);
 
     // ----- 描述符布局 ---------------------------------------------------------
-    auto materialLayout = makeMaterialLayout(maxFrames);
+    const bool skinnedModel = model.isSkinned();
+    impl->skinJointCount = skinnedModel ? static_cast<uint32_t>(model.skins[0].joints.size()) : 0u;
+    impl->jointCapacity = std::max(1u, impl->skinJointCount);
+    auto materialLayout = makeMaterialLayout(maxFrames, impl->jointCapacity);
     auto sceneLayout = makeSceneOnlyLayout(maxFrames);
 
     // ----- 顶点/索引数据（与模型顶点同序，按材质分桶成索引窗口）-------------
     std::vector<ModelVertex> vertices(model.vertices.size());
     for (size_t i = 0; i < model.vertices.size(); ++i) {
         const MeshVertex &src = model.vertices[i];
-        vertices[i] = ModelVertex{src.position, src.normal, src.texCoord};
+        vertices[i] = ModelVertex{src.position, src.normal, src.texCoord,
+                                  skinnedModel ? model.boneIndices[i] : glm::uvec4(0u),
+                                  skinnedModel ? model.boneWeights[i] : glm::vec4(0.0f)};
     }
     const std::vector<uint32_t> &indices = model.indices;
 
@@ -807,12 +857,16 @@ std::shared_ptr<MmdRenderer> MmdRenderer::Create(const std::shared_ptr<RenderMan
     const uint32_t vertexCount = static_cast<uint32_t>(vertices.size());
     const uint32_t indexCount = static_cast<uint32_t>(indices.size());
     const auto mainVertexInput =
-        makeModelVertexInput({ModelAttribute::ePosition, ModelAttribute::eNormal, ModelAttribute::eTexCoord},
+        makeModelVertexInput({ModelAttribute::ePosition, ModelAttribute::eNormal, ModelAttribute::eTexCoord,
+                              ModelAttribute::eBoneIndices, ModelAttribute::eBoneWeights},
                              vertexCount, indexCount);
     const auto edgeVertexInput =
-        makeModelVertexInput({ModelAttribute::ePosition, ModelAttribute::eNormal}, vertexCount, indexCount);
+        makeModelVertexInput({ModelAttribute::ePosition, ModelAttribute::eNormal, ModelAttribute::eBoneIndices,
+                              ModelAttribute::eBoneWeights},
+                             vertexCount, indexCount);
     const auto positionOnlyVertexInput =
-        makeModelVertexInput({ModelAttribute::ePosition}, vertexCount, indexCount);
+        makeModelVertexInput({ModelAttribute::ePosition, ModelAttribute::eBoneIndices, ModelAttribute::eBoneWeights},
+                             vertexCount, indexCount);
 
     // ----- 逐材质 asset / 管线 -------------------------------------------------
     for (const auto &[materialIndex, ranges] : batches) {
@@ -999,9 +1053,26 @@ std::shared_ptr<MmdRenderer> MmdRenderer::Create(const std::shared_ptr<RenderMan
 }
 
 void MmdRenderer::UpdateFrame(uint32_t frameInFlight, const glm::mat4 &view, float aspect,
-                              const glm::mat4 &modelMatrix)
+                              const glm::mat4 &modelMatrix, std::span<const glm::mat4> jointMatrices)
 {
     Impl &impl = *m_impl;
+    const bool skinningEnabled = !jointMatrices.empty();
+    if (skinningEnabled) {
+        if (impl.skinJointCount == 0) {
+            throw std::runtime_error("mmd: joint matrices supplied for a model without skinning data");
+        }
+        if (jointMatrices.size() != impl.skinJointCount) {
+            throw std::runtime_error("mmd: expected " + std::to_string(impl.skinJointCount)
+                                     + " joint matrix/matrices, got " + std::to_string(jointMatrices.size()));
+        }
+    }
+    // 绑定姿态（或静态模型）时上传单位矩阵占位：skinParams.x=0 时着色器根本
+    // 不读 SSBO，但描述符仍必须绑定一份合法缓冲。
+    std::vector<glm::mat4> jointData(impl.jointCapacity, glm::mat4(1.0f));
+    if (skinningEnabled) {
+        std::copy(jointMatrices.begin(), jointMatrices.end(), jointData.begin());
+    }
+
     const vk::Extent2D extent = *impl.manager->getSwapChain()->getExtent2D();
     const float width = static_cast<float>(std::max(1u, extent.width));
     const float height = static_cast<float>(std::max(1u, extent.height));
@@ -1039,9 +1110,12 @@ void MmdRenderer::UpdateFrame(uint32_t frameInFlight, const glm::mat4 &view, flo
                                    0.0f);
     block.bgColorTop = glm::vec4(impl.config.backgroundColorTop, 1.0f);
     block.bgColorBottom = glm::vec4(impl.config.backgroundColorBottom, 1.0f);
+    block.skinParams = glm::vec4(skinningEnabled ? 1.0f : 0.0f, static_cast<float>(impl.skinJointCount),
+                                 0.0f, 0.0f);
 
     for (Impl::MaterialGpu &gpu : impl.materials) {
         gpu.mainDraw->OnUpdateRawData(ResourceId(1, 0), frameInFlight, block);
+        gpu.mainDraw->OnUpdateRawData(ResourceId(1, 2), frameInFlight, jointData);
     }
     if (impl.bgDraw) {
         impl.bgDraw->OnUpdateRawData(ResourceId(1, 0), frameInFlight, block);

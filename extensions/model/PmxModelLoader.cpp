@@ -390,11 +390,19 @@ Model PmxModelLoader::load(const std::string &path, const ModelLoadOptions &opti
     std::vector<int> boneNodes(bones.size(), -1);
     std::vector<Joint> joints;
     for (size_t i = 0; i < bones.size(); ++i) {
-        const int parent = bones[i].parent >= 0 && static_cast<size_t>(bones[i].parent) < bones.size()
-                               ? boneNodes[static_cast<size_t>(bones[i].parent)] : -1;
+        const bool hasParent = bones[i].parent >= 0 && static_cast<size_t>(bones[i].parent) < bones.size();
+        const int parent = hasParent ? boneNodes[static_cast<size_t>(bones[i].parent)] : -1;
         // 骨骼位置与顶点同口径做 Z 取反，保证与蒙皮/动画数据同一坐标系。
         const glm::vec3 bonePos(bones[i].position.x, bones[i].position.y, -bones[i].position.z);
-        const glm::mat4 transform = glm::translate(glm::mat4(1.0f), bonePos);
+        // 节点局部平移 = 自身骨骼位置 - 父骨骼位置（与 saba PMXModel 的
+        // bone.m_position - parentBone.m_position 一致）。inverseBind 用绝对
+        // 位置，因此绑定姿态下 world(node) * inverseBind 严格为单位阵。
+        glm::vec3 localPos = bonePos;
+        if (hasParent) {
+            const PmxBone &parentBone = bones[static_cast<size_t>(bones[i].parent)];
+            localPos -= glm::vec3(parentBone.position.x, parentBone.position.y, -parentBone.position.z);
+        }
+        const glm::mat4 transform = glm::translate(glm::mat4(1.0f), localPos);
         boneNodes[i] = builder.addNode(bones[i].name, transform, -1, parent);
         Joint joint;
         joint.name = bones[i].name;

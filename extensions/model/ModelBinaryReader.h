@@ -44,35 +44,14 @@ inline void appendUtf8(std::string &out, uint32_t codepoint)
     }
 }
 
-// Decode a Shift-JIS (CP932-ish) byte string into UTF-8 without pulling a
-// conversion table into the tree.  ASCII passes through; half-width katakana
-// maps exactly; other multi-byte sequences become U+FFFD.  MMD names are only
-// used for material/bone labels and logs, so losing the odd CJK glyph is
-// harmless while keeping every std::string valid UTF-8.
-inline std::string decodeShiftJis(const uint8_t *data, size_t len)
-{
-    std::string out;
-    out.reserve(len);
-    for (size_t i = 0; i < len; ++i) {
-        const uint8_t b = data[i];
-        if (b == 0) break;
-        if (b < 0x80) {
-            if (b >= 0x20) out.push_back(static_cast<char>(b));
-            continue;
-        }
-        if (b >= 0xA1 && b <= 0xDF) {
-            appendUtf8(out, 0xFF61u + (b - 0xA1u)); // half-width katakana
-            continue;
-        }
-        if (((b >= 0x81 && b <= 0x9F) || (b >= 0xE0 && b <= 0xEF)) && i + 1 < len) {
-            ++i; // consume the trail byte
-            appendUtf8(out, 0xFFFDu);
-        } else {
-            appendUtf8(out, 0xFFFDu);
-        }
-    }
-    return out;
-}
+// Decode a Shift-JIS (CP932) byte string into UTF-8.
+//
+// PMD/VMD 的名字是定长 Shift-JIS，而 PMX 的骨骼名是 UTF-16LE/UTF-8：
+// 要让 VMD 通道按名字绑定到 PMX 骨骼，两边必须解码成同一套 Unicode。
+// Windows 下用系统 CP932 码表（MultiByteToWideChar）做完整转换；其他平台
+// 退回 ASCII 直通 + 半角片假名映射、其余多字节记 U+FFFD 的保守实现。
+// 实现在 ShiftJis.cpp，避免把 <windows.h> 带进每个包含本头的翻译单元。
+std::string decodeShiftJis(const uint8_t *data, size_t len);
 
 inline std::string utf16LeToUtf8(const uint8_t *data, size_t len)
 {
@@ -184,9 +163,15 @@ public:
         if (byteLength < 0) throw std::runtime_error("model binary reader: negative PMX string length");
         require(static_cast<size_t>(byteLength));
         const uint8_t *start = m_data + m_pos;
+        // PMX encode=0 是 UTF-16LE，encode=1 是 UTF-8；UTF-8 直接透传（不能
+        // 再过 Shift-JIS 解码，否则多字节字符会被打乱），并去掉尾随 NUL。
         std::string result = utf16 ? utf16LeToUtf8(start, static_cast<size_t>(byteLength))
-                                   : decodeShiftJis(start, static_cast<size_t>(byteLength));
+                                   : std::string(reinterpret_cast<const char *>(start),
+                                                 static_cast<size_t>(byteLength));
         m_pos += static_cast<size_t>(byteLength);
+        while (!result.empty() && result.back() == '\0') {
+            result.pop_back();
+        }
         return result;
     }
 

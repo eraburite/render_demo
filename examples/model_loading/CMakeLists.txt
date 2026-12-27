@@ -14,3 +14,8 @@ if(RENDER_DEMO_ASSIMP_DLL)
         COMMENT "Copying the assimp runtime next to model_loading")
 endif()
 add_render_test(model_loading LABELS "smoke;gpu")
+# 蒙皮动画冒烟：独立加载 VMD（与模型解耦）并走 GPU 蒙皮路径。
+add_render_test(model_loading TEST_NAME model_loading_skinned_smoke LABELS "smoke;gpu"
+    ARGS --model assets/models/formats/sample.pmx
+         --anim assets/models/formats/sample.vmd
+         --time 1)
